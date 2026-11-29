@@ -66,7 +66,7 @@ public class CombinedCardUI : MonoBehaviour
         {
             CombinedBlockUI block = Instantiate(blockPrefab, transform, false);
             block.gameObject.name = string.Format("Block {0:00} - {1}",
-                index + 1, CardInstanceDisplay.Title(current));
+                index + 1, CardDisplayFormat.Title(current));
 
             RectTransform rect = block.transform as RectTransform;
             if (rect != null)

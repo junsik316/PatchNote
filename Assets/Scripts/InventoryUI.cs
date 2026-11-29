@@ -102,6 +102,7 @@ public class InventoryUI : MonoBehaviour
         if (inventoryData == null || cardContainer == null)
             return;
 
+        //인벤토리 내에서 표시되는 카드들을 생성하고 배치합니다.
         foreach (CardInstance instance in inventoryData)
         {
             if (instance == null || instance.parentCard != null)
@@ -125,6 +126,7 @@ public class InventoryUI : MonoBehaviour
             }
 
             ui.SetCard(instance, this);
+            //합성 카드의 경우, CombinedCardUI를 통해 체인 구조를 설정합니다.
             if (combined)
             {
                 CombinedCardUI combinedUI = obj.GetComponent<CombinedCardUI>();
@@ -216,6 +218,7 @@ public class InventoryUI : MonoBehaviour
             return;
 
         CardManager.Instance.Disconnect(child);
+       
     }
 
 }

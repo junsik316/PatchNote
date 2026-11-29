@@ -49,6 +49,8 @@ public sealed class ScratchBlockGraphic : MaskableGraphic
             AddQuad(vh, notchLeft, bounds.yMin, notchRight, bodyBottom);
         else
             AddQuad(vh, bounds.xMin, bounds.yMin, bounds.xMax, bodyBottom);
+        
+
     }
 
     private void AddQuad(VertexHelper vh, float left, float bottom,

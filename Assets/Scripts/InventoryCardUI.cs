@@ -40,13 +40,13 @@ public class InventoryCardUI : MonoBehaviour,
         ScratchBlockGraphic shape = GetComponent<ScratchBlockGraphic>();
         if (shape == null)
             shape = gameObject.AddComponent<ScratchBlockGraphic>();
-        shape.color = CardInstanceDisplay.ColorFor(instance);
+        shape.color = CardDisplayFormat.ColorFor(instance);
         shape.SetConnectors(false, false);
         shape.raycastTarget = true;
 
         if (cardName != null)
         {
-            cardName.text = CardInstanceDisplay.Title(instance);
+            cardName.text = CardDisplayFormat.Title(instance);
             cardName.fontSize = 22f;
             cardName.alignment = TextAlignmentOptions.MidlineLeft;
             cardName.raycastTarget = false;
