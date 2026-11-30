@@ -305,7 +305,7 @@ public class MapTree : MonoBehaviour
         if (a.type == NodeType.boss ||
             b.type == NodeType.boss)
         {
-            return 1;
+            return 0;
         }
 
         // ---------------------------------------------
@@ -443,7 +443,7 @@ public class MapTree : MonoBehaviour
     //
     // 랜덤 노드 하나를 고르고
     // 가중치에 따라 다른 노드와 연결
-    // =========================================================
+    // =========================================================                     
 
     private void MakeExtraConnections()
     {
