@@ -11,6 +11,7 @@ public class NodeUI : MonoBehaviour
     public Sprite rewardSprite;
     public Sprite bossSprite;
     private MapTree.Node currentNode;
+    private Color originalColor = Color.white;
 
     public void SetNode(MapTree.Node node)
     {
@@ -37,11 +38,46 @@ public class NodeUI : MonoBehaviour
                 icon.sprite = bossSprite;
                 break;
         }
+
+        if (icon != null)
+            originalColor = icon.color;
     }
 
-    
+    public void SetHoverState(
+        bool isHovered,
+        bool isConnected,
+        bool hasHover,
+        Color hoveredColor,
+        Color connectedColor,
+        float unrelatedOpacity)
+    {
+        if (icon == null)
+            return;
 
-    
+        if (!hasHover)
+        {
+            icon.color = originalColor;
+            return;
+        }
+
+        if (isHovered)
+        {
+            icon.color = new Color(hoveredColor.r, hoveredColor.g,
+                hoveredColor.b, originalColor.a);
+        }
+        else if (isConnected)
+        {
+            icon.color = new Color(connectedColor.r, connectedColor.g,
+                connectedColor.b, originalColor.a);
+        }
+        else
+        {
+            Color faded = originalColor;
+            faded.a *= Mathf.Clamp01(unrelatedOpacity);
+            icon.color = faded;
+        }
+    }
+
     public MapTree.Node GetNode()
     {
         return currentNode;
