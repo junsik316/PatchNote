@@ -6,11 +6,15 @@ public class MapLine : MonoBehaviour
 {
     private RectTransform rect;
     private Image image;
+    private Color originalColor = Color.white;
+    private float originalThickness;
 
     private void Awake()
     {
         rect = GetComponent<RectTransform>();
         image = GetComponent<Image>();
+        if (image != null)
+            originalColor = image.color;
     }
 
     public void SetLine(
@@ -28,6 +32,7 @@ public class MapLine : MonoBehaviour
 
         rect.anchoredPosition = (start + end) / 2f;
 
+        originalThickness = thickness;
         rect.sizeDelta = new Vector2(
             distance,
             thickness
@@ -35,5 +40,41 @@ public class MapLine : MonoBehaviour
 
         rect.localRotation =
             Quaternion.Euler(0f, 0f, angle);
+    }
+
+    public void SetHoverState(
+        bool hasHover,
+        bool isConnected,
+        Color highlightedColor,
+        float unrelatedOpacity,
+        float thicknessMultiplier)
+    {
+        if (image == null || rect == null)
+            return;
+
+        if (!hasHover)
+        {
+            image.color = originalColor;
+            rect.SetSizeWithCurrentAnchors(
+                RectTransform.Axis.Vertical, originalThickness);
+            return;
+        }
+
+        if (isConnected)
+        {
+            image.color = new Color(highlightedColor.r,
+                highlightedColor.g, highlightedColor.b, originalColor.a);
+            rect.SetSizeWithCurrentAnchors(
+                RectTransform.Axis.Vertical,
+                originalThickness * Mathf.Max(1f, thicknessMultiplier));
+        }
+        else
+        {
+            Color faded = originalColor;
+            faded.a *= Mathf.Clamp01(unrelatedOpacity);
+            image.color = faded;
+            rect.SetSizeWithCurrentAnchors(
+                RectTransform.Axis.Vertical, originalThickness);
+        }
     }
 }
