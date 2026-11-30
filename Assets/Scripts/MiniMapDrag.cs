@@ -6,35 +6,39 @@ using UnityEngine.InputSystem;
 public class MiniMapDrag : MonoBehaviour,
     IPointerDownHandler, IDragHandler
 {
-    [Header("Áöµµ ¿¬°á")]
+    [Header("ì§€ë„ ì—°ê²°")]
     public MiniMap miniMap;
 
-    [Header("Áöµµ UI")]
+    [Header("ì§€ë„ UI")]
     public RectTransform miniMapPanel;
     public RawImage mapDisplay;
     public RectTransform gameCanvas;
 
-    [Header("¹öÆ°")]
+    [Header("ë²„íŠ¼")]
     public Button expandButton;
     public Button closeButton;
 
     [Header("RenderTexture")]
     public RenderTexture mapRenderTexture;
 
-    [Header("ÇØ»óµµ")]
+    [Header("í•´ìƒë„")]
     public Vector2Int miniResolution = new Vector2Int(512, 512);
     public Vector2Int fullResolution = new Vector2Int(1920, 1080);
 
-    [Header("Áöµµ µå·¡±×")]
+    [Header("ì§€ë„ ë“œë˜ê·¸")]
     private Vector2 previousPointerPosition;
+
+    // Hover is detected on the visible RenderTexture rather than on
+    // NodeUI, which belongs to the off-screen MapCanvas.
+    private MapTree.Node hoveredNode;
     private bool isFullMapOpen = false;
 
-    [Header("È®´ë ¼³Á¤")]
+    [Header("í™•ëŒ€ ì„¤ì •")]
     public float zoomSpeed = 0.5f;
 
     private float previousTimeScale;
 
-    // MiniMapPanel ¿ø·¡ »óÅÂ
+    // MiniMapPanel ì›ë˜ ìƒíƒœ
     private Vector2 panelOriginalSize;
     private Vector2 panelOriginalPosition;
     private Vector2 panelOriginalAnchorMin;
@@ -43,7 +47,7 @@ public class MiniMapDrag : MonoBehaviour,
     private Vector2 panelOriginalOffsetMax;
     private Vector2 panelOriginalPivot;
 
-    // RawImage ¿ø·¡ »óÅÂ
+    // RawImage ì›ë˜ ìƒíƒœ
     private Vector2 originalSize;
     private Vector2 originalPosition;
     private Vector2 originalAnchorMin;
@@ -54,7 +58,7 @@ public class MiniMapDrag : MonoBehaviour,
 
     private void Start()
     {
-        // MiniMapPanel ¿ø·¡ »óÅÂ ÀúÀå
+        // MiniMapPanel ì›ë˜ ìƒíƒœ ì €ì¥
         panelOriginalSize = miniMapPanel.sizeDelta;
         panelOriginalPosition = miniMapPanel.anchoredPosition;
         panelOriginalAnchorMin = miniMapPanel.anchorMin;
@@ -63,7 +67,7 @@ public class MiniMapDrag : MonoBehaviour,
         panelOriginalOffsetMax = miniMapPanel.offsetMax;
         panelOriginalPivot = miniMapPanel.pivot;
 
-        // RawImage ¿ø·¡ »óÅÂ ÀúÀå
+        // RawImage ì›ë˜ ìƒíƒœ ì €ì¥
         RectTransform rect = mapDisplay.rectTransform;
 
         originalSize = rect.sizeDelta;
@@ -84,7 +88,12 @@ public class MiniMapDrag : MonoBehaviour,
             return;
 
         if (Mouse.current == null)
+        {
+            ClearHoveredNode();
             return;
+        }
+
+        UpdateHoveredNode(Mouse.current.position.ReadValue());
 
         float scroll = Mouse.current.scroll.ReadValue().y;
 
@@ -94,7 +103,7 @@ public class MiniMapDrag : MonoBehaviour,
         }
     }
 
-    // ÀüÃ¼ ¸Ê ¿­±â
+    // ì „ì²´ ë§µ ì—´ê¸°
     public void OpenFullMap()
     {
         if (isFullMapOpen)
@@ -105,17 +114,17 @@ public class MiniMapDrag : MonoBehaviour,
         previousTimeScale = Time.timeScale;
         Time.timeScale = 0f;
 
-        // RenderTexture ÇØ»óµµ Áõ°¡
+        // RenderTexture í•´ìƒë„ ì¦ê°€
         SetRenderResolution(fullResolution);
 
-        // MiniMapPanel È®Àå
+        // MiniMapPanel í™•ì¥
         miniMapPanel.anchorMin = new Vector2(0.5f, 0.5f);
         miniMapPanel.anchorMax = new Vector2(0.5f, 0.5f);
         miniMapPanel.pivot = new Vector2(0.5f, 0.5f);
         miniMapPanel.anchoredPosition = Vector2.zero;
         miniMapPanel.sizeDelta = gameCanvas.rect.size;
 
-        // RawImage È®Àå
+        // RawImage í™•ì¥
         RectTransform rect = mapDisplay.rectTransform;
 
         rect.anchorMin = Vector2.zero;
@@ -124,25 +133,27 @@ public class MiniMapDrag : MonoBehaviour,
         rect.offsetMax = Vector2.zero;
         rect.localScale = new Vector3(1f, 2.5f, 2.5f);
 
-        // Ä«¸Ş¶ó ÀüÃ¼ Áöµµ ¸ğµå ÁøÀÔ
+        // ì¹´ë©”ë¼ ì „ì²´ ì§€ë„ ëª¨ë“œ ì§„ì…
         miniMap.EnterFullMapMode();
+        ClearHoveredNode();
 
         closeButton.gameObject.SetActive(true);
         expandButton.gameObject.SetActive(false);
     }
 
-    // ÀüÃ¼ ¸Ê ´İ±â
+    // ì „ì²´ ë§µ ë‹«ê¸°
     public void CloseFullMap()
     {
         if (!isFullMapOpen)
             return;
 
         isFullMapOpen = false;
+        ClearHoveredNode();
 
-        // RenderTexture ÇØ»óµµ º¹±¸
+        // RenderTexture í•´ìƒë„ ë³µêµ¬
         SetRenderResolution(miniResolution);
 
-        // MiniMapPanel º¹±¸
+        // MiniMapPanel ë³µêµ¬
         miniMapPanel.anchorMin = panelOriginalAnchorMin;
         miniMapPanel.anchorMax = panelOriginalAnchorMax;
         miniMapPanel.pivot = panelOriginalPivot;
@@ -151,7 +162,7 @@ public class MiniMapDrag : MonoBehaviour,
         miniMapPanel.offsetMin = panelOriginalOffsetMin;
         miniMapPanel.offsetMax = panelOriginalOffsetMax;
 
-        // RawImage º¹±¸
+        // RawImage ë³µêµ¬
         RectTransform rect = mapDisplay.rectTransform;
 
         rect.anchorMin = originalAnchorMin;
@@ -162,7 +173,7 @@ public class MiniMapDrag : MonoBehaviour,
         rect.offsetMax = originalOffsetMax;
         rect.localScale = originalScale;
 
-        // Ä«¸Ş¶ó ¹Ì´Ï¸Ê ¸ğµå º¹±Í
+        // ì¹´ë©”ë¼ ë¯¸ë‹ˆë§µ ëª¨ë“œ ë³µê·€
         miniMap.ExitFullMapMode();
 
         Time.timeScale = previousTimeScale;
@@ -171,7 +182,55 @@ public class MiniMapDrag : MonoBehaviour,
         expandButton.gameObject.SetActive(true);
     }
 
-    // RenderTexture ÇØ»óµµ º¯°æ
+    private void UpdateHoveredNode(Vector2 screenPoint)
+    {
+        MapTree.Node target = null;
+
+        if (miniMap != null && miniMap.mapMaker != null &&
+            miniMap.miniMapCamera != null && mapDisplay != null)
+        {
+            RectTransform rect = mapDisplay.rectTransform;
+            Canvas rootCanvas = mapDisplay.canvas;
+            Camera uiCamera = rootCanvas != null &&
+                rootCanvas.renderMode != RenderMode.ScreenSpaceOverlay
+                ? rootCanvas.worldCamera : null;
+
+            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                rect, screenPoint, uiCamera, out Vector2 localPoint))
+            {
+                Rect bounds = rect.rect;
+
+                if (bounds.width > 0f && bounds.height > 0f &&
+                    bounds.Contains(localPoint))
+                {
+                    Vector2 normalized = Rect.PointToNormalized(bounds, localPoint);
+                    Rect uv = mapDisplay.uvRect;
+                    Vector2 viewport = new Vector2(
+                        uv.x + normalized.x * uv.width,
+                        uv.y + normalized.y * uv.height);
+
+                    target = miniMap.mapMaker.GetNodeAtViewportPoint(
+                        miniMap.miniMapCamera, viewport);
+                }
+            }
+        }
+
+        if (target == hoveredNode)
+            return;
+
+        hoveredNode = target;
+        if (miniMap != null && miniMap.mapMaker != null)
+            miniMap.mapMaker.SetHoveredNode(target);
+    }
+
+    private void ClearHoveredNode()
+    {
+        hoveredNode = null;
+        if (miniMap != null && miniMap.mapMaker != null)
+            miniMap.mapMaker.SetHoveredNode(null);
+    }
+
+    // RenderTexture í•´ìƒë„ ë³€ê²½
     private void SetRenderResolution(Vector2Int resolution)
     {
         mapRenderTexture.Release();
@@ -182,7 +241,7 @@ public class MiniMapDrag : MonoBehaviour,
         mapRenderTexture.Create();
     }
 
-    // ¸¶¿ì½º Å¬¸¯ ½ÃÀÛ À§Ä¡ ÀúÀå
+    // ë§ˆìš°ìŠ¤ í´ë¦­ ì‹œì‘ ìœ„ì¹˜ ì €ì¥
     public void OnPointerDown(PointerEventData eventData)
     {
         if (!isFullMapOpen)
@@ -198,7 +257,7 @@ public class MiniMapDrag : MonoBehaviour,
         );
     }
 
-    // ¸¶¿ì½º µå·¡±×
+    // ë§ˆìš°ìŠ¤ ë“œë˜ê·¸
     public void OnDrag(PointerEventData eventData)
     {
         if (!isFullMapOpen)
@@ -215,7 +274,7 @@ public class MiniMapDrag : MonoBehaviour,
 
         Vector2 delta = currentPointerPosition - previousPointerPosition;
 
-        // MiniMap¿¡ Ä«¸Ş¶ó ÀÌµ¿ ¿äÃ»
+        // MiniMapì— ì¹´ë©”ë¼ ì´ë™ ìš”ì²­
         miniMap.MoveCameraByUIDelta(delta, rect.rect.size);
 
         previousPointerPosition = currentPointerPosition;
