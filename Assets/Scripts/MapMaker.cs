@@ -1,33 +1,62 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-// ³ëµåÀÇ Áöµµ ÁÂÇ¥ °è»ê ¹× Áöµµ UI »ı¼º ´ã´ç
+// ë…¸ë“œì˜ ì§€ë„ ì¢Œí‘œ ê³„ì‚° ë° ì§€ë„ UI ìƒì„± ë‹´ë‹¹
 public class MapMaker : MonoBehaviour
 {
-    [Header("UI ¼³Á¤")]
+    [Header("UI ì„¤ì •")]
     public GameObject nodePrefab;
     public RectTransform nodeContainer;
 
-    [Header("¿øÇü ¸Ê ¼³Á¤")]
+    [Header("ì›í˜• ë§µ ì„¤ì •")]
     public float circleRadius = 450f;
     public float loopSpacing = 900f;
 
-    [Header("°¡Áö ¼³Á¤")]
+    [Header("ê°€ì§€ ì„¤ì •")]
     public float branchSpacing = 150f;
     public float branchSpreadAngle = 30f;
 
-    [Header("Áöµµ ¼³Á¤")]
+    [Header("ì§€ë„ ì„¤ì •")]
     public float mapPadding = 100f;
 
-    [Header("°£¼± ¼³Á¤")]
+    [Header("ê°„ì„  ì„¤ì •")]
     public GameObject linePrefab;
     public float lineThickness = 5f;
 
-    [Header("³ëµå °£°İ ¼³Á¤")]
+    [Header("ë…¸ë“œ ê°„ê²© ì„¤ì •")]
     [Min(1f)] public float minNodeDistance = 120f;
     [Min(1)] public int spacingIterations = 40;
 
     private RectTransform lineContainer;
+
+    [Header("ì—°ê²° í•˜ì´ë¼ì´íŠ¸")]
+    public Color hoveredNodeColor = new Color(1f, 0.85f, 0.35f);
+    public Color connectedNodeColor = new Color(0.45f, 0.88f, 1f);
+    public Color hoveredLineColor = new Color(1f, 0.85f, 0.35f);
+    [Range(0.05f, 1f)] public float unrelatedOpacity = 0.3f;
+    [Min(1f)] public float highlightedLineWidthMultiplier = 1.8f;
+
+    private readonly Dictionary<MapTree.Node, NodeUI> nodeViews =
+        new Dictionary<MapTree.Node, NodeUI>();
+
+    private readonly List<MapConnection> lineViews =
+        new List<MapConnection>();
+
+    private MapTree.Node hoveredNode;
+
+    private struct MapConnection
+    {
+        public MapTree.Node a;
+        public MapTree.Node b;
+        public MapLine line;
+
+        public MapConnection(MapTree.Node a, MapTree.Node b, MapLine line)
+        {
+            this.a = a;
+            this.b = b;
+            this.line = line;
+        }
+    }
 
     private Dictionary<MapTree.Node, RectTransform> nodeUIDictionary
         = new Dictionary<MapTree.Node, RectTransform>();
@@ -35,7 +64,7 @@ public class MapMaker : MonoBehaviour
     private Dictionary<MapTree.Node, Vector2> positions
         = new Dictionary<MapTree.Node, Vector2>();
 
-    // DFSÀÇ ¿ª¹æÇâ °£¼± ÇÏ³ª¸¶´Ù ÇÏ³ªÀÇ ±âº» ·çÇÁ¸¦ ÀúÀåÇÑ´Ù.
+    // DFSì˜ ì—­ë°©í–¥ ê°„ì„  í•˜ë‚˜ë§ˆë‹¤ í•˜ë‚˜ì˜ ê¸°ë³¸ ë£¨í”„ë¥¼ ì €ì¥í•œë‹¤.
     private List<List<MapTree.Node>> loops = new List<List<MapTree.Node>>();
 
     private Dictionary<MapTree.Node, MapTree.Node> parents
@@ -53,27 +82,110 @@ public class MapMaker : MonoBehaviour
     private int loopCount;
     private MapTree.Node excludedStartNode;
 
+    // ì‹¤ì œ UIëŠ” RenderTexture ì•ˆì— ê·¸ë ¤ì§€ë¯€ë¡œ ë§ˆìš°ìŠ¤ ì´ë²¤íŠ¸ ëŒ€ì‹ 
+    // ì§€ë„ ì¹´ë©”ë¼ì˜ ë·°í¬íŠ¸ ê´‘ì„ ìœ¼ë¡œ ë…¸ë“œì˜ RectTransformì„ ê²€ì‚¬í•œë‹¤.
+    public MapTree.Node GetNodeAtViewportPoint(
+        Camera mapCamera, Vector2 viewportPoint)
+    {
+        if (mapCamera == null ||
+            viewportPoint.x < 0f || viewportPoint.x > 1f ||
+            viewportPoint.y < 0f || viewportPoint.y > 1f)
+            return null;
+
+        Ray ray = mapCamera.ViewportPointToRay(
+            new Vector3(viewportPoint.x, viewportPoint.y, 0f));
+
+        MapTree.Node closestNode = null;
+        float closestDistance = float.MaxValue;
+
+        foreach (KeyValuePair<MapTree.Node, RectTransform> entry
+            in nodeUIDictionary)
+        {
+            RectTransform rect = entry.Value;
+            if (rect == null || !rect.gameObject.activeInHierarchy)
+                continue;
+
+            Plane plane = new Plane(rect.forward, rect.position);
+            if (!plane.Raycast(ray, out float distance) || distance < 0f)
+                continue;
+
+            Vector3 hitPoint = ray.GetPoint(distance);
+            Vector3 localPoint = rect.InverseTransformPoint(hitPoint);
+            if (!rect.rect.Contains(new Vector2(localPoint.x, localPoint.y)))
+                continue;
+
+            float centerDistance = (hitPoint - rect.position).sqrMagnitude;
+            if (centerDistance < closestDistance)
+            {
+                closestDistance = centerDistance;
+                closestNode = entry.Key;
+            }
+        }
+
+        return closestNode;
+    }
+
+    // ì„ íƒí•œ ë°©, ì§ì ‘ ì—°ê²°ëœ ë°©ê³¼ ê°„ì„ ë§Œ ê°•ì¡°í•œë‹¤.
+    public void SetHoveredNode(MapTree.Node node)
+    {
+        if (node != null && !nodeViews.ContainsKey(node))
+            node = null;
+
+        if (hoveredNode == node)
+            return;
+
+        hoveredNode = node;
+        bool hovering = hoveredNode != null;
+
+        foreach (KeyValuePair<MapTree.Node, NodeUI> entry in nodeViews)
+        {
+            if (entry.Value == null)
+                continue;
+
+            bool isHovered = hovering && entry.Key == hoveredNode;
+            bool isConnected = hovering &&
+                hoveredNode.connections.Contains(entry.Key);
+
+            entry.Value.SetHoverState(
+                isHovered, isConnected, hovering,
+                hoveredNodeColor, connectedNodeColor, unrelatedOpacity);
+        }
+
+        foreach (MapConnection edge in lineViews)
+        {
+            if (edge.line == null)
+                continue;
+
+            bool isConnected = hovering &&
+                (edge.a == hoveredNode || edge.b == hoveredNode);
+
+            edge.line.SetHoverState(
+                hovering, isConnected, hoveredLineColor,
+                unrelatedOpacity, highlightedLineWidthMultiplier);
+        }
+    }
+
     // =========================================================
-    // ÀüÃ¼ ¸Ê UI »ı¼º
+    // ì „ì²´ ë§µ UI ìƒì„±
     // =========================================================
 
     public void GenerateMapUI(List<MapTree.Node> nodes, MapTree.Node startNode)
     {
         if (nodes == null || startNode == null)
         {
-            Debug.LogError("¸Ê ³ëµå ¶Ç´Â ½ÃÀÛ ³ëµå°¡ ¾ø½À´Ï´Ù.");
+            Debug.LogError("ë§µ ë…¸ë“œ ë˜ëŠ” ì‹œì‘ ë…¸ë“œê°€ ì—†ìŠµë‹ˆë‹¤.");
             return;
         }
 
         if (nodePrefab == null || nodeContainer == null)
         {
-            Debug.LogError("³ëµå ÇÁ¸®ÆÕ ¶Ç´Â ³ëµå ÄÁÅ×ÀÌ³Ê°¡ ¾ø½À´Ï´Ù.");
+            Debug.LogError("ë…¸ë“œ í”„ë¦¬íŒ¹ ë˜ëŠ” ë…¸ë“œ ì»¨í…Œì´ë„ˆê°€ ì—†ìŠµë‹ˆë‹¤.");
             return;
         }
 
         if (!nodes.Contains(startNode))
         {
-            Debug.LogError("½ÃÀÛ ³ëµå°¡ ³ëµå ¸ñ·Ï¿¡ Æ÷ÇÔµÇ¾î ÀÖÁö ¾Ê½À´Ï´Ù.");
+            Debug.LogError("ì‹œì‘ ë…¸ë“œê°€ ë…¸ë“œ ëª©ë¡ì— í¬í•¨ë˜ì–´ ìˆì§€ ì•ŠìŠµë‹ˆë‹¤.");
             return;
         }
 
@@ -81,6 +193,9 @@ public class MapMaker : MonoBehaviour
             Destroy(nodeContainer.GetChild(i).gameObject);
 
         nodeUIDictionary.Clear();
+        nodeViews.Clear();
+        lineViews.Clear();
+        hoveredNode = null;
         lineContainer = null;
 
         CalculateMapPositions(nodes, startNode);
@@ -93,7 +208,7 @@ public class MapMaker : MonoBehaviour
             RectTransform rect = obj.GetComponent<RectTransform>();
             if (rect == null)
             {
-                Debug.LogError("³ëµå ÇÁ¸®ÆÕ¿¡ RectTransformÀÌ ¾ø½À´Ï´Ù.");
+                Debug.LogError("ë…¸ë“œ í”„ë¦¬íŒ¹ì— RectTransformì´ ì—†ìŠµë‹ˆë‹¤.");
                 Destroy(obj);
                 continue;
             }
@@ -105,10 +220,11 @@ public class MapMaker : MonoBehaviour
             {
                 nodeUI.SetNode(node);
                 nodeUIDictionary[node] = rect;
+                nodeViews[node] = nodeUI;
             }
             else
             {
-                Debug.LogError("³ëµå ÇÁ¸®ÆÕ¿¡ NodeUI ÄÄÆ÷³ÍÆ®°¡ ¾ø½À´Ï´Ù.");
+                Debug.LogError("ë…¸ë“œ í”„ë¦¬íŒ¹ì— NodeUI ì»´í¬ë„ŒíŠ¸ê°€ ì—†ìŠµë‹ˆë‹¤.");
             }
         }
 
@@ -117,7 +233,7 @@ public class MapMaker : MonoBehaviour
     }
 
     // =========================================================
-    // ÀüÃ¼ ÁÂÇ¥ °è»ê
+    // ì „ì²´ ì¢Œí‘œ ê³„ì‚°
     // =========================================================
 
     private void CalculateMapPositions(
@@ -131,13 +247,13 @@ public class MapMaker : MonoBehaviour
         visited.Clear();
         loopNodes.Clear();
 
-        // ½ÃÀÛ ³ëµå´Â ·çÇÁ ¹Ù±ù¿¡ °íÁ¤ÇÑ´Ù.
+        // ì‹œì‘ ë…¸ë“œëŠ” ë£¨í”„ ë°”ê¹¥ì— ê³ ì •í•œë‹¤.
         excludedStartNode = startNode;
         positions[startNode] = Vector2.zero;
         parents[startNode] = null;
         depths[startNode] = 0;
 
-        // ½ÃÀÛ ³ëµå ÀÚÃ¼¸¦ ·çÇÁ¿¡ Æ÷ÇÔÇÏÁö ¾Ê°í Å½»öÇÑ´Ù.
+        // ì‹œì‘ ë…¸ë“œ ìì²´ë¥¼ ë£¨í”„ì— í¬í•¨í•˜ì§€ ì•Šê³  íƒìƒ‰í•œë‹¤.
         visited.Add(startNode);
 
         foreach (MapTree.Node next in startNode.connections)
@@ -150,7 +266,7 @@ public class MapMaker : MonoBehaviour
             FindLoops(next, startNode);
         }
 
-        // ½ÃÀÛ ³ëµå¿Í ¿¬°áµÇÁö ¾ÊÀº ±×·¡ÇÁ°¡ ÀÖ´Ù¸é º°µµ·Î Å½»öÇÑ´Ù.
+        // ì‹œì‘ ë…¸ë“œì™€ ì—°ê²°ë˜ì§€ ì•Šì€ ê·¸ë˜í”„ê°€ ìˆë‹¤ë©´ ë³„ë„ë¡œ íƒìƒ‰í•œë‹¤.
         foreach (MapTree.Node node in nodes)
         {
             if (visited.Contains(node))
@@ -161,15 +277,15 @@ public class MapMaker : MonoBehaviour
             FindLoops(node, null);
         }
 
-        // °¢ ·çÇÁ¸¦ °³º° ¿øÀ¸·Î ¹èÄ¡ÇÑ´Ù.
+        // ê° ë£¨í”„ë¥¼ ê°œë³„ ì›ìœ¼ë¡œ ë°°ì¹˜í•œë‹¤.
         PlaceAllLoops(startNode);
 
-        // ·çÇÁ¿¡ ¼ÓÇÏÁö ¾Ê´Â ³ëµå´Â ¿ø ¹Ù±ù¿¡ °¡Áö ÇüÅÂ·Î ¹èÄ¡ÇÑ´Ù.
+        // ë£¨í”„ì— ì†í•˜ì§€ ì•ŠëŠ” ë…¸ë“œëŠ” ì› ë°”ê¹¥ì— ê°€ì§€ í˜•íƒœë¡œ ë°°ì¹˜í•œë‹¤.
         PlaceBranches(nodes, startNode);
 
         PlaceBranches(nodes, startNode);
 
-        // ³ëµå °£ ÃÖ¼Ò °Å¸® º¸Á¤
+        // ë…¸ë“œ ê°„ ìµœì†Œ ê±°ë¦¬ ë³´ì •
         ResolveNodeOverlaps(nodes, startNode);
 
         foreach (MapTree.Node node in nodes)
@@ -180,8 +296,8 @@ public class MapMaker : MonoBehaviour
     }
 
     // =========================================================
-    // ·çÇÁ Å½»ö
-    // DFS ±â¹İ ±âº» ·çÇÁ ÃßÃâ
+    // ë£¨í”„ íƒìƒ‰
+    // DFS ê¸°ë°˜ ê¸°ë³¸ ë£¨í”„ ì¶”ì¶œ
     // =========================================================
 
     private void FindLoops(MapTree.Node node, MapTree.Node parent)
@@ -202,7 +318,7 @@ public class MapMaker : MonoBehaviour
             else if (depths.ContainsKey(next) &&
                      depths[next] < depths[node])
             {
-                // ÇöÀç ³ëµå¿¡¼­ Á¶»ó ³ëµå±îÁöÀÇ °æ·Î°¡ ÇÏ³ªÀÇ ·çÇÁ°¡ µÈ´Ù.
+                // í˜„ì¬ ë…¸ë“œì—ì„œ ì¡°ìƒ ë…¸ë“œê¹Œì§€ì˜ ê²½ë¡œê°€ í•˜ë‚˜ì˜ ë£¨í”„ê°€ ëœë‹¤.
                 List<MapTree.Node> loop = BuildLoop(node, next);
 
                 if (loop.Count >= 3)
@@ -238,7 +354,7 @@ public class MapMaker : MonoBehaviour
     }
 
     // =========================================================
-    // ·çÇÁº° ¿øÇü ¹èÄ¡
+    // ë£¨í”„ë³„ ì›í˜• ë°°ì¹˜
     // =========================================================
 
     private void PlaceAllLoops(MapTree.Node startNode)
@@ -250,7 +366,7 @@ public class MapMaker : MonoBehaviour
             if (loop.Count < 3)
                 continue;
 
-            // ÀÌ¹Ì ¹èÄ¡µÈ ³ëµå°¡ ÀÖ´Ù¸é ±× ³ëµå¸¦ ·çÇÁÀÇ Á¢Á¡À¸·Î »ç¿ëÇÑ´Ù.
+            // ì´ë¯¸ ë°°ì¹˜ëœ ë…¸ë“œê°€ ìˆë‹¤ë©´ ê·¸ ë…¸ë“œë¥¼ ë£¨í”„ì˜ ì ‘ì ìœ¼ë¡œ ì‚¬ìš©í•œë‹¤.
             MapTree.Node anchor = null;
 
             foreach (MapTree.Node node in loop)
@@ -264,7 +380,7 @@ public class MapMaker : MonoBehaviour
 
             if (anchor == null)
             {
-                // ½ÃÀÛ ³ëµå¿Í ¶³¾îÁø ±×·¡ÇÁÀÇ ·çÇÁ´Â º°µµ ¿µ¿ª¿¡ ¹èÄ¡ÇÑ´Ù.
+                // ì‹œì‘ ë…¸ë“œì™€ ë–¨ì–´ì§„ ê·¸ë˜í”„ì˜ ë£¨í”„ëŠ” ë³„ë„ ì˜ì—­ì— ë°°ì¹˜í•œë‹¤.
                 anchor = loop[0];
 
                 Vector2 offset = new Vector2(
@@ -280,12 +396,12 @@ public class MapMaker : MonoBehaviour
 
             if (anchor == startNode)
             {
-                // ½ÃÀÛ ³ëµå´Â ¿ø ¹Ù±ù¿¡ µÎ°í ·çÇÁ´Â ¿À¸¥ÂÊ¿¡ ¹èÄ¡ÇÑ´Ù.
+                // ì‹œì‘ ë…¸ë“œëŠ” ì› ë°”ê¹¥ì— ë‘ê³  ë£¨í”„ëŠ” ì˜¤ë¥¸ìª½ì— ë°°ì¹˜í•œë‹¤.
                 direction = Vector2.right;
             }
             else
             {
-                // ·çÇÁ°¡ °øÀ¯ÇÏ´Â Á¢Á¡ÀÌ ÀÖÀ¸¸é ±× ÁöÁ¡¿¡¼­ ¹Ù±ù ¹æÇâÀ¸·Î È®ÀåÇÑ´Ù.
+                // ë£¨í”„ê°€ ê³µìœ í•˜ëŠ” ì ‘ì ì´ ìˆìœ¼ë©´ ê·¸ ì§€ì ì—ì„œ ë°”ê¹¥ ë°©í–¥ìœ¼ë¡œ í™•ì¥í•œë‹¤.
                 direction = GetOutwardDirection(anchor, loop);
             }
 
@@ -301,7 +417,7 @@ public class MapMaker : MonoBehaviour
                 -direction.x
             );
 
-            // ½ÇÁ¦ Á¢Á¡(anchor)À» Ã¹ ¹øÂ°·Î ¿Å°Ü ¿øÀÇ ½ÃÀÛÁ¡¿¡ ¸ÂÃá´Ù.
+            // ì‹¤ì œ ì ‘ì (anchor)ì„ ì²« ë²ˆì§¸ë¡œ ì˜®ê²¨ ì›ì˜ ì‹œì‘ì ì— ë§ì¶˜ë‹¤.
             List<MapTree.Node> orderedLoop = new List<MapTree.Node>();
             orderedLoop.Add(anchor);
 
@@ -311,12 +427,12 @@ public class MapMaker : MonoBehaviour
                     orderedLoop.Add(node);
             }
 
-            // ÀÌ ·çÇÁ¿¡ ¼ÓÇÑ ³ëµå¸¸ ¿ø µÑ·¹¿¡ ¹èÄ¡ÇÑ´Ù.
+            // ì´ ë£¨í”„ì— ì†í•œ ë…¸ë“œë§Œ ì› ë‘˜ë ˆì— ë°°ì¹˜í•œë‹¤.
             for (int i = 1; i < orderedLoop.Count; i++)
             {
                 MapTree.Node node = orderedLoop[i];
 
-                // ´Ù¸¥ ·çÇÁ¿Í °øÀ¯ÇÏ´Â ³ëµå´Â ÇÑ ¹ø¸¸ ¹èÄ¡ÇÑ´Ù.
+                // ë‹¤ë¥¸ ë£¨í”„ì™€ ê³µìœ í•˜ëŠ” ë…¸ë“œëŠ” í•œ ë²ˆë§Œ ë°°ì¹˜í•œë‹¤.
                 if (positions.ContainsKey(node))
                     continue;
 
@@ -356,7 +472,7 @@ public class MapMaker : MonoBehaviour
     }
 
     // =========================================================
-    // ·çÇÁ ¹Ù±ùÀÇ ÀÏ¹İ ³ëµå ¹èÄ¡
+    // ë£¨í”„ ë°”ê¹¥ì˜ ì¼ë°˜ ë…¸ë“œ ë°°ì¹˜
     // =========================================================
 
     private void PlaceBranches(
@@ -369,7 +485,7 @@ public class MapMaker : MonoBehaviour
         queue.Enqueue(startNode);
         branchVisited.Add(startNode);
 
-        // ÀÌ¹Ì ¿ø¿¡ ¹èÄ¡µÈ ·çÇÁ ³ëµåµµ °¡Áö Å½»öÀÇ Ãâ¹ßÁ¡À¸·Î »ç¿ëÇÑ´Ù.
+        // ì´ë¯¸ ì›ì— ë°°ì¹˜ëœ ë£¨í”„ ë…¸ë“œë„ ê°€ì§€ íƒìƒ‰ì˜ ì¶œë°œì ìœ¼ë¡œ ì‚¬ìš©í•œë‹¤.
         foreach (MapTree.Node node in nodes)
         {
             if (loopNodes.Contains(node) && positions.ContainsKey(node))
@@ -390,7 +506,7 @@ public class MapMaker : MonoBehaviour
 
                 branchVisited.Add(next);
 
-                // ·çÇÁ ³ëµå´Â ¿øÇü ¹èÄ¡ ÁÂÇ¥¸¦ À¯ÁöÇÑ´Ù.
+                // ë£¨í”„ ë…¸ë“œëŠ” ì›í˜• ë°°ì¹˜ ì¢Œí‘œë¥¼ ìœ ì§€í•œë‹¤.
                 if (loopNodes.Contains(next))
                 {
                     queue.Enqueue(next);
@@ -405,7 +521,7 @@ public class MapMaker : MonoBehaviour
             }
         }
 
-        // ±×·¡ÇÁ¿Í ¿¬°áµÇÁö ¾ÊÀº ³ëµåµµ ºü¶ß¸®Áö ¾Ê´Â´Ù.
+        // ê·¸ë˜í”„ì™€ ì—°ê²°ë˜ì§€ ì•Šì€ ë…¸ë“œë„ ë¹ ëœ¨ë¦¬ì§€ ì•ŠëŠ”ë‹¤.
         int isolatedIndex = 0;
 
         foreach (MapTree.Node node in nodes)
@@ -430,7 +546,7 @@ public class MapMaker : MonoBehaviour
 
         if (loopNodes.Contains(parent))
         {
-            // ·çÇÁ¿¡¼­ ¹Ù±ùÂÊÀ¸·Î °¡Áö°¡ »¸µµ·Ï ÇÑ´Ù.
+            // ë£¨í”„ì—ì„œ ë°”ê¹¥ìª½ìœ¼ë¡œ ê°€ì§€ê°€ ë»—ë„ë¡ í•œë‹¤.
             Vector2 center = Vector2.zero;
             int count = 0;
 
@@ -465,7 +581,7 @@ public class MapMaker : MonoBehaviour
     }
 
     // =========================================================
-    // º¤ÅÍ È¸Àü
+    // ë²¡í„° íšŒì „
     // =========================================================
 
     private Vector2 RotateVector(Vector2 vector, float angle)
@@ -484,7 +600,7 @@ public class MapMaker : MonoBehaviour
     }
 
     // =========================================================
-    // ¸Ê Å©±â °è»ê
+    // ë§µ í¬ê¸° ê³„ì‚°
     // =========================================================
 
     private void SetMapSize(List<MapTree.Node> nodes)
@@ -512,7 +628,7 @@ public class MapMaker : MonoBehaviour
     }
 
     // =========================================================
-    // ³ëµå UI ¹İÈ¯
+    // ë…¸ë“œ UI ë°˜í™˜
     // =========================================================
 
     public RectTransform GetNodeUI(MapTree.Node node)
@@ -524,14 +640,14 @@ public class MapMaker : MonoBehaviour
     }
 
     // =========================================================
-    // °£¼± »ı¼º
+    // ê°„ì„  ìƒì„±
     // =========================================================
 
     private void GenerateLines(List<MapTree.Node> nodes)
     {
         if (linePrefab == null)
         {
-            Debug.LogError("°£¼± ÇÁ¸®ÆÕÀÌ ÁöÁ¤µÇÁö ¾Ê¾Ò½À´Ï´Ù.");
+            Debug.LogError("ê°„ì„  í”„ë¦¬íŒ¹ì´ ì§€ì •ë˜ì§€ ì•Šì•˜ìŠµë‹ˆë‹¤.");
             return;
         }
 
@@ -581,7 +697,7 @@ public class MapMaker : MonoBehaviour
                 MapLine line = obj.GetComponent<MapLine>();
                 if (line == null)
                 {
-                    Debug.LogError("°£¼± ÇÁ¸®ÆÕ¿¡ MapLine ÄÄÆ÷³ÍÆ®°¡ ¾ø½À´Ï´Ù.");
+                    Debug.LogError("ê°„ì„  í”„ë¦¬íŒ¹ì— MapLine ì»´í¬ë„ŒíŠ¸ê°€ ì—†ìŠµë‹ˆë‹¤.");
                     Destroy(obj);
                     continue;
                 }
@@ -593,6 +709,7 @@ public class MapMaker : MonoBehaviour
                     lineContainer.InverseTransformPoint(endUI.position);
 
                 line.SetLine(startPosition, endPosition, lineThickness);
+                lineViews.Add(new MapConnection(node, connected, line));
             }
         }
 
