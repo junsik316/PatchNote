@@ -103,9 +103,14 @@ public class RoomMaker : MonoBehaviour
 
             if (layout != RoomLayoutType.BossArena)
             {
-                if (!GenerateNormalPlatforms(layout))
+                bool generated = false;
+                for (int retry = 0; retry < 8 && !generated; retry++)
+                    generated = GenerateNormalPlatforms(layout);
+
+                if (!generated)
                 {
-                    Debug.LogError("RoomMaker: Unable to build a verified route. Keeping the generated safe section.", this);
+                    Debug.LogError("RoomMaker: Failed to build a valid route after 8 attempts. Room was not saved.", this);
+                    return Vector3.zero;
                 }
 
                 AssignDoorPlatforms();
@@ -350,6 +355,12 @@ public class RoomMaker : MonoBehaviour
 
         float possibleDistance = Mathf.Min(MaxJumpDistance,
             BaseMoveSpeed * time * JumpSafetyFactor);
+
+        // These are solid Tilemap blocks, not one-way platforms.
+        // An upward destination must have lateral approach space, or the
+        // player would hit its underside while still rising.
+        if (deltaY > 0f && edgeGap < 1f)
+            return false;
 
         // Avoid assuming the player can stand on a zero-width tip.
         return edgeGap + 1f <= possibleDistance;
