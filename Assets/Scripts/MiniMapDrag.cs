@@ -34,7 +34,7 @@ public class MiniMapDrag : MonoBehaviour,
     private bool isFullMapOpen = false;
 
     [Header("확대 설정")]
-    public float zoomSpeed = 0.5f;
+    public float zoomSpeed = 10f;
 
     private float previousTimeScale;
 
@@ -96,9 +96,11 @@ public class MiniMapDrag : MonoBehaviour,
         UpdateHoveredNode(Mouse.current.position.ReadValue());
 
         float scroll = Mouse.current.scroll.ReadValue().y;
+        
 
         if (scroll != 0)
         {
+        //    Debug.Log($"Mouse Scroll: {scroll}");
             miniMap.ZoomCamera(scroll * zoomSpeed * 0.01f);
         }
     }
