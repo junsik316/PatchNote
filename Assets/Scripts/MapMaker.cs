@@ -283,16 +283,49 @@ public class MapMaker : MonoBehaviour
         // 루프에 속하지 않는 노드는 원 바깥에 가지 형태로 배치한다.
         PlaceBranches(nodes, startNode);
 
-        PlaceBranches(nodes, startNode);
-
         // 노드 간 최소 거리 보정
         ResolveNodeOverlaps(nodes, startNode);
+
+        // 보스는 일반 배치가 끝난 다음 맵의 오른쪽 끝에 고정한다.
+        PlaceBossAtEnd(nodes);
 
         foreach (MapTree.Node node in nodes)
         {
             if (positions.TryGetValue(node, out Vector2 position))
                 node.mapPosition = position;
         }
+    }
+
+    // 모든 일반 노드의 배치 이후 보스는 오른쪽 끝에 놓는다.
+    // 간선 UI는 GenerateLines에서 최종 좌표로 그리므로 연결은 유지된다.
+    private void PlaceBossAtEnd(List<MapTree.Node> nodes)
+    {
+        MapTree.Node boss = null;
+        float maxX = float.NegativeInfinity;
+
+        foreach (MapTree.Node node in nodes)
+        {
+            if (node.type == MapTree.NodeType.boss)
+            {
+                boss = node;
+                continue;
+            }
+
+            if (positions.TryGetValue(node, out Vector2 position))
+                maxX = Mathf.Max(maxX, position.x);
+        }
+
+        if (boss == null || float.IsNegativeInfinity(maxX))
+            return;
+
+        float y = 0f;
+        if (boss.connections.Count > 0 &&
+            positions.TryGetValue(boss.connections[0], out Vector2 lastPos))
+            y = lastPos.y;
+
+        positions[boss] = new Vector2(
+            maxX + Mathf.Max(branchSpacing, minNodeDistance),
+            y);
     }
 
     // =========================================================
