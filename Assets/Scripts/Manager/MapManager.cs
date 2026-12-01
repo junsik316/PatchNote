@@ -27,6 +27,9 @@ public class MapManager : MonoBehaviour
     public bool isStageCleared = false;
     public bool isStageChecking = false;
 
+    [Header("현재 스테이지")]
+    [Min(1)] public int stageNumber = 1;
+
     [Header("플레이어 관리")]
     public GameObject playerPrefab;
 
@@ -45,7 +48,7 @@ public class MapManager : MonoBehaviour
             cardManager = CardManager.Instance;
         if (GameManager.Instance != null)
             GameManager.Instance.mapManager = this;
-        InitializeMap();
+        InitializeMap(false);
     }
 
     private void OnDestroy()
@@ -57,48 +60,76 @@ public class MapManager : MonoBehaviour
         }
     }
 
-    private void InitializeMap()
+    private void InitializeMap(bool reusePlayer)
     {
+        if (mapTree == null || roomMaker == null)
+        {
+            Debug.LogError("MapManager: MapTree or RoomMaker reference missing.", this);
+            return;
+        }
+
+        // Old RoomData entries belong to nodes from the previous map.
+        roomDataDictionary.Clear();
         mapTree.GenerateMap();
 
         mapNodes = mapTree.GetRooms();
         currentNode = mapTree.GetStartNode();
-
-        // 시작 방은 적 없이 이동할 수 있도록
-        // 최초부터 클리어 상태로 처리
         PrepareRoomState();
 
-        Vector3 startPos =
-            roomMaker.GenerateRoom(currentNode);
+        Vector3 startPos = roomMaker.GenerateRoom(currentNode);
+        Playercontroller player = reusePlayer && GameManager.Instance != null
+            ? GameManager.Instance.Player : null;
 
-
-        GameObject playerObject = Instantiate(
-            playerPrefab,
-            startPos,
-            Quaternion.identity
-        );
-
-        Playercontroller spawnedPlayer =
-            playerObject.GetComponent<Playercontroller>();
-
-        GameManager.Instance.RegisterPlayer(spawnedPlayer);
-
-        if (spawnedPlayer != null)
+        if (player == null)
         {
-            spawnedPlayer.cardManager = cardManager;
+            if (playerPrefab == null)
+            {
+                Debug.LogError("MapManager: Player prefab is not configured.", this);
+                return;
+            }
+
+            GameObject playerObject = Instantiate(playerPrefab,
+                startPos, Quaternion.identity);
+            player = playerObject.GetComponent<Playercontroller>();
+
+            if (player != null && GameManager.Instance != null)
+                GameManager.Instance.RegisterPlayer(player);
+        }
+        else
+        {
+            player.transform.position = startPos;
+            Rigidbody2D body = player.GetComponent<Rigidbody2D>();
+            if (body != null)
+            {
+                body.linearVelocity = Vector2.zero;
+                body.angularVelocity = 0f;
+            }
         }
 
-        // 누락되었던 초기화 복원
+        if (player != null)
+            player.cardManager = cardManager;
+
         SpawnCurrentRoomEnemies();
 
         if (mapMaker != null)
-        {
-            mapMaker.GenerateMapUI(
-                mapNodes,
-                currentNode
-            );
-        }
+            mapMaker.GenerateMapUI(mapNodes, currentNode);
+    }
 
+    private void AdvanceStage()
+    {
+        Debug.Log($"Boss cleared. Entering stage {stageNumber + 1}.");
+
+        if (enemySpawner != null)
+            enemySpawner.ClearEnemies();
+
+        stageNumber++;
+        InitializeMap(true);
+
+        if (miniMap != null)
+        {
+            // Existing MiniMap follows the player on the next LateUpdate.
+            miniMap.CenterOnMap();
+        }
     }
 
     // 방에 들어갈 때 클리어 기록 복원
@@ -183,7 +214,16 @@ public class MapManager : MonoBehaviour
         }
         else
         {
-            // 적이 없는 방은 바로 클리어
+            // A boss room must never auto-clear when a boss prefab/rule
+            // is not set. That would skip the entire boss encounter.
+            if (currentNode.type == MapTree.NodeType.boss)
+            {
+                Debug.LogError("MapManager: Boss room has no spawned boss. Check Boss spawn rule.", this);
+                isStageChecking = false;
+                return;
+            }
+
+            // Non-boss rooms without enemies retain the previous behavior.
             ClearStage();
         }
     }
@@ -230,6 +270,13 @@ public class MapManager : MonoBehaviour
         Debug.Log(
             $"스테이지 클리어: {currentNode.type}"
         );
+
+        if (currentNode.type == MapTree.NodeType.boss)
+        {
+            // Boss completion replaces the map instead of opening doors.
+            AdvanceStage();
+            return;
+        }
 
         // 문 개방
         OpenDoors();
