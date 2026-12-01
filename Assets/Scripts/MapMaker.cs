@@ -277,16 +277,17 @@ public class MapMaker : MonoBehaviour
             FindLoops(node, null);
         }
 
-        // 각 루프를 개별 원으로 배치한다.
+        // 일반 노드들의 위치 계산
         PlaceAllLoops(startNode);
-
-        // 루프에 속하지 않는 노드는 원 바깥에 가지 형태로 배치한다.
         PlaceBranches(nodes, startNode);
 
-        PlaceBranches(nodes, startNode);
-
-        // 노드 간 최소 거리 보정
+        // 일반 노드 간 겹침 해결
         ResolveNodeOverlaps(nodes, startNode);
+
+        // 마지막으로 보스 노드를 지도 끝에 배치
+        PlaceBossAtEnd(nodes);
+
+        
 
         foreach (MapTree.Node node in nodes)
         {
@@ -767,4 +768,44 @@ public class MapMaker : MonoBehaviour
                 break;
         }
     }
+
+    //보스방 배치
+    private void PlaceBossAtEnd(List<MapTree.Node> nodes)
+    {
+        MapTree.Node bossNode = null;
+        float maxX = float.NegativeInfinity;
+
+        foreach (MapTree.Node node in nodes)
+        {
+            if (node.type == MapTree.NodeType.boss)
+            {
+                bossNode = node;
+                continue;
+            }
+
+            if (positions.TryGetValue(node, out Vector2 pos))
+                maxX = Mathf.Max(maxX, pos.x);
+        }
+
+        if (bossNode == null || bossNode.connections.Count == 0)
+            return;
+
+        // 보스방과 연결된 마지막 일반 방
+        MapTree.Node previousNode = bossNode.connections[0];
+
+        if (!positions.TryGetValue(previousNode, out Vector2 previousPos))
+            return;
+
+        float spacing = Mathf.Max(
+            branchSpacing,
+            minNodeDistance
+        );
+
+        // 다른 모든 방보다 오른쪽에 배치
+        positions[bossNode] = new Vector2(
+            maxX + spacing,
+            previousPos.y
+        );
+    }
+
 }

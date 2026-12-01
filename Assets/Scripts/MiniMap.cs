@@ -1,3 +1,4 @@
+using Unity.VisualScripting;
 using UnityEngine;
 
 public class MiniMap : MonoBehaviour
@@ -15,11 +16,26 @@ public class MiniMap : MonoBehaviour
     public MapManager mapManager;
     public MapMaker mapMaker;
 
+    [Header("전체 지도 확대/축소")]
+    [SerializeField, Min(0.01f)]
+    private float zoomSensitivity = 1f;
+
+    private const float MinZoomSize = 3f;
+    private const float MaxZoomSize = 90f;
+
+    private const float ZoomLevelLimit = 10f;
+
+    private float zoomLevel = 0f;
+
     private bool isFullMapOpen = false;
 
     private void Start()
     {
         miniMapCamera.orthographicSize = miniCameraSize;
+        EnterFullMapMode();
+        ExitFullMapMode();
+        miniMapCamera.gameObject.SetActive(false);
+        miniMapCamera.gameObject.SetActive(true);
     }
 
     private void LateUpdate()
@@ -110,9 +126,41 @@ public class MiniMap : MonoBehaviour
         float sizeByHeight = height / 2f;
         float sizeByWidth = width / (2f * aspect);
 
-        miniMapCamera.orthographicSize =
+        float fittedSize =
             Mathf.Max(sizeByHeight, sizeByWidth) * mapPadding;
+
+        // 점근선에 너무 가까우면 스크롤 반응이 둔해지므로
+        // 초기 크기만 범위 안쪽으로 제한한다.
+        float initialSize = Mathf.Clamp(
+            fittedSize,
+            MinZoomSize + 0.5f,
+            MaxZoomSize - 0.5f
+        );
+
+        // 로지스틱 함수의 역함수로 초기 zoomLevel 계산
+        float t = (initialSize - MinZoomSize) /
+                  (MaxZoomSize - MinZoomSize);
+
+        zoomLevel = Mathf.Log((1f - t) / t);
+
+        ApplyFullMapZoom();
     }
+
+    // 마우스 스크롤에 따라 줌 좌표만 변경
+    public void ZoomCamera(float amount)
+    {
+        if (!isFullMapOpen)
+            return;
+
+        zoomLevel = Mathf.Clamp(
+            zoomLevel + amount * zoomSensitivity,
+            -ZoomLevelLimit,
+            ZoomLevelLimit
+        );
+
+        ApplyFullMapZoom();
+    }
+
 
     // UI 드래그 거리를 카메라 이동으로 변환
     public void MoveCameraByUIDelta(Vector2 delta, Vector2 displaySize)
@@ -134,16 +182,13 @@ public class MiniMap : MonoBehaviour
         miniMapCamera.transform.position += movement;
     }
 
-    //확대 함수
-    public void ZoomCamera(float amount)
+    //확대 함수   
+    private void ApplyFullMapZoom()
     {
-        if (!isFullMapOpen)
-            return;
+        float size = MinZoomSize +
+            (MaxZoomSize - MinZoomSize) /
+            (1f + Mathf.Exp(zoomLevel));
 
-        miniMapCamera.orthographicSize = Mathf.Clamp(
-            (miniMapCamera.orthographicSize - amount) * 3f,
-            3f,
-            90f
-        );
+        miniMapCamera.orthographicSize = size;
     }
 }

@@ -426,7 +426,7 @@ GameObject:
   - component: {fileID: 433542751}
   - component: {fileID: 433542755}
   m_Layer: 6
-  m_Name: MapCanvas
+  m_Name: RealMiniMapCanvas
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -535,6 +535,7 @@ MonoBehaviour:
   playerNodeUI: {fileID: 1037818538}
   mapManager: {fileID: 1890698966}
   mapMaker: {fileID: 1237805739}
+  zoomSensitivity: 1
 --- !u!1 &447659243
 GameObject:
   m_ObjectHideFlags: 0
@@ -802,7 +803,7 @@ Camera:
   far clip plane: 1000
   field of view: 60
   orthographic: 1
-  orthographic size: 1154.1267
+  orthographic size: 5
   m_Depth: 0
   m_CullingMask:
     serializedVersion: 2
@@ -1012,7 +1013,7 @@ GameObject:
   - component: {fileID: 877590062}
   - component: {fileID: 877590066}
   m_Layer: 5
-  m_Name: RealMiniMapCanvas
+  m_Name: MiniMapCanvas
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -1125,7 +1126,7 @@ MonoBehaviour:
   mapRenderTexture: {fileID: 8400000, guid: e6551b39d15d1dc4a95209a3726600e3, type: 2}
   miniResolution: {x: 512, y: 512}
   fullResolution: {x: 1920, y: 1080}
-  zoomSpeed: 0.5
+  zoomSpeed: 8
 --- !u!1 &1030156582
 GameObject:
   m_ObjectHideFlags: 0
@@ -1578,6 +1579,11 @@ MonoBehaviour:
   lineThickness: 5
   minNodeDistance: 200
   spacingIterations: 40
+  hoveredNodeColor: {r: 1, g: 0.85, b: 0.35, a: 1}
+  connectedNodeColor: {r: 0.45, g: 0.88, b: 1, a: 1}
+  hoveredLineColor: {r: 1, g: 0.85, b: 0.35, a: 1}
+  unrelatedOpacity: 0.3
+  highlightedLineWidthMultiplier: 1.8
 --- !u!1 &1253190978
 GameObject:
   m_ObjectHideFlags: 0
