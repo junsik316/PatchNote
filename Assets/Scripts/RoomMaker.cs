@@ -1,601 +1,514 @@
-using JetBrains.Annotations;
 using System.Collections.Generic;
-using Unity.VisualScripting;
 using UnityEngine;
 using UnityEngine.Tilemaps;
-using static RoomMaker.Platform;
 
+// Builds room geometry; stage progression belongs to MapManager.
 public class RoomMaker : MonoBehaviour
 {
-    //방 안의 플랫폼의 정보를 담는 클래스
+    public enum RoomLayoutType { Staircase, Zigzag, Branch, BossArena }
+
     [System.Serializable]
     public class Platform
     {
-        public enum PlatformType
-        {
-            Normal,
-            Door
-        }
+        public enum PlatformType { Normal, Door }
+        public enum PlatformElement { None, Enemy, Item }
 
-        public enum PlatformElement
-        {
-            None,
-            Enemy,
-            Item
-        }
-
-        public List<PlatformElement> elements =
-            new List<PlatformElement>();
-
+        public List<PlatformElement> elements = new List<PlatformElement>();
         public PlatformType type;
-
+        // position is the centre of the TOP surface, not the block centre.
         public Vector2Int position;
-
         public int width;
-
-        // 문 플랫폼이 연결하는 방
+        public int thickness = 1;
         public MapTree.Node targetNode;
 
-        public Platform(
-            Vector2Int position,
-            int width,
-            PlatformType type)
+        public Platform(Vector2Int position, int width, PlatformType type, int thickness = 1)
         {
             this.position = position;
             this.width = width;
             this.type = type;
+            this.thickness = Mathf.Max(1, thickness);
+        }
+
+        public RectInt Bounds
+        {
+            get
+            {
+                int left = position.x - width / 2;
+                return new RectInt(left, position.y - thickness + 1, width, thickness);
+            }
         }
     }
-    
-    public MapTree mapTree;
-    private MapTree.Node StartNode;
 
+    [Header("Dependencies")]
+    public MapTree mapTree;
+    public MapManager mapManager;
     public Tilemap tilemap;
     public TileSet tileset;
+    public GameObject doorPrefab;
+
+    [Header("Current room (runtime)")]
     public Vector2Int Mapsize = new Vector2Int(80, 100);
-
-    //방 안의 플랫폼을 담는 리스트
     public List<Platform> platforms = new List<Platform>();
+    public List<Vector2Int> platformPositions = new List<Vector2Int>();
 
+    [Header("Platform dimensions")]
     public int StartPlatformWidth = 10;
-
     public int NormalPlatformMinWidth = 5;
     public int NormalPlatformMaxWidth = 9;
-
     public int DoorPlatformWidth = 8;
-
-
-    // 플랫폼 사이의 최대 점프 거리
-    public int MaxJumpDistance = 15;
-    public int MaxJumpHeight = 12;
-
-    // 플랫폼 사이의 최소 높이 차이
-    public int MinPlatformHeight = 6;
-
-    // 플랫폼이 생성될 수 있는 맵의 여백
     public int PlatformMargin = 5;
 
-    // 플랫폼이 실제로 생성될 중심 좌표
-    public List<Vector2Int> platformPositions =
-        new List<Vector2Int>();
+    [Header("Conservative base-jump validation (no card effects)")]
+    public int MaxJumpDistance = 15;
+    public int MaxJumpHeight = 6;
+    public int MinPlatformHeight = 2;
+    [Min(0.1f)] public float BaseMoveSpeed = 5f;
+    [Min(0.1f)] public float BaseJumpImpulse = 10f;
+    [Min(0.1f)] public float BaseGravity = 9.81f;
+    [Range(0.1f, 1f)] public float JumpSafetyFactor = 0.7f;
 
-    // Grid 크기
+    [Header("Legacy grid values (no longer used for main route)")]
     public int GridCellWidth = 15;
     public int GridCellHeight = 12;
-
-    // Grid 중심에서 얼마나 랜덤하게 움직일지
     public int PositionJitterX = 4;
     public int PositionJitterY = 3;
 
-
-
-    public MapManager mapManager;
-
-    // 현재 생성 중인 방
+    private readonly List<GameObject> spawnedDoors = new List<GameObject>();
+    private readonly List<Platform> reachablePlatforms = new List<Platform>();
+    private readonly List<Platform> mainPath = new List<Platform>();
     private MapTree.Node currentNode;
 
-    
-
-    // 현재 방에서 생성한 문들
-    private List<GameObject> spawnedDoors =
-        new List<GameObject>();
-
-    public GameObject doorPrefab;
-    //시작 지점 생성
-    private void MakeStartRoom(MapTree.Node node)
+    public Vector3 GenerateRoom(MapTree.Node node)
     {
-        Debug.Log("Making Start Room");
-
-        BuildRoom(node);
-    }
-
-    private void MakeRoom(MapTree.Node node)
-    {
-        Debug.Log("Making Room at node: " + node.type);
-        Debug.Log("is MainRoute: " + node.isMainRoute);
-
-        BuildRoom(node);
-    }
-
-   
-
-
-    //플랫폼 생성
-    private void GeneratePlatformData()
-    {
-        platforms.Clear();
-        platformPositions.Clear();
-
-        // 1. 플랫폼 위치 생성
-        MakePlatformPositions();
-
-        // 2. 실제 플랫폼으로 변환
-        MakePlatformsFromPositions();
-
-        // 3. 연결된 방에 따라 문 플랫폼 지정
-        MakeDoorPlatform();
-
-        // 4. 적과 아이템 배치
-        MakePlatformElements();
-    }
-
-    private void MakePlatformPositions()
-    {
-        int startX = PlatformMargin;
-        int endX = Mapsize.x - PlatformMargin;
-
-        int startY = PlatformMargin;
-        int endY = Mapsize.y - PlatformMargin;
-
-        // 시작 위치는 맵 아래쪽 중앙
-        Vector2Int startPosition = new Vector2Int(
-            Mapsize.x / 2,
-            startY
-        );
-
-        platformPositions.Add(startPosition);
-
-        for (int y = startY; y < endY; y += GridCellHeight)
+        if (node == null || mapManager == null || mapTree == null ||
+            tilemap == null || tileset == null)
         {
-            for (int x = startX; x < endX; x += GridCellWidth)
+            Debug.LogError("RoomMaker: Missing room or required dependency.", this);
+            return Vector3.zero;
+        }
+
+        currentNode = node;
+        ClearPreviousRoom();
+
+        RoomData data = mapManager.GetRoomData(node);
+        if (data.isGenerated)
+        {
+            LoadRoomData(data);
+        }
+        else
+        {
+            Mapsize = ChooseRoomSize(node.type);
+            RoomLayoutType layout = node.type == MapTree.NodeType.boss
+                ? RoomLayoutType.BossArena : ChooseLayout(node.type);
+
+            if (layout != RoomLayoutType.BossArena)
             {
-                int centerX = x + GridCellWidth / 2;
-                int centerY = y + GridCellHeight / 2;
-
-                // Grid 중심에서 랜덤하게 이동
-                int randomX = Random.Range(
-                    -PositionJitterX,
-                    PositionJitterX + 1
-                );
-
-                int randomY = Random.Range(
-                    -PositionJitterY,
-                    PositionJitterY + 1
-                );
-
-                int finalX = centerX + randomX;
-                int finalY = centerY + randomY;
-
-                // 맵 밖으로 나가지 않도록 제한
-                finalX = Mathf.Clamp(
-                    finalX,
-                    PlatformMargin,
-                    Mapsize.x - PlatformMargin
-                );
-
-                finalY = Mathf.Clamp(
-                    finalY,
-                    PlatformMargin,
-                    Mapsize.y - PlatformMargin
-                );
-
-                Vector2Int position =
-                    new Vector2Int(finalX, finalY);
-
-                // 시작점과 너무 가까운 Grid 점은 제외
-                if (Vector2Int.Distance(
-                    position,
-                    startPosition) < GridCellHeight)
+                if (!GenerateNormalPlatforms(layout))
                 {
-                    continue;
+                    Debug.LogError("RoomMaker: Unable to build a verified route. Keeping the generated safe section.", this);
                 }
 
-                platformPositions.Add(position);
+                AssignDoorPlatforms();
+                PlacePlatformElements();
             }
+
+            data.roomSize = Mapsize;
+            data.layoutType = layout;
+            SaveRoomData(data);
+        }
+
+        DrawRoomBoundary();
+        DrawPlatforms();
+        CreateDoorsFromPlatforms();
+
+        // Boss arenas have no floating platforms and no ordinary doors.
+        if (node.type == MapTree.NodeType.boss)
+            return tilemap.GetCellCenterWorld(new Vector3Int(Mapsize.x / 4, 1, 0))
+                + Vector3.up * 1.5f;
+
+        if (platforms.Count == 0)
+        {
+            Debug.LogError("RoomMaker: No start platform.", this);
+            return Vector3.zero;
+        }
+
+        return tilemap.GetCellCenterWorld(new Vector3Int(
+            platforms[0].position.x, platforms[0].position.y + 1, 0))
+            + Vector3.up * 1.5f;
+    }
+
+    private Vector2Int ChooseRoomSize(MapTree.NodeType type)
+    {
+        switch (type)
+        {
+            case MapTree.NodeType.boss:
+                return new Vector2Int(Random.Range(100, 141), Random.Range(45, 71));
+            case MapTree.NodeType.reward:
+                return new Vector2Int(Random.Range(55, 81), Random.Range(90, 121));
+            case MapTree.NodeType.elite:
+                return new Vector2Int(Random.Range(90, 121), Random.Range(70, 101));
+            default:
+                return new Vector2Int(Random.Range(65, 91), Random.Range(65, 101));
         }
     }
 
-    private void MakePlatformsFromPositions()
+    private RoomLayoutType ChooseLayout(MapTree.NodeType type)
     {
-        for (int i = 0; i < platformPositions.Count; i++)
+        int roll = Random.Range(0, 100);
+        switch (type)
         {
-            Vector2Int position =
-                platformPositions[i];
-
-            int width;
-
-            // 첫 번째는 시작 플랫폼
-            if (i == 0)
-            {
-                width = StartPlatformWidth;
-            }
-            else
-            {
-                width = Random.Range(
-                    NormalPlatformMinWidth,
-                    NormalPlatformMaxWidth + 1
-                );
-            }
-
-            Platform platform = new Platform(
-                position,
-                width,
-                Platform.PlatformType.Normal
-            );
-
-            platforms.Add(platform);
+            case MapTree.NodeType.reward:
+                return roll < 65 ? RoomLayoutType.Staircase : RoomLayoutType.Zigzag;
+            case MapTree.NodeType.hard:
+                return roll < 15 ? RoomLayoutType.Staircase :
+                    roll < 75 ? RoomLayoutType.Zigzag : RoomLayoutType.Branch;
+            case MapTree.NodeType.elite:
+                return roll < 10 ? RoomLayoutType.Staircase :
+                    roll < 30 ? RoomLayoutType.Zigzag : RoomLayoutType.Branch;
+            default:
+                return roll < 40 ? RoomLayoutType.Staircase :
+                    roll < 75 ? RoomLayoutType.Zigzag : RoomLayoutType.Branch;
         }
     }
 
-    private void MakeDoorPlatform()
+    private bool GenerateNormalPlatforms(RoomLayoutType layout)
     {
-        if (currentNode == null)
-            return;
+        platforms.Clear();
+        reachablePlatforms.Clear();
+        mainPath.Clear();
+        platformPositions.Clear();
 
-        List<MapTree.Node> connectedNodes =
-            currentNode.connections;
+        int startY = Mathf.Max(PlatformMargin, 5);
+        Platform start = new Platform(
+            new Vector2Int(Mapsize.x / 2, startY),
+            Mathf.Max(StartPlatformWidth, DoorPlatformWidth),
+            Platform.PlatformType.Normal, 3);
+        AddReachable(start, true);
 
-        if (connectedNodes == null ||
-            connectedNodes.Count == 0)
-            return;
+        int exits = currentNode.connections != null ? currentNode.connections.Count : 0;
+        float targetRatio = currentNode.type == MapTree.NodeType.reward ? 0.75f : 0.55f;
+        int targetY = Mathf.RoundToInt(Mapsize.y * targetRatio);
+        int direction = Random.value < 0.5f ? -1 : 1;
 
-        List<Platform> possiblePlatforms =
-            new List<Platform>();
-
-        foreach (Platform platform in platforms)
+        // Incremental verified path: every accepted next platform must be
+        // reachable from the previous one using baseline (unmodified) jump.
+        for (int step = 0; step < 70; step++)
         {
-            // 시작 플랫폼 제외
-            if (platform == platforms[0])
+            if (mainPath.Count >= exits + 3 &&
+                mainPath[mainPath.Count - 1].position.y >= targetY)
+                break;
+
+            Platform previous = mainPath[mainPath.Count - 1];
+            Platform next = null;
+
+            for (int attempt = 0; attempt < 65; attempt++)
+            {
+                int side = direction;
+                if (attempt > 16 && Random.value < 0.5f)
+                    side = -side;
+
+                int rise = Random.Range(2, 4);
+                int dx = Random.Range(9, 15);
+                int x = previous.position.x + side * dx;
+                int y = previous.position.y + rise;
+                int width = Random.Range(
+                    Mathf.Max(6, DoorPlatformWidth),
+                    Mathf.Max(7, NormalPlatformMaxWidth + 4) + 1);
+                int thickness = Random.Range(2, 6);
+
+                Platform candidate = new Platform(
+                    new Vector2Int(x, y), width, Platform.PlatformType.Normal, thickness);
+                if (!IsInsideRoom(candidate) || !HasClearSpace(candidate) ||
+                    !CanJump(previous, candidate))
+                    continue;
+
+                next = candidate;
+                direction = side;
+                break;
+            }
+
+            if (next == null)
+                break;
+
+            AddReachable(next, true);
+
+            // Zigzags swap sides regularly; staircase only turns at walls.
+            if (layout == RoomLayoutType.Zigzag && step % 3 == 2)
+                direction = -direction;
+            else if (layout == RoomLayoutType.Branch && step % 5 == 4)
+                direction = -direction;
+            else if (next.position.x < PlatformMargin + 15 ||
+                     next.position.x > Mapsize.x - PlatformMargin - 15)
+                direction = -direction;
+        }
+
+        // Extra thick terrain starts from a randomly chosen reachable platform.
+        // Each accepted child becomes another possible parent.
+        int branchTarget = Mathf.Clamp(
+            Mapsize.x * Mapsize.y / 850,
+            layout == RoomLayoutType.Branch ? 8 : 4,
+            layout == RoomLayoutType.Branch ? 24 : 16);
+
+        for (int i = 0; i < branchTarget; i++)
+        {
+            bool placed = false;
+            for (int attempt = 0; attempt < 45; attempt++)
+            {
+                Platform parent = reachablePlatforms[Random.Range(0, reachablePlatforms.Count)];
+                int side = Random.value < 0.5f ? -1 : 1;
+                int x = parent.position.x + side * Random.Range(9, 17);
+                int y = parent.position.y + Random.Range(-3, 4);
+                int width = Random.Range(
+                    Mathf.Max(5, NormalPlatformMinWidth),
+                    Mathf.Max(7, NormalPlatformMaxWidth + 6) + 1);
+                int thickness = Random.Range(2, 8);
+                Platform candidate = new Platform(
+                    new Vector2Int(x, y), width, Platform.PlatformType.Normal, thickness);
+
+                if (!IsInsideRoom(candidate) || !HasClearSpace(candidate) ||
+                    !CanJump(parent, candidate))
+                    continue;
+
+                AddReachable(candidate, false);
+                placed = true;
+                break;
+            }
+
+            // This is optional decoration; failed placements are deliberately skipped.
+            if (!placed)
                 continue;
-
-            // 높은 위치의 플랫폼 우선 선택
-            if (platform.position.y >= Mapsize.y * 0.35f)
-            {
-                possiblePlatforms.Add(platform);
-            }
         }
 
-        // 후보가 부족하면 나머지 플랫폼도 추가
-        if (possiblePlatforms.Count < connectedNodes.Count)
+        // The mandatory route is explicitly constructed from reachable hops.
+        // Doors are only placed on mainPath, never on unverified random locations.
+        if (mainPath.Count < exits + 1)
         {
-            foreach (Platform platform in platforms)
-            {
-                if (platform == platforms[0])
-                    continue;
-
-                if (possiblePlatforms.Contains(platform))
-                    continue;
-
-                possiblePlatforms.Add(platform);
-            }
+            Debug.LogError("RoomMaker: Not enough reachable platforms for all exits.", this);
+            return false;
         }
 
-        if (possiblePlatforms.Count < connectedNodes.Count)
+        return true;
+    }
+
+    private void AddReachable(Platform platform, bool partOfMainPath)
+    {
+        platforms.Add(platform);
+        reachablePlatforms.Add(platform);
+        platformPositions.Add(platform.position);
+        if (partOfMainPath)
+            mainPath.Add(platform);
+    }
+
+    private bool IsInsideRoom(Platform platform)
+    {
+        RectInt rect = platform.Bounds;
+        return rect.xMin >= PlatformMargin &&
+               rect.xMax <= Mapsize.x - PlatformMargin &&
+               rect.yMin >= 2 &&
+               rect.yMax <= Mapsize.y - PlatformMargin - 2;
+    }
+
+    private bool HasClearSpace(Platform candidate)
+    {
+        // Keep a small gap around solid terrain for the player collider.
+        RectInt padded = candidate.Bounds;
+        padded.xMin -= 1;
+        padded.xMax += 1;
+        padded.yMin -= 1;
+        padded.yMax += 2;
+
+        foreach (Platform existing in platforms)
         {
-            Debug.LogError("문을 생성할 플랫폼이 부족합니다.");
+            if (padded.Overlaps(existing.Bounds))
+                return false;
+        }
+
+        return true;
+    }
+
+    private bool CanJump(Platform from, Platform to)
+    {
+        float deltaY = to.position.y - from.position.y;
+        float maxRise = BaseJumpImpulse * BaseJumpImpulse /
+            (2f * BaseGravity);
+        if (deltaY > Mathf.Min(MaxJumpHeight, maxRise * JumpSafetyFactor))
+            return false;
+
+        // Descending crossing of the destination platform's top surface.
+        float discriminant = BaseJumpImpulse * BaseJumpImpulse -
+            2f * BaseGravity * deltaY;
+        if (discriminant < 0f)
+            return false;
+
+        float time = (BaseJumpImpulse + Mathf.Sqrt(discriminant)) /
+            BaseGravity;
+
+        // Landing may happen anywhere on the platform's upper face.
+        float centreDistance = Mathf.Abs(from.position.x - to.position.x);
+        float edgeGap = Mathf.Max(0f,
+            centreDistance - from.width * 0.5f - to.width * 0.5f);
+
+        float possibleDistance = Mathf.Min(MaxJumpDistance,
+            BaseMoveSpeed * time * JumpSafetyFactor);
+
+        // Avoid assuming the player can stand on a zero-width tip.
+        return edgeGap + 1f <= possibleDistance;
+    }
+
+    private void AssignDoorPlatforms()
+    {
+        if (currentNode.connections == null)
+            return;
+
+        int count = currentNode.connections.Count;
+        if (mainPath.Count <= count)
+        {
+            Debug.LogError("RoomMaker: No valid path for every door.", this);
             return;
         }
 
-        foreach (MapTree.Node targetNode in connectedNodes)
+        // Distribute exits along the reachable main route, preferring upper
+        // platforms without accidentally choosing the spawn platform.
+        for (int i = 0; i < count; i++)
         {
-            int randomIndex = Random.Range(
-                0,
-                possiblePlatforms.Count
-            );
-
-            Platform doorPlatform =
-                possiblePlatforms[randomIndex];
-
-            possiblePlatforms.RemoveAt(randomIndex);
-
+            int index = Mathf.Clamp(
+                mainPath.Count - count + i,
+                1, mainPath.Count - 1);
+            Platform doorPlatform = mainPath[index];
             doorPlatform.type = Platform.PlatformType.Door;
-            doorPlatform.width = DoorPlatformWidth;
-
-            // 연결 대상 저장
-            doorPlatform.targetNode = targetNode;
+            doorPlatform.targetNode = currentNode.connections[i];
+            // The platform was created wide enough; do not widen it after validation.
         }
     }
 
-    private void MakePlatformElements()
+    private void PlacePlatformElements()
     {
-        foreach (Platform platform in platforms)
+        for (int i = 1; i < platforms.Count; i++)
         {
-            // 문 플랫폼에는 요소를 넣지 않음
-            if (platform.type ==
-                Platform.PlatformType.Door)
-            {
+            Platform platform = platforms[i];
+            if (platform.type == Platform.PlatformType.Door)
                 continue;
-            }
 
-            int random = Random.Range(0, 100);
-
-            if (random < 45)
-            {
-                platform.elements.Add(
-                    Platform.PlatformElement.Enemy
-                );
-            }
-            else if (random < 65)
-            {
-                platform.elements.Add(
-                    Platform.PlatformElement.Item
-                );
-            }
+            int roll = Random.Range(0, 100);
+            if (roll < 45)
+                platform.elements.Add(Platform.PlatformElement.Enemy);
+            else if (roll < 65)
+                platform.elements.Add(Platform.PlatformElement.Item);
         }
     }
 
+    private void DrawRoomBoundary()
+    {
+        for (int x = 0; x < Mapsize.x; x++)
+        {
+            for (int y = 0; y < Mapsize.y; y++)
+            {
+                if (x == 0 || x == Mapsize.x - 1 ||
+                    y == 0 || y == Mapsize.y - 2)
+                    tilemap.SetTile(new Vector3Int(x, y, 0), tileset.ground);
+            }
+        }
+    }
 
     private void DrawPlatforms()
     {
         foreach (Platform platform in platforms)
         {
-            int startX =
-                platform.position.x -
-                platform.width / 2;
-
-            int endX =
-                startX + platform.width;
-
-            for (int x = startX; x < endX; x++)
-            {
-                tilemap.SetTile(
-                    new Vector3Int(
-                        x,
-                        platform.position.y,
-                        0
-                    ),
-                    tileset.ground
-                );
-            }
+            RectInt bounds = platform.Bounds;
+            for (int x = bounds.xMin; x < bounds.xMax; x++)
+                for (int y = bounds.yMin; y < bounds.yMax; y++)
+                    tilemap.SetTile(new Vector3Int(x, y, 0), tileset.ground);
         }
-    }
-
-
-    // Start is called once before the first execution of Update after the MonoBehaviour is created
-
-    public Vector3 GenerateRoom(MapTree.Node node)
-    {
-        if (node == null)
-            return Vector3.zero;
-
-        if (mapManager == null || mapTree == null)
-        {
-            Debug.LogError("MapManager 또는 MapTree가 연결되지 않았습니다.");
-            return Vector3.zero;
-        }
-
-        currentNode = node;
-
-        // 이전 방 제거
-        ClearPreviousRoom();
-
-        // 방의 테두리 생성
-        DrawRoomBoundary();
-
-        // 해당 방의 저장 데이터 가져오기
-        RoomData data = mapManager.GetRoomData(currentNode);
-
-        if (data.isGenerated)
-        {
-            LoadRoomData(data);
-            Debug.Log("기존 방 불러오기: " + node.type);
-        }
-        else
-        {
-            GeneratePlatformData();
-            SaveRoomData(data);
-
-            Debug.Log("새로운 방 생성: " + node.type);
-        }
-
-        // 플랫폼 그리기
-        DrawPlatforms();
-
-        // 문 생성
-        CreateDoorsFromPlatforms();
-
-        // 플레이어 시작 위치 반환
-        if (platforms.Count == 0)
-        {
-            Debug.LogError("플랫폼이 생성되지 않았습니다.");
-            return Vector3.zero;
-        }
-
-        return new Vector3(
-            platforms[0].position.x,
-            platforms[0].position.y + 2,
-            0
-        );
     }
 
     private void ClearPreviousRoom()
     {
         tilemap.ClearAllTiles();
-
         foreach (GameObject door in spawnedDoors)
-        {
-            if (door != null)
-                Destroy(door);
-        }
-
+            if (door != null) Destroy(door);
         spawnedDoors.Clear();
-
         platforms.Clear();
         platformPositions.Clear();
+        reachablePlatforms.Clear();
+        mainPath.Clear();
     }
 
-    private void BuildRoom(MapTree.Node node)
-    {
-        // 방의 테두리 생성
-        for (int i = 0; i < Mapsize.x; i++)
-        {
-            for (int j = 0; j < Mapsize.y; j++)
-            {
-                if (i == 0 ||
-                    i == Mapsize.x - 1 ||
-                    j == 0 ||
-                    j == Mapsize.y - 2)
-                {
-                    tilemap.SetTile(
-                        new Vector3Int(i, j, 0),
-                        tileset.ground
-                    );
-                }
-            }
-        }
-
-        // 플랫폼 생성
-        GeneratePlatformData();
-
-       
-    }
-
-    //테두리 생성
-    private void DrawRoomBoundary()
-    {
-        for (int i = 0; i < Mapsize.x; i++)
-        {
-            for (int j = 0; j < Mapsize.y; j++)
-            {
-                if (i == 0 ||
-                    i == Mapsize.x - 1 ||
-                    j == 0 ||
-                    j == Mapsize.y - 2)
-                {
-                    tilemap.SetTile(
-                        new Vector3Int(i, j, 0),
-                        tileset.ground
-                    );
-                }
-            }
-        }
-    }
-
-    //저장
     private void SaveRoomData(RoomData data)
     {
         data.platforms.Clear();
-
         foreach (Platform platform in platforms)
         {
-            Platform copy = new Platform(
-                platform.position,
-                platform.width,
-                platform.type
-            );
-
-            // 플랫폼에 배치된 요소 복사
-            copy.elements = new List<PlatformElement>(
-                platform.elements
-            );
-
-            // 문 목적지 복사
+            Platform copy = new Platform(platform.position, platform.width,
+                platform.type, platform.thickness);
+            copy.elements = new List<Platform.PlatformElement>(platform.elements);
             copy.targetNode = platform.targetNode;
-
             data.platforms.Add(copy);
         }
-
         data.isGenerated = true;
     }
 
-    //불러오기
     private void LoadRoomData(RoomData data)
     {
+        Mapsize = data.roomSize;
         platforms.Clear();
-
-        foreach (Platform savedPlatform in data.platforms)
+        platformPositions.Clear();
+        foreach (Platform saved in data.platforms)
         {
-            Platform copy = new Platform(
-                savedPlatform.position,
-                savedPlatform.width,
-                savedPlatform.type
-            );
-
-            copy.elements = new List<PlatformElement>(
-                savedPlatform.elements
-            );
-
-            copy.targetNode = savedPlatform.targetNode;
-
+            Platform copy = new Platform(saved.position, saved.width,
+                saved.type, saved.thickness);
+            copy.elements = new List<Platform.PlatformElement>(saved.elements);
+            copy.targetNode = saved.targetNode;
             platforms.Add(copy);
+            platformPositions.Add(copy.position);
         }
     }
-
 
     private void CreateDoorsFromPlatforms()
     {
-        RoomData roomData =
-            mapManager.GetRoomData(currentNode);
+        if (currentNode.type == MapTree.NodeType.boss)
+            return;
 
+        RoomData data = mapManager.GetRoomData(currentNode);
         foreach (Platform platform in platforms)
         {
-            if (platform.type != Platform.PlatformType.Door)
+            if (platform.type != Platform.PlatformType.Door ||
+                platform.targetNode == null)
                 continue;
 
-            if (platform.targetNode == null)
-                continue;
-
-            Vector3 doorPosition = new Vector3(
-                platform.position.x,
-                platform.position.y + 2,
-                0
-            );
-
-            GameObject doorObject = Instantiate(
-                doorPrefab,
-                doorPosition,
-                Quaternion.identity
-            );
-
-            Door door = doorObject.GetComponent<Door>();
-
-            if (door != null)
+            if (doorPrefab == null)
             {
-                door.Initialize(
-                    platform.targetNode,
-                    this,
-                    mapManager
-                );
-
-                // 현재 방의 클리어 여부에 따라 설정
-                if (roomData.isCleared)
-                    door.OpenDoor();
-                else
-                    door.CloseDoor();
-
-                spawnedDoors.Add(doorObject);
+                Debug.LogError("RoomMaker: Door prefab not configured.", this);
+                return;
             }
+
+            Vector3 worldPos = tilemap.GetCellCenterWorld(
+                new Vector3Int(platform.position.x, platform.position.y + 1, 0));
+            GameObject doorObject = Instantiate(doorPrefab,
+                worldPos + Vector3.up * 1.5f, Quaternion.identity);
+            Door door = doorObject.GetComponent<Door>();
+            if (door == null)
+            {
+                Debug.LogError("RoomMaker: Door prefab needs Door.", doorObject);
+                Destroy(doorObject);
+                continue;
+            }
+
+            door.Initialize(platform.targetNode, this, mapManager);
+            if (data.isCleared) door.OpenDoor();
+            else door.CloseDoor();
+            spawnedDoors.Add(doorObject);
         }
     }
+
     public void SetAllDoorsOpen(bool isOpen)
     {
         foreach (GameObject doorObject in spawnedDoors)
         {
-            if (doorObject == null)
-                continue;
-
+            if (doorObject == null) continue;
             Door door = doorObject.GetComponent<Door>();
-
-            if (door == null)
-                continue;
-
-            if (isOpen)
-                door.OpenDoor();
-            else
-                door.CloseDoor();
+            if (door == null) continue;
+            if (isOpen) door.OpenDoor();
+            else door.CloseDoor();
         }
     }
 }
-
-
-
