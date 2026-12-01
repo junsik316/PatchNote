@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 
 
-//¸Ê ±×·¡ÇÁ ±¸Á¶¸¦ »ı¼ºÇÏ´Â Å¬·¡½º
+//ë§µ ê·¸ë˜í”„ êµ¬ì¡°ë¥¼ ìƒì„±í•˜ëŠ” í´ë˜ìŠ¤
 public class MapTree : MonoBehaviour
 {
     public enum NodeType
@@ -31,35 +31,35 @@ public class MapTree : MonoBehaviour
 
         public NodeType type;
 
-        // ÀÌÁ¦ Æ®¸®°¡ ¾Æ´Ï¶ó ±×·¡ÇÁÀÌ¹Ç·Î
-        // childrenº¸´Ù´Â connections¶ó´Â ÀÌ¸§ÀÌ ´õ ÀûÀıÇÔ
+        // ì´ì œ íŠ¸ë¦¬ê°€ ì•„ë‹ˆë¼ ê·¸ë˜í”„ì´ë¯€ë¡œ
+        // childrenë³´ë‹¤ëŠ” connectionsë¼ëŠ” ì´ë¦„ì´ ë” ì ì ˆí•¨
         public List<Node> connections = new List<Node>();
 
-        // ¸ŞÀÎ ·çÆ®¿¡ Æ÷ÇÔµÇ¾î ÀÖ´ÂÁö
+        // ë©”ì¸ ë£¨íŠ¸ì— í¬í•¨ë˜ì–´ ìˆëŠ”ì§€
         public bool isMainRoute;
 
-        // ÀÌ ³ëµå°¡ ¼ÓÇÑ °ç°¡ÁöÀÇ Æ¯¼º
+        // ì´ ë…¸ë“œê°€ ì†í•œ ê³ê°€ì§€ì˜ íŠ¹ì„±
         public int branchLength;
         public int mainRouteLength;
 
-        //¹Ì´Ï¸Ê °ü·Ã Á¤º¸
+        //ë¯¸ë‹ˆë§µ ê´€ë ¨ ì •ë³´
         public Vector2 mapPosition;
 
         public bool isVisited = false;
     }
 
-    // ¸ğµç ¹æ
+    // ëª¨ë“  ë°©
     List<Node> rooms = new List<Node>();
 
-    // Start ¡æ Boss ¸ŞÀÎ ·çÆ®
+    // Start â†’ Boss ë©”ì¸ ë£¨íŠ¸
     List<Node> mainRoute = new List<Node>();
 
-    // »ı¼ºµÈ °ç°¡Áö
+    // ìƒì„±ëœ ê³ê°€ì§€
     List<List<Node>> branches = new List<List<Node>>();
 
 
     // =========================================================
-    // ¿¬°á
+    // ì—°ê²°
     // =========================================================
 
     private void Connect(Node a, Node b)
@@ -67,7 +67,7 @@ public class MapTree : MonoBehaviour
         if (a == b)
             return;
 
-        // ÀÌ¹Ì ¿¬°áµÇ¾î ÀÖÀ¸¸é Áßº¹ ¿¬°áÇÏÁö ¾ÊÀ½
+        // ì´ë¯¸ ì—°ê²°ë˜ì–´ ìˆìœ¼ë©´ ì¤‘ë³µ ì—°ê²°í•˜ì§€ ì•ŠìŒ
         if (a.connections.Contains(b))
             return;
 
@@ -77,8 +77,8 @@ public class MapTree : MonoBehaviour
 
 
     // =========================================================
-    // ¸ŞÀÎ ·çÆ® »ı¼º
-    // Start ¡æ ¹æ ¡æ ¹æ ¡æ ... ¡æ Boss
+    // ë©”ì¸ ë£¨íŠ¸ ìƒì„±
+    // Start â†’ ë°© â†’ ë°© â†’ ... â†’ Boss
     // =========================================================
 
     private void MakeBoss(Node node, int mapDepth)
@@ -113,9 +113,9 @@ public class MapTree : MonoBehaviour
 
 
     // =========================================================
-    // °ç°¡Áö »ı¼º
+    // ê³ê°€ì§€ ìƒì„±
     //
-    // startIndex ¡æ branch ¡æ endIndex
+    // startIndex â†’ branch â†’ endIndex
     // =========================================================
 
     private void MakeBranch(int startIndex, int endIndex)
@@ -123,7 +123,7 @@ public class MapTree : MonoBehaviour
         Node startNode = mainRoute[startIndex];
         Node endNode = mainRoute[endIndex];
 
-        // °ç°¡Áö ±æÀÌ´Â ¸ŞÀÎ ·çÆ®¿Í µ¶¸³ÀûÀ¸·Î °áÁ¤
+        // ê³ê°€ì§€ ê¸¸ì´ëŠ” ë©”ì¸ ë£¨íŠ¸ì™€ ë…ë¦½ì ìœ¼ë¡œ ê²°ì •
         int branchLength = Random.Range(
             MinBranchLength,
             MaxBranchLength + 1
@@ -136,7 +136,7 @@ public class MapTree : MonoBehaviour
         Node currentNode = startNode;
 
         // -----------------------------------------------------
-        // °ç°¡Áö ¹æ »ı¼º
+        // ê³ê°€ì§€ ë°© ìƒì„±
         // -----------------------------------------------------
 
         for (int i = 0; i < branchLength; i++)
@@ -154,13 +154,13 @@ public class MapTree : MonoBehaviour
             currentNode = newNode;
         }
 
-        // ¸¶Áö¸· °ç°¡Áö ¹æ ¡æ ¸ŞÀÎ ·çÆ® µµÂøÁ¡
+        // ë§ˆì§€ë§‰ ê³ê°€ì§€ ë°© â†’ ë©”ì¸ ë£¨íŠ¸ ë„ì°©ì 
         Connect(currentNode, endNode);
 
         branches.Add(branch);
 
         // -----------------------------------------------------
-        // °ç°¡Áö ±æÀÌ¿¡ µû¶ó Å¸ÀÔ °áÁ¤
+        // ê³ê°€ì§€ ê¸¸ì´ì— ë”°ë¼ íƒ€ì… ê²°ì •
         // -----------------------------------------------------
 
         SetBranchTypes(branch, branchLength, mainRouteLength);
@@ -168,16 +168,16 @@ public class MapTree : MonoBehaviour
 
 
     // =========================================================
-    // °ç°¡Áö ³­ÀÌµµ / º¸»ó ¹èÁ¤
+    // ê³ê°€ì§€ ë‚œì´ë„ / ë³´ìƒ ë°°ì •
     //
     // branchLength < mainRouteLength
-    //     ¡æ ÂªÀº Áö¸§±æ ¡æ Hard / Elite Áõ°¡
+    //     â†’ ì§§ì€ ì§€ë¦„ê¸¸ â†’ Hard / Elite ì¦ê°€
     //
     // branchLength == mainRouteLength
-    //     ¡æ ±ÕÇü
+    //     â†’ ê· í˜•
     //
     // branchLength > mainRouteLength
-    //     ¡æ ±ä ±æ ¡æ Reward Áõ°¡
+    //     â†’ ê¸´ ê¸¸ â†’ Reward ì¦ê°€
     // =========================================================
 
     private void SetBranchTypes(
@@ -192,8 +192,8 @@ public class MapTree : MonoBehaviour
             int random;
 
             // -------------------------------------------------
-            // ¸ŞÀÎ ·çÆ®º¸´Ù ÂªÀº °æ¿ì
-            // ºü¸£Áö¸¸ À§ÇèÇÑ ±æ
+            // ë©”ì¸ ë£¨íŠ¸ë³´ë‹¤ ì§§ì€ ê²½ìš°
+            // ë¹ ë¥´ì§€ë§Œ ìœ„í—˜í•œ ê¸¸
             // -------------------------------------------------
 
             if (difference < 0)
@@ -219,7 +219,7 @@ public class MapTree : MonoBehaviour
             }
 
             // -------------------------------------------------
-            // °°Àº ±æÀÌ
+            // ê°™ì€ ê¸¸ì´
             // -------------------------------------------------
 
             else if (difference == 0)
@@ -245,8 +245,8 @@ public class MapTree : MonoBehaviour
             }
 
             // -------------------------------------------------
-            // ¸ŞÀÎ ·çÆ®º¸´Ù ±ä °æ¿ì
-            // ¿À·¡ °É¸®Áö¸¸ º¸»óÀÌ ÁÁÀº ±æ
+            // ë©”ì¸ ë£¨íŠ¸ë³´ë‹¤ ê¸´ ê²½ìš°
+            // ì˜¤ë˜ ê±¸ë¦¬ì§€ë§Œ ë³´ìƒì´ ì¢‹ì€ ê¸¸
             // -------------------------------------------------
 
             else
@@ -275,21 +275,21 @@ public class MapTree : MonoBehaviour
 
 
     // =========================================================
-    // µÎ ³ëµå¸¦ ¿¬°áÇÒ °¡ÁßÄ¡
+    // ë‘ ë…¸ë“œë¥¼ ì—°ê²°í•  ê°€ì¤‘ì¹˜
     // =========================================================
 
     private int GetConnectionWeight(Node a, Node b)
     {
-        // ÀÚ±â ÀÚ½Å
+        // ìê¸° ìì‹ 
         if (a == b)
             return 0;
 
-        // ÀÌ¹Ì ¿¬°áµÊ
+        // ì´ë¯¸ ì—°ê²°ë¨
         if (a.connections.Contains(b))
             return 0;
 
         // ---------------------------------------------
-        // Reward ¡ê Reward
+        // Reward â†” Reward
         // ---------------------------------------------
 
         if (a.type == NodeType.reward &&
@@ -299,7 +299,7 @@ public class MapTree : MonoBehaviour
         }
 
         // ---------------------------------------------
-        // Boss¿ÍÀÇ Ãß°¡ ¿¬°á
+        // Bossì™€ì˜ ì¶”ê°€ ì—°ê²°
         // ---------------------------------------------
 
         if (a.type == NodeType.boss ||
@@ -386,7 +386,7 @@ public class MapTree : MonoBehaviour
             return 3;
         }
 
-        // Elite ¡ê Elite
+        // Elite â†” Elite
         if (a.type == NodeType.elite &&
             b.type == NodeType.elite)
         {
@@ -398,7 +398,7 @@ public class MapTree : MonoBehaviour
 
 
     // =========================================================
-    // °¡ÁßÄ¡¿¡ µû¶ó ·£´ı ³ëµå ¼±ÅÃ
+    // ê°€ì¤‘ì¹˜ì— ë”°ë¼ ëœë¤ ë…¸ë“œ ì„ íƒ
     // =========================================================
 
     private Node GetWeightedRandomNode(Node source)
@@ -439,10 +439,10 @@ public class MapTree : MonoBehaviour
 
 
     // =========================================================
-    // Ãß°¡ °£¼± »ı¼º
+    // ì¶”ê°€ ê°„ì„  ìƒì„±
     //
-    // ·£´ı ³ëµå ÇÏ³ª¸¦ °í¸£°í
-    // °¡ÁßÄ¡¿¡ µû¶ó ´Ù¸¥ ³ëµå¿Í ¿¬°á
+    // ëœë¤ ë…¸ë“œ í•˜ë‚˜ë¥¼ ê³ ë¥´ê³ 
+    // ê°€ì¤‘ì¹˜ì— ë”°ë¼ ë‹¤ë¥¸ ë…¸ë“œì™€ ì—°ê²°
     // =========================================================                     
 
     private void MakeExtraConnections()
@@ -476,8 +476,13 @@ public class MapTree : MonoBehaviour
 
     public void GenerateMap()
     {
+        // ìƒˆ ìŠ¤í…Œì´ì§€ë¥¼ ìƒì„±í•  ë•Œ ì´ì „ ìŠ¤í…Œì´ì§€ ë…¸ë“œ ì°¸ì¡°ë¥¼ íê¸°í•œë‹¤.
+        rooms.Clear();
+        mainRoute.Clear();
+        branches.Clear();
+
         // -----------------------------------------------------
-        // 1. ½ÃÀÛ ¹æ »ı¼º
+        // 1. ì‹œì‘ ë°© ìƒì„±
         // -----------------------------------------------------
 
         Node root = new Node();
@@ -490,43 +495,37 @@ public class MapTree : MonoBehaviour
 
 
         // -----------------------------------------------------
-        // 2. Start ¡æ Boss ¸ŞÀÎ ·çÆ® »ı¼º
+        // 2. Start â†’ Boss ë©”ì¸ ë£¨íŠ¸ ìƒì„±
         // -----------------------------------------------------
 
         MakeBoss(root, MapDepth);
 
 
         // -----------------------------------------------------
-        // 3. °ç°¡Áö »ı¼º
+        // 3. ê³ê°€ì§€ ìƒì„±
         // -----------------------------------------------------
 
-        for (int i = 0; i < BranchCount; i++)
+        // MapDepthê°€ ì‘ë”ë¼ë„ ìœ íš¨í•˜ì§€ ì•Šì€ Random.Range ë²”ìœ„ë¥¼ ë§Œë“¤ì§€ ì•ŠëŠ”ë‹¤.
+        if (mainRoute.Count >= 5)
         {
-            // Start¿Í Boss´Â Á¦¿Ü
-            int startIndex = Random.Range(
-                1,
-                mainRoute.Count - 2
-            );
-
-            // ¹İµå½Ã startº¸´Ù µÚ¿¡ ÀÖ´Â ³ëµå¸¦ ¼±ÅÃ
-            int endIndex = Random.Range(
-                startIndex + 1,
-                mainRoute.Count - 1
-            );
-
-            MakeBranch(startIndex, endIndex);
+            for (int i = 0; i < BranchCount; i++)
+            {
+                int startIndex = Random.Range(1, mainRoute.Count - 2);
+                int endIndex = Random.Range(startIndex + 1, mainRoute.Count - 1);
+                MakeBranch(startIndex, endIndex);
+            }
         }
 
 
         // -----------------------------------------------------
-        // 4. °ç°¡Áö³¢¸® / ÀüÃ¼ ³ëµå Ãß°¡ ¿¬°á
+        // 4. ê³ê°€ì§€ë¼ë¦¬ / ì „ì²´ ë…¸ë“œ ì¶”ê°€ ì—°ê²°
         // -----------------------------------------------------
 
         MakeExtraConnections();
     }
 
 
-    //¿¬°á Á¤º¸ ¹İÈ¯
+    //ì—°ê²° ì •ë³´ ë°˜í™˜
     public List<Node> GetRooms()
     {
         return rooms;
