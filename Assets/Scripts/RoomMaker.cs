@@ -105,7 +105,13 @@ public class RoomMaker : MonoBehaviour
             {
                 bool generated = false;
                 for (int retry = 0; retry < 8 && !generated; retry++)
-                    generated = GenerateNormalPlatforms(layout);
+                {
+                    if (!GenerateNormalPlatforms(layout))
+                        continue;
+
+                    AssignDoorPlatforms();
+                    generated = ValidateDoorReachability();
+                }
 
                 if (!generated)
                 {
@@ -113,7 +119,6 @@ public class RoomMaker : MonoBehaviour
                     return Vector3.zero;
                 }
 
-                AssignDoorPlatforms();
                 PlacePlatformElements();
             }
 
@@ -390,6 +395,51 @@ public class RoomMaker : MonoBehaviour
             doorPlatform.targetNode = currentNode.connections[i];
             // The platform was created wide enough; do not widen it after validation.
         }
+    }
+
+    // Validate the entire platform graph from the spawn location after
+    // all main, optional and door platforms have been placed.
+    // This is a conservative jump-model check, not a physics simulation.
+    private bool ValidateDoorReachability()
+    {
+        if (platforms.Count == 0)
+            return false;
+
+        HashSet<Platform> reached = new HashSet<Platform>();
+        Queue<Platform> pending = new Queue<Platform>();
+        pending.Enqueue(platforms[0]);
+        reached.Add(platforms[0]);
+
+        while (pending.Count > 0)
+        {
+            Platform current = pending.Dequeue();
+            foreach (Platform candidate in platforms)
+            {
+                if (reached.Contains(candidate))
+                    continue;
+
+                if (!CanJump(current, candidate))
+                    continue;
+
+                reached.Add(candidate);
+                pending.Enqueue(candidate);
+            }
+        }
+
+        int doorCount = 0;
+        foreach (Platform platform in platforms)
+        {
+            if (platform.type != Platform.PlatformType.Door)
+                continue;
+
+            if (!reached.Contains(platform) || platform.targetNode == null)
+                return false;
+
+            doorCount++;
+        }
+
+        return currentNode.connections != null &&
+            doorCount == currentNode.connections.Count;
     }
 
     private void PlacePlatformElements()
