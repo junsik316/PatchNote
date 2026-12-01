@@ -279,3 +279,11 @@
 - [CollisionDetectionMode2D.Continuous](https://docs.unity3d.com/jp/current/ScriptReference/CollisionDetectionMode2D.Continuous.html)
 - [Physics2D.OverlapBox](https://docs.unity3d.com/ja/current/ScriptReference/Physics2D.OverlapBox.html)
 - [Tilemap Collider 2D & Composite Collider 2D](https://docs.unity3d.com/kr/6000.0/Manual/tilemaps/work-with-tilemaps/tilemap-collider-2d.html)
+
+## 방 생성·보스 진행 마일스톤 (2026-12-01)
+
+상세 설계와 검수 조건은 [절차적 방 생성·스테이지 전환](ROOM_GENERATION_DESIGN.md) 참조.
+
+- **이번 PR:** 노드별 가변 크기, 계단/지그재그/갈림길 생성 프로필, 기본 능력 기준 필수 경로, 두꺼운 보조 플랫폼, 방 재방문 복원, 보스 무플랫폼/무문 전투장과 처치 후 새 맵 생성.
+- **Editor 확인:** 플랫폼 충돌과 점프 실제 도달, 모든 문 노드 도달, 일반/보스 적 스폰, 보스 처치/새 맵/인벤토리 지속, 씬 기본 참조.
+- **기획 보류:** 히든·보너스 맵(능력치 변화로만 진입), 시드 재현, 보스 전용 패턴·전투 연출, 정밀한 Rigidbody2D 궤적 기반 장애물 검증.
