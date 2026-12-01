@@ -25,67 +25,77 @@ public class EnemySpawnEntry
 
 public class RoomEnemySpawner : MonoBehaviour
 {
-    [Header("³ëµåº° Àû »ı¼º ¼³Á¤")]
+    [Header("ë…¸ë“œë³„ ì  ìƒì„± ì„¤ì •")]
     public List<EnemySpawnEntry> spawnRules =
         new List<EnemySpawnEntry>();
 
-    [Header("»ı¼º À§Ä¡")]
+    [Header("ë³´ìŠ¤ ë°© í¬ê¸° ì°¸ì¡°")]
+    public RoomMaker roomMaker;
+
+    [Header("ìƒì„± ìœ„ì¹˜")]
     public float spawnYOffset = 1f;
 
     [Min(0)]
     public int edgePadding = 1;
 
-    [Header("»ı¼ºµÈ ÀûÀÇ ºÎ¸ğ")]
+    [Header("ìƒì„±ëœ ì ì˜ ë¶€ëª¨")]
     public Transform enemyContainer;
 
     private List<EnemyController> spawnedEnemies =
         new List<EnemyController>();
-    // ÇöÀç ¹æÀÇ ¸ğµç ÀûÀÌ Á×À¸¸é ¹ß»ı
+    // í˜„ì¬ ë°©ì˜ ëª¨ë“  ì ì´ ì£½ìœ¼ë©´ ë°œìƒ
     public event Action AllEnemiesDefeated;
 
-    // ÇöÀç ¹æ¿¡ Àû »ı¼º
+    // í˜„ì¬ ë°©ì— ì  ìƒì„±
     public void SpawnEnemies(
         MapTree.Node node,
         List<RoomMaker.Platform> platforms,
         Tilemap tilemap,
         Transform player)
     {
-        // ÀÌÀü ¹æÀÇ Àû Á¦°Å
+        // ì´ì „ ë°©ì˜ ì  ì œê±°
         ClearEnemies();
 
         if (node == null || platforms == null ||
             tilemap == null || player == null)
         {
-            Debug.LogWarning("Àû »ı¼º¿¡ ÇÊ¿äÇÑ Á¤º¸°¡ ¾ø½À´Ï´Ù.");
+            Debug.LogWarning("ì  ìƒì„±ì— í•„ìš”í•œ ì •ë³´ê°€ ì—†ìŠµë‹ˆë‹¤.");
             return;
         }
 
-        // ³ëµå Á¾·ù È®ÀÎ
+        // ë…¸ë“œ ì¢…ë¥˜ í™•ì¸
         if (!Enum.TryParse(
             node.type.ToString(),
             true,
             out EnemyRoomType roomType))
         {
-            Debug.Log("Àû »ı¼º ±ÔÄ¢ÀÌ ¾ø´Â ³ëµåÀÔ´Ï´Ù.");
+            Debug.Log("ì  ìƒì„± ê·œì¹™ì´ ì—†ëŠ” ë…¸ë“œì…ë‹ˆë‹¤.");
             return;
         }
 
-        // ÀûÀ» »ı¼ºÇÒ ¼ö ÀÖ´Â ÇÃ·§Æû Ã£±â
+        // ë³´ìŠ¤ ì „íˆ¬ì¥ì€ í”Œë«í¼ì´ ì—†ë‹¤. ì¼ë°˜ í”Œë«í¼ ìŠ¤í°ê³¼ ë¶„ë¦¬í•œë‹¤.
+        if (roomType == EnemyRoomType.Boss)
+        {
+            SpawnBossOnFloor(node, tilemap, player);
+            return;
+        }
+
+        // ì ì„ ìƒì„±í•  ìˆ˜ ìˆëŠ” í”Œë«í¼ ì°¾ê¸°
         List<RoomMaker.Platform> enemyPlatforms =
             new List<RoomMaker.Platform>();
 
         foreach (RoomMaker.Platform platform in platforms)
         {
-            // ½ÃÀÛ ÇÃ·§Æû Á¦¿Ü
+            // ì‹œì‘ í”Œë«í¼ ì œì™¸
             if (platform == platforms[0])
                 continue;
 
-            // ¹® ÇÃ·§Æû Á¦¿Ü
+            // ë¬¸ í”Œë«í¼ ì œì™¸
             if (platform.type !=
                 RoomMaker.Platform.PlatformType.Normal)
                 continue;
 
-            // Enemy ¿ä¼Ò°¡ ÀÖ´Â ÇÃ·§Æû¸¸ »ç¿ë
+            // Enemy ìš”ì†Œê°€ ìˆëŠ” í”Œë«í¼ë§Œ ì‚¬ìš©
             if (!platform.elements.Contains(
                 RoomMaker.Platform.PlatformElement.Enemy))
                 continue;
@@ -95,11 +105,11 @@ public class RoomEnemySpawner : MonoBehaviour
 
         if (enemyPlatforms.Count == 0)
         {
-            Debug.Log("ÀûÀ» ¹èÄ¡ÇÒ ÇÃ·§ÆûÀÌ ¾ø½À´Ï´Ù.");
+            Debug.Log("ì ì„ ë°°ì¹˜í•  í”Œë«í¼ì´ ì—†ìŠµë‹ˆë‹¤.");
             return;
         }
 
-        // ³ëµå Á¾·ù¿¡ ÇØ´çÇÏ´Â »ı¼º ±ÔÄ¢ Àû¿ë
+        // ë…¸ë“œ ì¢…ë¥˜ì— í•´ë‹¹í•˜ëŠ” ìƒì„± ê·œì¹™ ì ìš©
         foreach (EnemySpawnEntry rule in spawnRules)
         {
             if (rule.roomType != roomType)
@@ -128,19 +138,63 @@ public class RoomEnemySpawner : MonoBehaviour
         }
     }
 
+    private void SpawnBossOnFloor(
+        MapTree.Node node, Tilemap tilemap, Transform player)
+    {
+        bool hasRule = false;
+
+        foreach (EnemySpawnEntry rule in spawnRules)
+        {
+            if (rule.roomType != EnemyRoomType.Boss ||
+                rule.enemyPrefab == null || rule.count <= 0)
+                continue;
+
+            hasRule = true;
+
+            // Current boss room has a flat floor and no floating platforms.
+            // Use the room's actual width through the RoomMaker reference.
+            int width = roomMaker != null ? roomMaker.Mapsize.x : 100;
+            int spawnX = Mathf.RoundToInt(width * 0.68f);
+
+            for (int i = 0; i < rule.count; i++)
+            {
+                Vector3 spawnPosition = tilemap.GetCellCenterWorld(
+                    new Vector3Int(spawnX + i * 3, 1, 0));
+                spawnPosition.y += spawnYOffset + 0.5f;
+
+                Transform parent = enemyContainer != null
+                    ? enemyContainer : transform;
+                EnemyController enemy = Instantiate(rule.enemyPrefab,
+                    spawnPosition, Quaternion.identity, parent);
+                enemy.Initialize(player);
+
+                EnemyLife life = enemy.GetComponent<EnemyLife>();
+                if (life == null)
+                    life = enemy.gameObject.AddComponent<EnemyLife>();
+                life.Initialize(this, enemy);
+                spawnedEnemies.Add(enemy);
+            }
+        }
+
+        if (!hasRule)
+            Debug.LogError(
+                "Boss room has no assigned boss spawn rule; stage will not advance.",
+                this);
+    }
+
     private void SpawnEnemy(
         EnemyController prefab,
         RoomMaker.Platform platform,
         Tilemap tilemap,
         Transform player)
     {
-        // ÇÃ·§ÆûÀÌ Â÷ÁöÇÏ´Â Å¸ÀÏ ¹üÀ§
+        // í”Œë«í¼ì´ ì°¨ì§€í•˜ëŠ” íƒ€ì¼ ë²”ìœ„
         int startX =
             platform.position.x - platform.width / 2;
 
         int endX = startX + platform.width - 1;
 
-        // ¾çÂÊ ³¡¿¡¼­ ÀÏÁ¤ °Å¸® ¶³¾îÁø °÷¿¡ ¹èÄ¡
+        // ì–‘ìª½ ëì—ì„œ ì¼ì • ê±°ë¦¬ ë–¨ì–´ì§„ ê³³ì— ë°°ì¹˜
         int minX = startX + edgePadding;
         int maxX = endX - edgePadding;
 
@@ -182,7 +236,7 @@ public class RoomEnemySpawner : MonoBehaviour
 
         enemy.Initialize(player);
 
-        // Àû »ç¸Á ÄÄÆ÷³ÍÆ® ÃÊ±âÈ­
+        // ì  ì‚¬ë§ ì»´í¬ë„ŒíŠ¸ ì´ˆê¸°í™”
         EnemyLife life = enemy.GetComponent<EnemyLife>();
 
         if (life == null)
@@ -193,7 +247,7 @@ public class RoomEnemySpawner : MonoBehaviour
         spawnedEnemies.Add(enemy);
     }
 
-    // ÀÌÀü ¹æÀÇ Àû Á¦°Å
+    // ì´ì „ ë°©ì˜ ì  ì œê±°
     public void ClearEnemies()
     {
         foreach (EnemyController enemy in spawnedEnemies)
@@ -205,7 +259,7 @@ public class RoomEnemySpawner : MonoBehaviour
         spawnedEnemies.Clear();
     }
 
-    // »ì¾Æ ÀÖ´Â Àû ¼ö
+    // ì‚´ì•„ ìˆëŠ” ì  ìˆ˜
     public int GetAliveEnemyCount()
     {
         int count = 0;
@@ -219,28 +273,28 @@ public class RoomEnemySpawner : MonoBehaviour
         return count;
     }
 
-    // ÀûÀÌ »ç¸ÁÇÒ ¶§ È£Ãâ
+    // ì ì´ ì‚¬ë§í•  ë•Œ í˜¸ì¶œ
     public void NotifyEnemyDied(EnemyController enemy)
     {
-        // ÇöÀç ¹æ¿¡¼­ °ü¸®ÇÏ´Â Àû¸¸ Ã³¸®
+        // í˜„ì¬ ë°©ì—ì„œ ê´€ë¦¬í•˜ëŠ” ì ë§Œ ì²˜ë¦¬
         if (!spawnedEnemies.Remove(enemy))
             return;
 
         Debug.Log(
-            $"Àû »ç¸Á! ³²Àº Àû: {spawnedEnemies.Count}"
+            $"ì  ì‚¬ë§! ë‚¨ì€ ì : {spawnedEnemies.Count}"
         );
 
         if (spawnedEnemies.Count == 0)
         {
-            Debug.Log("ÇöÀç ¹æÀÇ ¸ğµç Àû Ã³Ä¡!");
+            Debug.Log("í˜„ì¬ ë°©ì˜ ëª¨ë“  ì  ì²˜ì¹˜!");
             AllEnemiesDefeated?.Invoke();
         }
     }
 
-    // Å×½ºÆ®¿ë: ÇöÀç ¹æÀÇ ¸ğµç Àû Áï½Ã Ã³Ä¡
+    // í…ŒìŠ¤íŠ¸ìš©: í˜„ì¬ ë°©ì˜ ëª¨ë“  ì  ì¦‰ì‹œ ì²˜ì¹˜
     public void KillAllEnemies()
     {
-        // »ç¸Á °úÁ¤¿¡¼­ ¸®½ºÆ®°¡ ¹Ù²î¹Ç·Î º¹»çº» »ç¿ë
+        // ì‚¬ë§ ê³¼ì •ì—ì„œ ë¦¬ìŠ¤íŠ¸ê°€ ë°”ë€Œë¯€ë¡œ ë³µì‚¬ë³¸ ì‚¬ìš©
         EnemyController[] enemies =
             spawnedEnemies.ToArray();
 

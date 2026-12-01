@@ -3,20 +3,20 @@ using UnityEngine;
 
 public class MiniMap : MonoBehaviour
 {
-    [Header("Áöµµ")]
+    [Header("ï§Â€Â„")]
     public RectTransform mapContent;
 
-    [Header("Ä«¸Ş¶ó")]
+    [Header("ç§»ëŒ€Â”Â")]
     public Camera miniMapCamera;
     public float miniCameraSize = 5f;
     public float mapPadding = 1.1f;
 
-    [Header("ÇÃ·¹ÀÌ¾î Ç¥½Ã")]
+    [Header("Â”ÂŒï¿½ÂˆÂëŒÂ– Â‘ÂœÂ‹Âœ")]
     public RectTransform playerNodeUI;
     public MapManager mapManager;
     public MapMaker mapMaker;
 
-    [Header("ÀüÃ¼ Áöµµ È®´ë/Ãà¼Ò")]
+    [Header("ì „ì²´ ì§€ë„ í™•ëŒ€/ì¶•ì†Œ")]
     [SerializeField, Min(0.01f)]
     private float zoomSensitivity = 1f;
 
@@ -47,7 +47,7 @@ public class MiniMap : MonoBehaviour
         FollowPlayer();
     }
 
-    // ÇöÀç ¹æ¿¡ ¸Â°Ô ÇÃ·¹ÀÌ¾î Ç¥½Ã ÀÌµ¿
+    // Â˜Â„Â è«›â‘¹Â—Â ï§Âå¯ƒÂŒ Â”ÂŒï¿½ÂˆÂëŒÂ– Â‘ÂœÂ‹Âœ ÂëŒ€Â™
     private void UpdatePlayerNodeUI()
     {
         if (mapManager.currentNode == null)
@@ -62,7 +62,7 @@ public class MiniMap : MonoBehaviour
         playerNodeUI.position = currentRoomUI.position;
     }
 
-    // ÇÃ·¹ÀÌ¾î À§Ä¡ ÃßÀû
+    // Â”ÂŒï¿½ÂˆÂëŒÂ– ÂœÂ„ç§»Â˜ ç•°Â”ï¿½Â
     private void FollowPlayer()
     {
         if (playerNodeUI == null)
@@ -77,7 +77,7 @@ public class MiniMap : MonoBehaviour
         );
     }
 
-    // ÀüÃ¼ ¸Ê ¸ğµå ÁøÀÔ
+    // ï¿½Â„ï§£ ï§ ï§â‘¤Â“Âœ ï§Â„ÂÂ…
     public void EnterFullMapMode()
     {
         isFullMapOpen = true;
@@ -86,7 +86,7 @@ public class MiniMap : MonoBehaviour
         SetFullMapCameraSize();
     }
 
-    // ÀüÃ¼ ¸Ê ¸ğµå Á¾·á
+    // ï¿½Â„ï§£ ï§ ï§â‘¤Â“Âœ é†«Â…çŒ·ÂŒ
     public void ExitFullMapMode()
     {
         isFullMapOpen = false;
@@ -97,7 +97,7 @@ public class MiniMap : MonoBehaviour
         FollowPlayer();
     }
 
-    // ¸ÊÀÇ Áß½ÉÀ¸·Î Ä«¸Ş¶ó ÀÌµ¿
+    // ï§ë“­ÂÂ˜ ä»¥Â‘Â‹ÑŠÂœì‡°Âœ ç§»ëŒ€Â”Â ÂëŒ€Â™
     public void CenterOnMap()
     {
         Vector3[] corners = new Vector3[4];
@@ -112,7 +112,7 @@ public class MiniMap : MonoBehaviour
         );
     }
 
-    // ÀüÃ¼ Áöµµ°¡ Ä«¸Ş¶ó¿¡ µé¾î¿Àµµ·Ï ½Ã¾ß Å©±â °è»ê
+    // ï¿½Â„ï§£ ï§Â€Â„åª›Â€ ç§»ëŒ€Â”Âì‡±Â—Â Â“ã…¼Â–ëŒÂ˜ã…»Â„æ¿¡Â Â‹ÂœÂ• ÂÑˆë¦° æ€¨Â„Â‚
     public void SetFullMapCameraSize()
     {
         Vector3[] corners = new Vector3[4];
@@ -129,15 +129,15 @@ public class MiniMap : MonoBehaviour
         float fittedSize =
             Mathf.Max(sizeByHeight, sizeByWidth) * mapPadding;
 
-        // Á¡±Ù¼±¿¡ ³Ê¹« °¡±î¿ì¸é ½ºÅ©·Ñ ¹İÀÀÀÌ µĞÇØÁö¹Ç·Î
-        // ÃÊ±â Å©±â¸¸ ¹üÀ§ ¾ÈÂÊÀ¸·Î Á¦ÇÑÇÑ´Ù.
+        // ì ê·¼ì„ ì— ë„ˆë¬´ ê°€ê¹Œìš°ë©´ ìŠ¤í¬ë¡¤ ë°˜ì‘ì´ ë‘”í•´ì§€ë¯€ë¡œ
+        // ì´ˆê¸° í¬ê¸°ë§Œ ë²”ìœ„ ì•ˆìª½ìœ¼ë¡œ ì œí•œí•œë‹¤.
         float initialSize = Mathf.Clamp(
             fittedSize,
             MinZoomSize + 0.5f,
             MaxZoomSize - 0.5f
         );
 
-        // ·ÎÁö½ºÆ½ ÇÔ¼öÀÇ ¿ªÇÔ¼ö·Î ÃÊ±â zoomLevel °è»ê
+        // ë¡œì§€ìŠ¤í‹± í•¨ìˆ˜ì˜ ì—­í•¨ìˆ˜ë¡œ ì´ˆê¸° zoomLevel ê³„ì‚°
         float t = (initialSize - MinZoomSize) /
                   (MaxZoomSize - MinZoomSize);
 
@@ -146,7 +146,7 @@ public class MiniMap : MonoBehaviour
         ApplyFullMapZoom();
     }
 
-    // ¸¶¿ì½º ½ºÅ©·Ñ¿¡ µû¶ó ÁÜ ÁÂÇ¥¸¸ º¯°æ
+    // ë§ˆìš°ìŠ¤ ìŠ¤í¬ë¡¤ì— ë”°ë¼ ì¤Œ ì¢Œí‘œë§Œ ë³€ê²½
     public void ZoomCamera(float amount)
     {
         if (!isFullMapOpen)
@@ -162,7 +162,7 @@ public class MiniMap : MonoBehaviour
     }
 
 
-    // UI µå·¡±× °Å¸®¸¦ Ä«¸Ş¶ó ÀÌµ¿À¸·Î º¯È¯
+    // UI ë“œë˜ê·¸ ê±°ë¦¬ë¥¼ ì¹´ë©”ë¼ ì´ë™ìœ¼ë¡œ ë³€í™˜
     public void MoveCameraByUIDelta(Vector2 delta, Vector2 displaySize)
     {
         if (!isFullMapOpen || displaySize.x <= 0 || displaySize.y <= 0)
@@ -182,7 +182,7 @@ public class MiniMap : MonoBehaviour
         miniMapCamera.transform.position += movement;
     }
 
-    //È®´ë ÇÔ¼ö   
+    //í™•ëŒ€ í•¨ìˆ˜   
     private void ApplyFullMapZoom()
     {
         float size = MinZoomSize +

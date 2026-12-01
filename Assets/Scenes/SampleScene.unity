@@ -649,10 +649,20 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 77bba563d97358948b926ffeb30db600, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RoomEnemySpawner
+  roomMaker: {fileID: 1890698964}
   spawnRules:
   - roomType: 0
     enemyPrefab: {fileID: 8703128147124175721, guid: 32e0227f29e8cc4439c3c8e51f57d5b4, type: 3}
     count: 10
+  - roomType: 1
+    enemyPrefab: {fileID: 8703128147124175721, guid: 32e0227f29e8cc4439c3c8e51f57d5b4, type: 3}
+    count: 5
+  - roomType: 2
+    enemyPrefab: {fileID: 8703128147124175721, guid: 32e0227f29e8cc4439c3c8e51f57d5b4, type: 3}
+    count: 6
+  - roomType: 4
+    enemyPrefab: {fileID: 8703128147124175721, guid: 32e0227f29e8cc4439c3c8e51f57d5b4, type: 3}
+    count: 1
   spawnYOffset: 1
   edgePadding: 1
   enemyContainer: {fileID: 1030156583}

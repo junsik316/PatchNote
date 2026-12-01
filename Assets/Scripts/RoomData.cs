@@ -6,11 +6,15 @@ public class RoomData
 {
     public MapTree.Node node;
 
-    // ¹æ »ı¼º ¿©ºÎ
+    // ë°© ìƒì„± ì—¬ë¶€
     public bool isGenerated = false;
     public bool isCleared = false;
 
-    // ¹æÀÇ ÇÃ·§Æû Á¤º¸
+    // ì¬ë°©ë¬¸ ì‹œ ë°© í¬ê¸°ì™€ íŒ¨í„´ì„ ë‹¤ì‹œ ì¶”ì²¨í•˜ì§€ ì•ŠëŠ”ë‹¤.
+    public Vector2Int roomSize;
+    public RoomMaker.RoomLayoutType layoutType;
+
+    // ë°©ì˜ í”Œë«í¼ ì •ë³´
     public List<RoomMaker.Platform> platforms =
         new List<RoomMaker.Platform>();
 }
