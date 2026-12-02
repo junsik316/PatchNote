@@ -3,15 +3,15 @@ using UnityEngine;
 
 public class MiniMap : MonoBehaviour
 {
-    [Header("吏")]
+    [Header("미니맵 UI")]
     public RectTransform mapContent;
 
-    [Header("移대")]
+    [Header("미니맵 카메라")]
     public Camera miniMapCamera;
     public float miniCameraSize = 5f;
     public float mapPadding = 1.1f;
 
-    [Header("�댁 ")]
+    [Header("플레이어 UI 갱신")]
     public RectTransform playerNodeUI;
     public MapManager mapManager;
     public MapMaker mapMaker;
@@ -77,7 +77,8 @@ public class MiniMap : MonoBehaviour
         );
     }
 
-    // �泥 留 紐⑤ 吏
+    // �泥 留 紐⑤ 吏
+
     public void EnterFullMapMode()
     {
         isFullMapOpen = true;
@@ -86,7 +87,8 @@ public class MiniMap : MonoBehaviour
         SetFullMapCameraSize();
     }
 
-    // �泥 留 紐⑤ 醫猷
+    // �泥 留 紐⑤ 醫
+
     public void ExitFullMapMode()
     {
         isFullMapOpen = false;

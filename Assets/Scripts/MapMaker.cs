@@ -802,42 +802,6 @@ public class MapMaker : MonoBehaviour
     }
 
     //보스방 배치
-    private void PlaceBossAtEnd(List<MapTree.Node> nodes)
-    {
-        MapTree.Node bossNode = null;
-        float maxX = float.NegativeInfinity;
-
-        foreach (MapTree.Node node in nodes)
-        {
-            if (node.type == MapTree.NodeType.boss)
-            {
-                bossNode = node;
-                continue;
-            }
-
-            if (positions.TryGetValue(node, out Vector2 pos))
-                maxX = Mathf.Max(maxX, pos.x);
-        }
-
-        if (bossNode == null || bossNode.connections.Count == 0)
-            return;
-
-        // 보스방과 연결된 마지막 일반 방
-        MapTree.Node previousNode = bossNode.connections[0];
-
-        if (!positions.TryGetValue(previousNode, out Vector2 previousPos))
-            return;
-
-        float spacing = Mathf.Max(
-            branchSpacing,
-            minNodeDistance
-        );
-
-        // 다른 모든 방보다 오른쪽에 배치
-        positions[bossNode] = new Vector2(
-            maxX + spacing,
-            previousPos.y
-        );
-    }
+    
 
 }
