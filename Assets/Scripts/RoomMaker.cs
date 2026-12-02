@@ -1380,8 +1380,12 @@ public class RoomMaker : MonoBehaviour
     {
         tilemap.ClearAllTiles();
         foreach (GameObject door in spawnedDoors)
-            if (door != null)
-                Destroy(door);
+        {
+            if (door == null) continue;
+            // Disable immediately: Destroy is deferred until the frame ends.
+            door.SetActive(false);
+            Destroy(door);
+        }
         spawnedDoors.Clear();
         platforms.Clear();
         platformPositions.Clear();
@@ -1438,7 +1442,7 @@ public class RoomMaker : MonoBehaviour
             Vector3 point = tilemap.GetCellCenterWorld(
                 new Vector3Int(p.position.x, p.position.y + 1, 0));
             GameObject doorObject = Instantiate(doorPrefab,
-                point + Vector3.up * 1.5f, Quaternion.identity);
+                point + Vector3.up * 0.3f, Quaternion.identity);
             Door door = doorObject.GetComponent<Door>();
             if (door == null)
             {
@@ -1447,13 +1451,38 @@ public class RoomMaker : MonoBehaviour
                 continue;
             }
 
-            door.Initialize(p.targetNode, this, mapManager);
+            door.Initialize(currentNode, p.targetNode, mapManager);
             if (data.isCleared)
                 door.OpenDoor();
             else
                 door.CloseDoor();
             spawnedDoors.Add(doorObject);
         }
+    }
+
+    // The arrival position is calculated from the platform carrying the door
+    // that leads BACK to the previous room. No new RoomData field is required.
+    public bool TryGetDoorArrivalPosition(MapTree.Node previousRoom,
+        out Vector3 position)
+    {
+        position = Vector3.zero;
+        if (previousRoom == null || tilemap == null ||
+            currentNode == null || currentNode.type == MapTree.NodeType.boss)
+            return false;
+
+        foreach (Platform platform in platforms)
+        {
+            if (platform.type != Platform.PlatformType.Door ||
+                platform.targetNode != previousRoom)
+                continue;
+
+            position = tilemap.GetCellCenterWorld(new Vector3Int(
+                platform.position.x, platform.position.y + 1, 0)) +
+                Vector3.up * 1.5f;
+            return true;
+        }
+
+        return false;
     }
 
     public void SetAllDoorsOpen(bool isOpen)

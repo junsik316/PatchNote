@@ -36,6 +36,15 @@ public class MapMaker : MonoBehaviour
     [Range(0.05f, 1f)] public float unrelatedOpacity = 0.3f;
     [Min(1f)] public float highlightedLineWidthMultiplier = 1.8f;
 
+    [Header("문 목적지 하이라이트")]
+    public Color doorPreviewNodeColor =
+    new Color(0.35f, 1f, 0.65f);
+
+    public Color doorPreviewLineColor =
+        new Color(0.35f, 1f, 0.65f);
+
+    private MapTree.Node doorPreviewNode;
+
     private readonly Dictionary<MapTree.Node, NodeUI> nodeViews =
         new Dictionary<MapTree.Node, NodeUI>();
 
@@ -135,20 +144,51 @@ public class MapMaker : MonoBehaviour
             return;
 
         hoveredNode = node;
-        bool hovering = hoveredNode != null;
+        RefreshHighlight();
+    }
+
+    public void SetDoorPreviewNode(MapTree.Node node)
+    {
+        if (node != null && !nodeViews.ContainsKey(node))
+            node = null;
+
+        if (doorPreviewNode == node)
+            return;
+
+        doorPreviewNode = node;
+        RefreshHighlight();
+    }
+
+    private void RefreshHighlight()
+    {
+        // 문 근처에 있으면 문 목적지가 마우스 Hover보다 우선.
+        MapTree.Node selected = doorPreviewNode ?? hoveredNode;
+        bool active = selected != null;
+
+        Color nodeColor = doorPreviewNode != null
+            ? doorPreviewNodeColor
+            : hoveredNodeColor;
+
+        Color lineColor = doorPreviewNode != null
+            ? doorPreviewLineColor
+            : hoveredLineColor;
 
         foreach (KeyValuePair<MapTree.Node, NodeUI> entry in nodeViews)
         {
             if (entry.Value == null)
                 continue;
 
-            bool isHovered = hovering && entry.Key == hoveredNode;
-            bool isConnected = hovering &&
-                hoveredNode.connections.Contains(entry.Key);
+            bool isSelected = active && entry.Key == selected;
+            bool isConnected = active &&
+                selected.connections.Contains(entry.Key);
 
             entry.Value.SetHoverState(
-                isHovered, isConnected, hovering,
-                hoveredNodeColor, connectedNodeColor, unrelatedOpacity);
+                isSelected,
+                isConnected,
+                active,
+                nodeColor,
+                connectedNodeColor,
+                unrelatedOpacity);
         }
 
         foreach (MapConnection edge in lineViews)
@@ -156,12 +196,15 @@ public class MapMaker : MonoBehaviour
             if (edge.line == null)
                 continue;
 
-            bool isConnected = hovering &&
-                (edge.a == hoveredNode || edge.b == hoveredNode);
+            bool isConnected = active &&
+                (edge.a == selected || edge.b == selected);
 
             edge.line.SetHoverState(
-                hovering, isConnected, hoveredLineColor,
-                unrelatedOpacity, highlightedLineWidthMultiplier);
+                active,
+                isConnected,
+                lineColor,
+                unrelatedOpacity,
+                highlightedLineWidthMultiplier);
         }
     }
 
@@ -195,7 +238,10 @@ public class MapMaker : MonoBehaviour
         nodeUIDictionary.Clear();
         nodeViews.Clear();
         lineViews.Clear();
+
         hoveredNode = null;
+        doorPreviewNode = null; // 새 스테이지에서 이전 강조 제거
+
         lineContainer = null;
 
         CalculateMapPositions(nodes, startNode);

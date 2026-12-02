@@ -1,33 +1,34 @@
 using UnityEngine;
 
+// A door is an interaction point, NOT an automatic room-transition trigger.
+// The destination and source are passed by RoomMaker on each room render.
+[RequireComponent(typeof(Collider2D))]
 public class Door : MonoBehaviour
 {
     public bool isOpen = false;
-
-    private Collider2D doorCollider;
-    private SpriteRenderer spriteRenderer;
-
     public MapTree.Node targetRoom;
 
-    private RoomMaker roomMaker;
+    private MapTree.Node sourceRoom;
     private MapManager mapManager;
+    private Collider2D doorCollider;
+    private SpriteRenderer doorSprite;
+    private Playercontroller nearbyPlayer;
+
+    public MapTree.Node SourceRoom => sourceRoom;
 
     private void Awake()
     {
         doorCollider = GetComponent<Collider2D>();
-        spriteRenderer = GetComponent<SpriteRenderer>();
-
+        doorSprite = GetComponent<SpriteRenderer>();
         UpdateDoor();
     }
 
-    public void Initialize(
-        MapTree.Node node,
-        RoomMaker maker,
-        MapManager manager)
+    public void Initialize(MapTree.Node source, MapTree.Node target, MapManager manager)
     {
-        targetRoom = node;
-        roomMaker = maker;
+        sourceRoom = source;
+        targetRoom = target;
         mapManager = manager;
+        UpdateDoor();
     }
 
     public void OpenDoor()
@@ -44,38 +45,108 @@ public class Door : MonoBehaviour
 
     private void UpdateDoor()
     {
-        // 트리거 Collider는 계속 활성화
         if (doorCollider != null)
         {
             doorCollider.enabled = true;
             doorCollider.isTrigger = true;
         }
 
-        if (spriteRenderer != null)
+        if (doorSprite != null)
         {
-            Color color = spriteRenderer.color;
+            Color color = doorSprite.color;
             color.a = isOpen ? 0.4f : 1f;
-            spriteRenderer.color = color;
+            doorSprite.color = color;
         }
+    }
+
+    public bool IsPlayerInRange(Playercontroller player)
+    {
+        return player != null && nearbyPlayer == player &&
+            mapManager != null && mapManager.currentNode == sourceRoom;
+    }
+
+    // Return true when Space belongs to this door, even when a brief
+    // transition cooldown is active, so Space cannot accidentally jump.
+    public bool TryInteract(Playercontroller player)
+    {
+        if (!IsPlayerInRange(player) || !isOpen || targetRoom == null)
+            return false;
+
+        mapManager.TryTravelThroughDoor(this, player);
+        return true;
     }
 
     private void OnTriggerEnter2D(Collider2D other)
     {
-        if (!isOpen)
+        RegisterNearbyPlayer(other);
+    }
+
+    private void OnTriggerStay2D(Collider2D other)
+    {
+        // Also registers players teleported directly onto a doorway platform.
+        RegisterNearbyPlayer(other);
+    }
+
+    private void RegisterNearbyPlayer(Collider2D other)
+    {
+        Playercontroller player = other.GetComponentInParent<Playercontroller>();
+        if (player == null || mapManager == null || sourceRoom != mapManager.currentNode)
             return;
 
-        if (!other.CompareTag("Player"))
+        nearbyPlayer = player;
+        player.SetNearbyDoor(this);
+    }
+
+    private void OnTriggerExit2D(Collider2D other)
+    {
+        Playercontroller player = other.GetComponentInParent<Playercontroller>();
+        if (player == null || nearbyPlayer != player)
             return;
 
-        if (targetRoom == null || roomMaker == null)
-            return;
+        player.ClearNearbyDoor(this);
+        nearbyPlayer = null;
+    }
 
-        // 현재 방 정보 갱신
-        if (mapManager != null)
+    private void OnDisable()
+    {
+        if (nearbyPlayer != null)
+            nearbyPlayer.ClearNearbyDoor(this);
+        nearbyPlayer = null;
+    }
+
+    private void OnDestroy()
+    {
+        if (nearbyPlayer != null)
+            nearbyPlayer.ClearNearbyDoor(this);
+    }
+
+    private static string GetDestinationLabel(MapTree.NodeType type)
+    {
+        switch (type)
         {
-            mapManager.SetCurrentRoom(targetRoom);
+            case MapTree.NodeType.hard: return "어려운 방";
+            case MapTree.NodeType.elite: return "엘리트 방";
+            case MapTree.NodeType.reward: return "보상 방";
+            case MapTree.NodeType.boss: return "보스 방";
+            default: return "일반 방";
         }
+    }
 
-        
+    // Immediate-mode HUD avoids requiring a new Canvas or prefab reference.
+    private void OnGUI()
+    {
+        if (nearbyPlayer == null || !nearbyPlayer.IsNearbyDoor(this) ||
+            mapManager == null || mapManager.currentNode != sourceRoom ||
+            targetRoom == null)
+            return;
+
+        string message = isOpen
+            ? "[Space] " + GetDestinationLabel(targetRoom.type) + "으로 이동"
+            : "잠긴 문 - 방의 적을 모두 처치하세요";
+
+        float boxWidth = 310f;
+        Rect box = new Rect((Screen.width - boxWidth) * 0.5f,
+            Screen.height * 0.74f, boxWidth, 42f);
+        GUI.Box(box, message);
     }
 }

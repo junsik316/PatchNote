@@ -10,6 +10,7 @@ public class Playercontroller : MonoBehaviour
     private Vector2 moveVector;
     private bool isRunning;
     private int usedJumps;
+    private Door nearbyDoor;
 
     [Header("Movement")]
     public float speed = 5f; // Runtime horizontal speed; kept for Inspector compatibility.
@@ -88,6 +89,11 @@ public class Playercontroller : MonoBehaviour
         if (!context.performed || rb == null || physicsEffects == null)
             return;
 
+        // Space interacts with an OPEN nearby door before it can jump.
+        // With no open door nearby, Space retains its normal jump action.
+        if (nearbyDoor != null && nearbyDoor.TryInteract(this))
+            return;
+
         if (isOnGround)
             usedJumps = 0;
 
@@ -140,4 +146,78 @@ public class Playercontroller : MonoBehaviour
         if (collision.gameObject.CompareTag("Ground"))
             isOnGround = false;
     }
+
+    public void SetNearbyDoor(Door door)
+    {
+        if (door == null)
+            return;
+
+        if (nearbyDoor == null ||
+            !nearbyDoor.IsPlayerInRange(this) ||
+            Vector2.Distance(
+                transform.position, door.transform.position) <
+            Vector2.Distance(
+                transform.position, nearbyDoor.transform.position))
+        {
+            nearbyDoor = door;
+            RefreshDoorPreview();
+        }
+    }
+
+    public void ClearNearbyDoor(Door door)
+    {
+        if (nearbyDoor != door)
+            return;
+
+        nearbyDoor = null;
+        RefreshDoorPreview();
+    }
+
+    private void RefreshDoorPreview()
+    {
+        if (GameManager.Instance == null ||
+            GameManager.Instance.mapManager == null)
+            return;
+
+        MapManager manager = GameManager.Instance.mapManager;
+
+        if (manager.mapMaker == null)
+            return;
+
+        MapTree.Node destination = null;
+
+        if (nearbyDoor != null &&
+            nearbyDoor.IsPlayerInRange(this))
+        {
+            destination = nearbyDoor.targetRoom;
+        }
+
+        manager.mapMaker.SetDoorPreviewNode(destination);
+    }
+
+    public bool IsNearbyDoor(Door door)
+    {
+        return door != null && nearbyDoor == door;
+    }
+
+    // One atomic transition reset for both room travel and stage changes.
+    public void TeleportForRoomTransition(Vector3 destination)
+    {
+        nearbyDoor = null;
+        moveVector = Vector2.zero;
+        isRunning = false;
+        usedJumps = 0;
+        isOnGround = false;
+        isJumping = false;
+        isDoubleJumped = false;
+        if (rb != null)
+        {
+            rb.linearVelocity = Vector2.zero;
+            rb.angularVelocity = 0f;
+            rb.position = destination;
+        }
+        transform.position = destination;
+        RefreshDoorPreview();
+    }
+
 }
