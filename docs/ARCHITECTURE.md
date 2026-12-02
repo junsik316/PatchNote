@@ -199,3 +199,18 @@ SampleScene
 - [REFACTOR_ROADMAP.md](REFACTOR_ROADMAP.md): 구현 현황과 Unity 검증 여부·회귀 테스트.
 
 **설계 확정 ≠ 코드 반영 ≠ Play Mode 검증**을 문서 전반에 일관되게 적용한다.
+
+## 13. 문 이동의 입력·상태 소유권 (2026-12-02 코드 교체본)
+
+> **코드 교체본 제공, GitHub master 소스 미적용, Unity 검증 대기.**
+
+| 구성 요소 | 이동 책임 |
+|---|---|
+| `Door` | 원본 노드, 목적지 노드, 열림·근접 상태, 목적지 안내. 접촉 이벤트는 이동을 시작하지 않음 |
+| `Playercontroller` | Space 입력 시 열린 문 상호작용 우선, 그 외에는 점프. 전환 시 이동·달리기·점프 상태 초기화 |
+| `MapManager` | `TryTravelThroughDoor`에서 문의 소속·개방·실제 연결·클리어·중복/쿨다운을 확인하고 방 전환 소유 |
+| `RoomMaker` | 문 생성 시 출발·목적 노드 주입, 목적 방에서 이전 방으로 돌아가는 문 플랫폼 위치 검색 |
+| `RoomData` | 기존 `Platform.targetNode`로 복귀 위치 재구성; 문마다 새로운 스폰 데이터 필드를 요구하지 않음 |
+| `MiniMap` | 기존 `LateUpdate`로 현재 노드에 맞춰 위치 갱신 |
+
+문은 `MapManager.currentNode`를 직접 바꾸지 않는다. 보스 클리어 후 다음 스테이지 전환은 문 이동과 분리된 기존 흐름을 유지한다. 임시 안내는 `Door.OnGUI`로 구현하므로 새로운 씬·프리팹 참조가 필요 없다. 상세 흐름은 [방 생성 기술 문서](ROOM_GENERATION_DESIGN.md)를, 적용/테스트 여부는 [R-07](REFACTOR_ROADMAP.md)을 따른다.
