@@ -11,9 +11,14 @@ public class PlayerPhysicsEffects : MonoBehaviour, ICardEffectReceiver
     public float baseMoveSpeed = 5f;
     public float baseJumpForce = 10f;
 
+    [Header("기본 점프 횟수")]
+    [Min(1)] public int baseMaxJumpCount = 2;
+
     public float MoveSpeed { get; private set; }
     public float JumpForce { get; private set; }
+    public int MaxJumpCount { get; private set; } = 2;
 
+    private int bonusJumpCount;
     private float baseGravityScale;
     private float baseFriction;
     private float baseBounciness;
@@ -39,6 +44,7 @@ public class PlayerPhysicsEffects : MonoBehaviour, ICardEffectReceiver
         MoveSpeed = baseMoveSpeed;
         JumpForce = baseJumpForce;
         baseGravityScale = rb.gravityScale;
+        RefreshJumpCount();
 
         if (bodyCollider != null)
         {
@@ -58,6 +64,20 @@ public class PlayerPhysicsEffects : MonoBehaviour, ICardEffectReceiver
             baseBounciness = runtimeMaterial.bounciness;
             bodyCollider.sharedMaterial = runtimeMaterial;
         }
+    }
+
+    // Future Special/Number card evaluation calls this with the TOTAL extra
+    // jumps. Zero always restores the baseline double jump; do not add to the
+    // previous value on each refresh or card changes would stack accidentally.
+    public void SetBonusJumpCount(int extraJumps)
+    {
+        bonusJumpCount = Mathf.Max(0, extraJumps);
+        RefreshJumpCount();
+    }
+
+    private void RefreshJumpCount()
+    {
+        MaxJumpCount = Mathf.Clamp(baseMaxJumpCount + bonusJumpCount, 1, 12);
     }
 
     private void Start()
@@ -90,15 +110,21 @@ public class PlayerPhysicsEffects : MonoBehaviour, ICardEffectReceiver
         registeredManager = null;
     }
 
-    // Initial registration and later card changes share the same refresh path.
-    // Base values remain on the player and are never overwritten by cards.
     public void RefreshCardEffects(CardManager manager)
     {
         if (rb == null) return;
 
-        MoveSpeed = Mathf.Max(0f, Modified(manager, PhysicsType.MoveSpeed, baseMoveSpeed));
-        JumpForce = Mathf.Max(0f, Modified(manager, PhysicsType.JumpForce, baseJumpForce));
-        rb.gravityScale = Modified(manager, PhysicsType.GravityScale, baseGravityScale);
+        MoveSpeed = Mathf.Max(0f,
+            Modified(manager, PhysicsType.MoveSpeed, baseMoveSpeed));
+        JumpForce = Mathf.Max(0f,
+            Modified(manager, PhysicsType.JumpForce, baseJumpForce));
+        rb.gravityScale = Modified(manager, PhysicsType.GravityScale,
+            baseGravityScale);
+
+        // Special card count is intentionally not guessed from the current
+        // CardManager API. It is supplied by SetBonusJumpCount once the card
+        // evaluator implements the MaxJumpCount special effect.
+        RefreshJumpCount();
 
         if (runtimeMaterial != null)
         {
@@ -109,7 +135,8 @@ public class PlayerPhysicsEffects : MonoBehaviour, ICardEffectReceiver
         }
     }
 
-    private float Modified(CardManager manager, PhysicsType property, float baseValue)
+    private float Modified(CardManager manager, PhysicsType property,
+        float baseValue)
     {
         return manager != null
             ? manager.GetModifiedPhysicsValue(Target, property, baseValue)

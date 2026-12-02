@@ -51,20 +51,41 @@ public class RoomMaker : MonoBehaviour
             thickness);
     }
 
+    // An already-verified flight path. A negative secondJumpTime means
+    // the player lands using only the first of their available jumps.
     private struct JumpArc
     {
         public float startX;
         public float velocityX;
         public float duration;
         public float startFeetY;
+        public float secondJumpTime;
+        public float jumpVelocity;
+        public float gravity;
 
-        public JumpArc(float startX, float velocityX, float duration, float startFeetY)
+        public JumpArc(float startX, float velocityX, float duration,
+            float startFeetY, float secondJumpTime, float jumpVelocity, float gravity)
         {
             this.startX = startX;
             this.velocityX = velocityX;
             this.duration = duration;
             this.startFeetY = startFeetY;
+            this.secondJumpTime = secondJumpTime;
+            this.jumpVelocity = jumpVelocity;
+            this.gravity = gravity;
         }
+    }
+
+    private struct BaseMovementProfile
+    {
+        public float walkSpeed;
+        public float runMultiplier;
+        // AddForce(Impulse) = impulse / Rigidbody2D.mass delta velocity.
+        public float jumpVelocity;
+        public float gravity;
+        public int maxJumpCount;
+
+        public float RunSpeed => walkSpeed * runMultiplier;
     }
 
     [Header("Dependencies")]
@@ -99,6 +120,15 @@ public class RoomMaker : MonoBehaviour
     [Min(0.1f)] public float BaseJumpImpulse = 10f;
     [Min(0.1f)] public float BaseGravity = 9.81f;
     [Range(0.1f, 1f)] public float JumpSafetyFactor = 0.8f;
+    [Header("Baseline running and jump count")]
+    [Tooltip("Fallback when no player prefab is assigned. Player prefab values take precedence.")]
+    [Min(1f)] public float BaseRunMultiplier = 2f;
+    [Tooltip("Default jump count INCLUDING the ground jump. Two means double jump.")]
+    [Range(1, 2)] public int BaseJumpCount = 2;
+    [Tooltip("Maximum upward rise when using both baseline jumps; 0 disables this cap.")]
+    [Min(0)] public int MaxDoubleJumpRise = 12;
+    [Tooltip("Minimum fraction of a jump's max horizontal reach favoured by the MAIN route.")]
+    [Range(0.3f, 0.9f)] public float MainRouteJumpRatio = 0.70f;
 
     [Header("Player hitbox (match prefab, world units)")]
     [Min(0.1f)] public float PlayerWidth = 1f;
@@ -166,6 +196,52 @@ public class RoomMaker : MonoBehaviour
     private int entryRouteDirection = 1;
     private float densityNoiseOffsetX;
     private float densityNoiseOffsetY;
+    private BaseMovementProfile movement;
+
+    // Read BASE values from the player prefab rather than the player's current
+    // card-modified stats. Optional extra jumps from cards are never mandatory.
+    private void CacheBaseMovementProfile()
+    {
+        movement = new BaseMovementProfile
+        {
+            walkSpeed = Mathf.Max(0.1f, BaseMoveSpeed),
+            runMultiplier = Mathf.Max(1f, BaseRunMultiplier),
+            jumpVelocity = Mathf.Max(0.1f, BaseJumpImpulse),
+            gravity = Mathf.Max(0.1f, BaseGravity),
+            maxJumpCount = Mathf.Clamp(BaseJumpCount, 1, 2)
+        };
+
+        if (mapManager == null || mapManager.playerPrefab == null)
+            return;
+
+        GameObject prefab = mapManager.playerPrefab;
+        PlayerPhysicsEffects effects = prefab.GetComponent<PlayerPhysicsEffects>();
+        Playercontroller controller = prefab.GetComponent<Playercontroller>();
+        Rigidbody2D body = prefab.GetComponent<Rigidbody2D>();
+        BoxCollider2D box = prefab.GetComponent<BoxCollider2D>();
+
+        if (effects != null)
+        {
+            movement.walkSpeed = Mathf.Max(0.1f, effects.baseMoveSpeed);
+            movement.jumpVelocity = Mathf.Max(0.1f, effects.baseJumpForce);
+            movement.maxJumpCount = Mathf.Clamp(effects.baseMaxJumpCount, 1, 2);
+        }
+        if (controller != null)
+            movement.runMultiplier = Mathf.Max(1f, controller.runMultiplier);
+        if (body != null)
+        {
+            movement.jumpVelocity /= Mathf.Max(0.01f, body.mass);
+            movement.gravity = Mathf.Max(0.1f,
+                Mathf.Abs(Physics2D.gravity.y * body.gravityScale));
+        }
+        if (box != null)
+        {
+            PlayerWidth = Mathf.Max(0.1f,
+                box.size.x * Mathf.Abs(prefab.transform.localScale.x));
+            PlayerHeight = Mathf.Max(0.1f,
+                box.size.y * Mathf.Abs(prefab.transform.localScale.y));
+        }
+    }
 
     public Vector3 GenerateRoom(MapTree.Node node)
     {
@@ -177,6 +253,7 @@ public class RoomMaker : MonoBehaviour
         }
 
         currentNode = node;
+        CacheBaseMovementProfile();
         ClearPreviousRoom();
         RoomData data = mapManager.GetRoomData(node);
         if (data == null)
@@ -310,7 +387,17 @@ public class RoomMaker : MonoBehaviour
                 int minRise = EffectiveMinPlatformRise();
                 int maxRise = MaximumSafeRise();
                 int rise = Random.Range(minRise, maxRise + 1);
-                int gap = Random.Range(1, 5);
+
+                // Prefer real platforming jumps, with a few shorter hops for
+                // pacing and narrow corners. The collision check still decides.
+                float horizontalReach = SafeHorizontalReach(rise);
+                int desiredGap = Mathf.RoundToInt(horizontalReach *
+                    Random.Range(MainRouteJumpRatio - 0.12f,
+                        Mathf.Min(0.93f, MainRouteJumpRatio + 0.12f)) -
+                    PlayerWidth - CollisionMargin * 2f);
+                int gap = attempt % 5 == 0
+                    ? Random.Range(2, 7)
+                    : Mathf.Max(2, desiredGap);
 
                 int dx = (parent.width + width) / 2 + gap;
                 int x = parent.position.x + side * dx;
@@ -391,7 +478,8 @@ public class RoomMaker : MonoBehaviour
         // Reserve a full-width launch corridor BESIDE the doorway strip.
         // Without this, the entry headroom and thick ascending platforms
         // fight for the same space and rooms end up with doors only.
-        int launchCorridor = Mathf.Max(20, MaxJumpDistance + 5);
+        int launchCorridor = Mathf.Max(20,
+            Mathf.CeilToInt(SafeHorizontalReach(0f) * 0.95f) + 5);
         Mapsize.x = Mathf.Max(Mapsize.x,
             walkwayWidth + 2 * margin + launchCorridor + 4);
         entryTopY = Mathf.Max(5, margin);
@@ -436,17 +524,21 @@ public class RoomMaker : MonoBehaviour
     // separate stepping stones or be merged into a single wide terrace.
     private int MaximumSafeRise()
     {
-        float jumpHeight = BaseJumpImpulse * BaseJumpImpulse /
-            (2f * Mathf.Max(0.1f, BaseGravity));
+        float singleRise = movement.jumpVelocity * movement.jumpVelocity /
+            (2f * movement.gravity);
+        float maximumRise = singleRise * movement.maxJumpCount *
+            JumpSafetyFactor;
+        int configuredLimit = movement.maxJumpCount > 1
+            ? (MaxDoubleJumpRise <= 0 ? int.MaxValue : MaxDoubleJumpRise)
+            : MaxJumpHeight;
         return Mathf.Max(1, Mathf.FloorToInt(Mathf.Min(
-            MaxJumpHeight, jumpHeight * JumpSafetyFactor)));
+            configuredLimit, maximumRise)));
     }
 
     private int EffectiveMinPlatformRise()
     {
-        // Scene instances may have MinPlatformHeight=6, while the unmodified
-        // player can only safely rise about 4 cells. Never make upward
-        // generation physically impossible merely because of a setting.
+        // Clamp required rise to the baseline run + two-jump reach.
+        // A designer setting must not make upward generation impossible.
         return Mathf.Clamp(MinPlatformHeight, 1, MaximumSafeRise());
     }
 
@@ -666,21 +758,48 @@ public class RoomMaker : MonoBehaviour
         return Mathf.Clamp(count, 0, Mathf.Min(MaxExtraPlatforms, 8));
     }
 
+    // Maximum safe horizontal travel at the requested landing elevation,
+    // using RUN speed and up to TWO baseline jumps. The actual jump trajectory
+    // and all solid collisions are checked separately in TryFindJump.
     private float SafeHorizontalReach(float rise)
     {
-        if (BaseJumpImpulse <= 0f || BaseGravity <= 0f ||
-            BaseMoveSpeed <= 0f || MaxJumpDistance <= 0)
+        if (movement.jumpVelocity <= 0f || movement.gravity <= 0f)
             return 0f;
 
-        float discriminant = BaseJumpImpulse * BaseJumpImpulse -
-            2f * BaseGravity * rise;
+        float longest = SolveLandingTime(rise, -1f);
+        if (movement.maxJumpCount >= 2)
+        {
+            float apex = movement.jumpVelocity / movement.gravity;
+            for (int i = 0; i < 5; i++)
+            {
+                float secondAt = apex * (0.55f + 0.23f * i);
+                longest = Mathf.Max(longest, SolveLandingTime(rise, secondAt));
+            }
+        }
+
+        // MaxJumpDistance is retained as a PER-JUMP designer limit. An
+        // unmodified double jump may traverse up to twice that distance.
+        float designerCap = Mathf.Max(1, MaxJumpDistance) *
+            movement.maxJumpCount;
+        return Mathf.Min(designerCap,
+            longest * movement.RunSpeed * JumpSafetyFactor);
+    }
+
+    // Descending crossing time of the target ledge's top surface. A second
+    // airborne jump ADDS another upward impulse (matching Playercontroller).
+    private float SolveLandingTime(float rise, float secondJumpTime)
+    {
+        float jump = movement.jumpVelocity;
+        float gravity = movement.gravity;
+        bool doubleJump = secondJumpTime >= 0f;
+        float totalVelocity = jump * (doubleJump ? 2f : 1f);
+        float offset = rise + (doubleJump ? jump * secondJumpTime : 0f);
+        float discriminant = totalVelocity * totalVelocity -
+            2f * gravity * offset;
         if (discriminant < 0f)
             return 0f;
-
-        float flightTime = (BaseJumpImpulse + Mathf.Sqrt(discriminant)) /
-            BaseGravity;
-        return Mathf.Min(MaxJumpDistance,
-            BaseMoveSpeed * flightTime * JumpSafetyFactor);
+        float time = (totalVelocity + Mathf.Sqrt(discriminant)) / gravity;
+        return doubleJump && time <= secondJumpTime + 0.05f ? 0f : time;
     }
 
     private int SampleOptionalHorizontalGap(float safeReach, bool mergeShelf)
@@ -940,24 +1059,14 @@ public class RoomMaker : MonoBehaviour
     private bool TryFindJump(Platform from, Platform to, out JumpArc arc)
     {
         arc = default(JumpArc);
-        if (from == to || BaseMoveSpeed <= 0f || BaseJumpImpulse <= 0f ||
-            BaseGravity <= 0f)
+        if (from == to || movement.walkSpeed <= 0f ||
+            movement.jumpVelocity <= 0f || movement.gravity <= 0f)
             return false;
 
         float rise = to.position.y - from.position.y;
-        float maxRise = BaseJumpImpulse * BaseJumpImpulse / (2f * BaseGravity);
-        if (rise > Mathf.Min(MaxJumpHeight, maxRise * JumpSafetyFactor))
+        if (rise > MaximumSafeRise())
             return false;
 
-        float disc = BaseJumpImpulse * BaseJumpImpulse - 2f * BaseGravity * rise;
-        if (disc < 0f)
-            return false;
-
-        float time = (BaseJumpImpulse + Mathf.Sqrt(disc)) / BaseGravity;
-        if (time < 0.01f)
-            return false;
-
-        // Both ledges need an actual standing interval, not a mathematical point.
         RectInt a = from.Bounds;
         RectInt b = to.Bounds;
         float half = PlayerWidth * 0.5f + CollisionMargin;
@@ -965,42 +1074,65 @@ public class RoomMaker : MonoBehaviour
         float aMax = a.xMax - half;
         float bMin = b.xMin + half;
         float bMax = b.xMax - half;
-        if (aMin > aMax || bMin > bMax)
+        if (aMin >= aMax || bMin >= bMax)
             return false;
 
-        float edgeGap = Mathf.Max(0f, Mathf.Max(a.xMin - b.xMax,
+        float gap = Mathf.Max(0f, Mathf.Max(a.xMin - b.xMax,
             b.xMin - a.xMax));
-        if (edgeGap > MaxJumpDistance)
+        if (gap > SafeHorizontalReach(rise))
             return false;
 
         float nearA = Mathf.Clamp(to.position.x, aMin, aMax);
         float nearB = Mathf.Clamp(from.position.x, bMin, bMax);
-        float[] takeoffs = { nearA, from.position.x, (nearA + from.position.x) * 0.5f };
-        float[] landings = { nearB, to.position.x, (nearB + to.position.x) * 0.5f };
+        float[] takeoffs = {
+            nearA, Mathf.Clamp(from.position.x, aMin, aMax),
+            (nearA + Mathf.Clamp(from.position.x, aMin, aMax)) * 0.5f
+        };
+        float[] landings = {
+            nearB, Mathf.Clamp(to.position.x, bMin, bMax),
+            (nearB + Mathf.Clamp(to.position.x, bMin, bMax)) * 0.5f
+        };
 
-        for (int i = 0; i < takeoffs.Length; i++)
+        // Negative trigger = one jump. The other candidates use the second
+        // jump around the first apex, including slightly earlier/later taps.
+        float apex = movement.jumpVelocity / movement.gravity;
+        int modes = movement.maxJumpCount >= 2 ? 6 : 1;
+        for (int mode = 0; mode < modes; mode++)
         {
-            for (int j = 0; j < landings.Length; j++)
+            float secondAt = mode == 0 ? -1f :
+                apex * (0.55f + (mode - 1) * 0.23f);
+            float duration = SolveLandingTime(rise, secondAt);
+            if (duration <= 0.1f)
+                continue;
+
+            for (int i = 0; i < takeoffs.Length; i++)
             {
-                float vx = (landings[j] - takeoffs[i]) / time;
-                if (Mathf.Abs(vx) > BaseMoveSpeed * JumpSafetyFactor)
-                    continue;
+                for (int j = 0; j < landings.Length; j++)
+                {
+                    float vx = (landings[j] - takeoffs[i]) / duration;
+                    if (Mathf.Abs(vx) >
+                        movement.RunSpeed * JumpSafetyFactor)
+                        continue;
 
-                JumpArc proposed = new JumpArc(takeoffs[i], vx, time,
-                    from.position.y + 1f);
-                if (!JumpIsClear(proposed, from, to))
-                    continue;
+                    JumpArc proposed = new JumpArc(
+                        takeoffs[i], vx, duration, from.position.y + 1f,
+                        secondAt, movement.jumpVelocity, movement.gravity);
+                    if (!JumpIsClear(proposed, from, to))
+                        continue;
 
-                arc = proposed;
-                return true;
+                    arc = proposed;
+                    return true;
+                }
             }
         }
         return false;
     }
 
+    // Check the ACTUAL pixel geometry, including the player's head, along
+    // both jump segments. Each accepted path is preserved for later platforms.
     private bool JumpIsClear(JumpArc arc, Platform from, Platform to)
     {
-        int steps = Mathf.Max(36, Mathf.CeilToInt(arc.duration / 0.05f));
+        int steps = Mathf.Max(60, Mathf.CeilToInt(arc.duration / 0.025f));
         for (int i = 1; i < steps; i++)
         {
             Rect body = PlayerRectAt(arc, arc.duration * i / steps);
@@ -1020,8 +1152,11 @@ public class RoomMaker : MonoBehaviour
     private Rect PlayerRectAt(JumpArc arc, float time)
     {
         float x = arc.startX + arc.velocityX * time;
-        float feet = arc.startFeetY + BaseJumpImpulse * time -
-            0.5f * BaseGravity * time * time;
+        float extraVelocityDistance = arc.secondJumpTime >= 0f &&
+            time >= arc.secondJumpTime
+            ? arc.jumpVelocity * (time - arc.secondJumpTime) : 0f;
+        float feet = arc.startFeetY + arc.jumpVelocity * time +
+            extraVelocityDistance - 0.5f * arc.gravity * time * time;
         float half = PlayerWidth * 0.5f + CollisionMargin;
         return Rect.MinMaxRect(x - half, feet + CollisionMargin,
             x + half, feet + PlayerHeight + CollisionMargin);
@@ -1031,8 +1166,8 @@ public class RoomMaker : MonoBehaviour
     {
         foreach (JumpArc jump in protectedJumps)
         {
-            int steps = Mathf.Max(36,
-                Mathf.CeilToInt(jump.duration / 0.05f));
+            int steps = Mathf.Max(60,
+                Mathf.CeilToInt(jump.duration / 0.025f));
             for (int i = 1; i < steps; i++)
             {
                 Rect body = PlayerRectAt(jump, jump.duration * i / steps);

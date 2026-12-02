@@ -649,7 +649,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 77bba563d97358948b926ffeb30db600, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RoomEnemySpawner
-  roomMaker: {fileID: 1890698964}
   spawnRules:
   - roomType: 0
     enemyPrefab: {fileID: 8703128147124175721, guid: 32e0227f29e8cc4439c3c8e51f57d5b4, type: 3}
@@ -663,6 +662,7 @@ MonoBehaviour:
   - roomType: 4
     enemyPrefab: {fileID: 8703128147124175721, guid: 32e0227f29e8cc4439c3c8e51f57d5b4, type: 3}
     count: 1
+  roomMaker: {fileID: 1890698964}
   spawnYOffset: 1
   edgePadding: 1
   enemyContainer: {fileID: 1030156583}
@@ -2293,25 +2293,56 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RoomMaker
   mapTree: {fileID: 1890698963}
+  mapManager: {fileID: 1890698966}
   tilemap: {fileID: 1663580596}
   tileset: {fileID: 11400000, guid: 31db39352a7957b469d02d5e105f23e7, type: 2}
+  doorPrefab: {fileID: 6047718232439478580, guid: 7f25b0ea45f170f4195639e813aee087, type: 3}
   Mapsize: {x: 80, y: 100}
   platforms: []
+  platformPositions: []
   StartPlatformWidth: 10
   NormalPlatformMinWidth: 5
   NormalPlatformMaxWidth: 9
   DoorPlatformWidth: 8
+  PlatformMargin: 10
   MaxJumpDistance: 15
   MaxJumpHeight: 6
-  MinPlatformHeight: 6
-  PlatformMargin: 10
-  platformPositions: []
+  MinPlatformHeight: 10
+  MinVerticalClearance: 2
+  VerticalSpacingCheckDistance: 3
+  BaseMoveSpeed: 5
+  BaseJumpImpulse: 10
+  BaseGravity: 9.81
+  JumpSafetyFactor: 0.7
+  PlayerWidth: 1
+  PlayerHeight: 1
+  CollisionMargin: 0.12
+  CoverageColumns: 4
+  CoverageRows: 6
+  ExtraPlatformAreaPerNode: 480
+  MaxExtraPlatforms: 32
+  OptionalPlatformDensity: 0.85
+  PreferredOptionalJumpRatio: 0.85
+  LongJumpCandidateChance: 0.88
+  OptionalMinEdgeDistance: 5
+  OptionalMergeShelfChance: 0.08
+  DistributionNoiseScale: 0.018
+  DistributionNoiseWeight: 0.15
+  DistributionNoiseSeed: 31415
+  CarvingNoiseScale: 0.37
+  CarvingStrength: 0.7
+  SolidTopLayers: 2
+  CandidateTries: 90
+  MainRouteHeightRatio: 0.86
+  TopEmptyMargin: 12
+  PlatformMergeChance: 0.38
+  MaxMergeHorizontalGap: 3
+  MaxMergedPlatformWidth: 30
+  MaxMergesPerRoom: 6
   GridCellWidth: 15
   GridCellHeight: 12
   PositionJitterX: 4
   PositionJitterY: 3
-  mapManager: {fileID: 1890698966}
-  doorPrefab: {fileID: 6047718232439478580, guid: 7f25b0ea45f170f4195639e813aee087, type: 3}
 --- !u!4 &1890698965
 Transform:
   m_ObjectHideFlags: 0
@@ -2347,6 +2378,7 @@ MonoBehaviour:
   enemySpawner: {fileID: 497266887}
   isStageCleared: 0
   isStageChecking: 0
+  stageNumber: 1
   playerPrefab: {fileID: 2381402618250098318, guid: 8a1e72bb50cde6b4997d45209f7e3acc, type: 3}
 --- !u!1 &1936504693
 GameObject:

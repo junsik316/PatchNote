@@ -1,124 +1,143 @@
-using UnityEditor.Experimental.GraphView;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
+// The baseline character can RUN and DOUBLE JUMP without any cards.
+// Extra jumps are read from PlayerPhysicsEffects when card effects change.
 public class Playercontroller : MonoBehaviour
 {
-    Rigidbody2D rb;
-    Transform Transform;
-    //움직임 속도 조절 변수
-    public float  speed = 5f;
-    public float jumpForce = 5f;
-    Vector2 MoveVector;
-    //점프 상태를 확인하기 위한 변수
+    private Rigidbody2D rb;
+    private PlayerPhysicsEffects physicsEffects;
+    private Vector2 moveVector;
+    private bool isRunning;
+    private int usedJumps;
+
+    [Header("Movement")]
+    public float speed = 5f; // Runtime horizontal speed; kept for Inspector compatibility.
+    public float jumpForce = 5f; // Legacy serialized field; actual force comes from PlayerPhysicsEffects.
+    [Min(1f)] public float runMultiplier = 2f;
+
+    // Public state kept for the existing project and UI.
     public bool isOnGround = true;
     public bool isJumping = false;
     public bool isDoubleJumped = false;
 
-    [Header("카드 효과")]
+    [Header("Card effects")]
     public Collider2D playerCollider;
     public PhysicsMaterial2D playerMaterial;
-
     public CardManager cardManager;
 
-    private bool isRunning = false;
-
-    private PlayerPhysicsEffects physicsEffects;
-
-    // Start is called once before the first execution of Update after the MonoBehaviour is created
-    void Awake()
+    private void Awake()
     {
-        physicsEffects = GetComponent<PlayerPhysicsEffects>();
-        
-    }
-
-    void Start()
-    {
-        Transform = GetComponent<Transform>();
         rb = GetComponent<Rigidbody2D>();
-
+        physicsEffects = GetComponent<PlayerPhysicsEffects>();
         playerCollider = GetComponent<Collider2D>();
 
-        playerMaterial = Instantiate(playerCollider.sharedMaterial);
-        playerCollider.sharedMaterial = playerMaterial;
+        if (rb != null)
+            rb.collisionDetectionMode = CollisionDetectionMode2D.Continuous;
     }
 
-    // Update is called once per frame
-    void Update()
+    private void Start()
     {
-        rb.transform.position += new Vector3(MoveVector.x, MoveVector.y, 0) * speed * Time.deltaTime;
-        rb.collisionDetectionMode = CollisionDetectionMode2D.Continuous;
+        // PlayerPhysicsEffects owns the runtime physics material. Do not
+        // instantiate another copy here and silently override card friction.
+        if (playerCollider != null)
+            playerMaterial = playerCollider.sharedMaterial;
+    }
+
+    private void Update()
+    {
         if (Keyboard.current != null &&
-    Keyboard.current.eKey.wasPressedThisFrame)
+            Keyboard.current.eKey.wasPressedThisFrame &&
+            GameManager.Instance != null &&
+            GameManager.Instance.uiManager != null)
         {
             GameManager.Instance.uiManager.ToggleInventory();
         }
     }
-    //움직임 입력값을 받는 함수
-    public void Move(InputAction.CallbackContext value)
-    {
-        UpdateSpeed();
-        MoveVector = value.ReadValue<Vector2>();
-        
-    }
-    //점프
-    public void Jump(InputAction.CallbackContext callbackContext)
-    {
-        if ((isOnGround && callbackContext.performed && !isJumping )|| (!isDoubleJumped && callbackContext.performed))
-        {
-            rb.constraints = RigidbodyConstraints2D.FreezePosition;
-            rb.AddForce(Vector2.up * physicsEffects.JumpForce, ForceMode2D.Impulse);
-            rb.constraints = RigidbodyConstraints2D.None;
-            rb.constraints = RigidbodyConstraints2D.FreezeRotation;
 
-            if (isJumping) isDoubleJumped = true;
-            isJumping = true;
-            
-        }
-
-        
-        
-    }
-    //달리기
-    public void Run(InputAction.CallbackContext callbackContext)
+    private void FixedUpdate()
     {
-        if (callbackContext.performed && !isJumping)
-        {
+        if (rb == null || physicsEffects == null)
+            return;
+
+        // Only horizontal input controls running. Gravity and jumps remain
+        // under Rigidbody2D physics (never write transform.position).
+        speed = physicsEffects.MoveSpeed * (isRunning ? runMultiplier : 1f);
+        rb.linearVelocity = new Vector2(
+            Mathf.Clamp(moveVector.x, -1f, 1f) * speed,
+            rb.linearVelocity.y);
+    }
+
+    public void Move(InputAction.CallbackContext context)
+    {
+        moveVector = context.ReadValue<Vector2>();
+    }
+
+    public void Run(InputAction.CallbackContext context)
+    {
+        // Holding Run before takeoff keeps running speed while in the air.
+        // The jump validator in RoomMaker uses this same movement rule.
+        if (context.performed)
             isRunning = true;
-            UpdateSpeed();
-        }
-        else if (callbackContext.canceled)
-        {
+        else if (context.canceled)
             isRunning = false;
-            UpdateSpeed();
-        }
     }
 
-    // 충돌 감지
+    public void Jump(InputAction.CallbackContext context)
+    {
+        if (!context.performed || rb == null || physicsEffects == null)
+            return;
+
+        if (isOnGround)
+            usedJumps = 0;
+
+        int availableJumps = Mathf.Max(1, physicsEffects.MaxJumpCount);
+        if (usedJumps >= availableJumps)
+            return;
+
+        usedJumps++;
+        isOnGround = false;
+        isJumping = true;
+        isDoubleJumped = usedJumps >= 2;
+
+        // Match RoomMaker's additive-impulse flight model; Rigidbody2D mass
+        // is accounted for when the generator derives jump velocity.
+        rb.AddForce(Vector2.up * physicsEffects.JumpForce,
+            ForceMode2D.Impulse);
+    }
+
     private void OnCollisionEnter2D(Collision2D collision)
     {
-        if (collision.gameObject.CompareTag("Ground"))
+        CheckLanding(collision);
+    }
+
+    private void OnCollisionStay2D(Collision2D collision)
+    {
+        CheckLanding(collision);
+    }
+
+    private void CheckLanding(Collision2D collision)
+    {
+        if (!collision.gameObject.CompareTag("Ground") ||
+            rb == null || rb.linearVelocity.y > 0.01f)
+            return;
+
+        foreach (ContactPoint2D contact in collision.contacts)
         {
-            foreach (ContactPoint2D contact in collision.contacts)
-            {
-                // 충돌 면의 법선 벡터가 충분히 위쪽을 향하는지 확인
-                if (contact.normal.y > 0.5f)
-                {
-                    isOnGround = true;
-                    isJumping = false;
-                    isDoubleJumped = false;
-                    break;
-                }
-            }
+            if (contact.normal.y <= 0.5f)
+                continue;
+
+            isOnGround = true;
+            isJumping = false;
+            isDoubleJumped = false;
+            usedJumps = 0;
+            break;
         }
     }
 
-
-   
-
-    private void UpdateSpeed()
+    private void OnCollisionExit2D(Collision2D collision)
     {
-        speed = (isRunning ? physicsEffects.MoveSpeed *2f : physicsEffects.MoveSpeed);
+        if (collision.gameObject.CompareTag("Ground"))
+            isOnGround = false;
     }
-
 }
