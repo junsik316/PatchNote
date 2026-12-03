@@ -1594,6 +1594,8 @@ MonoBehaviour:
   hoveredLineColor: {r: 1, g: 0.85, b: 0.35, a: 1}
   unrelatedOpacity: 0.3
   highlightedLineWidthMultiplier: 1.8
+  doorPreviewNodeColor: {r: 0.35, g: 1, b: 0.65, a: 1}
+  doorPreviewLineColor: {r: 0.35, g: 1, b: 0.65, a: 1}
 --- !u!1 &1253190978
 GameObject:
   m_ObjectHideFlags: 0
@@ -2035,6 +2037,7 @@ GameObject:
   - component: {fileID: 1663580595}
   - component: {fileID: 1663580599}
   - component: {fileID: 1663580600}
+  - component: {fileID: 1663580601}
   m_Layer: 0
   m_Name: GameMap
   m_TagString: Ground
@@ -2187,7 +2190,7 @@ Rigidbody2D:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1663580593}
-  m_BodyType: 0
+  m_BodyType: 2
   m_Simulated: 1
   m_UseFullKinematicContacts: 0
   m_UseAutoMass: 0
@@ -2238,12 +2241,59 @@ TilemapCollider2D:
     m_Bits: 4294967295
   m_IsTrigger: 0
   m_UsedByEffector: 0
-  m_CompositeOperation: 0
+  m_CompositeOperation: 1
   m_CompositeOrder: 0
   m_Offset: {x: 0, y: 0}
   m_MaximumTileChangeCount: 1000
   m_ExtrusionFactor: 0
   m_UseDelaunayMesh: 0
+--- !u!66 &1663580601
+CompositeCollider2D:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1663580593}
+  m_Enabled: 1
+  serializedVersion: 3
+  m_Density: 1
+  m_Material: {fileID: 0}
+  m_IncludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ExcludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_LayerOverridePriority: 0
+  m_ForceSendLayers:
+    serializedVersion: 2
+    m_Bits: 4294967295
+  m_ForceReceiveLayers:
+    serializedVersion: 2
+    m_Bits: 4294967295
+  m_ContactCaptureLayers:
+    serializedVersion: 2
+    m_Bits: 4294967295
+  m_CallbackLayers:
+    serializedVersion: 2
+    m_Bits: 4294967295
+  m_IsTrigger: 0
+  m_UsedByEffector: 0
+  m_CompositeOperation: 0
+  m_CompositeOrder: 0
+  m_Offset: {x: 0, y: 0}
+  m_GeometryType: 1
+  m_GenerationType: 0
+  m_EdgeRadius: 0
+  m_ColliderPaths:
+  - m_Collider: {fileID: 1663580600}
+    m_ColliderPaths: []
+  m_CompositePaths:
+    m_Paths: []
+  m_VertexDistance: 0.0005
+  m_OffsetDistance: 0.00005
+  m_UseDelaunayMesh: 0
+  m_CompositeGameObject: {fileID: 1663580593}
 --- !u!1 &1890698962
 GameObject:
   m_ObjectHideFlags: 0
@@ -2314,6 +2364,10 @@ MonoBehaviour:
   BaseJumpImpulse: 10
   BaseGravity: 9.81
   JumpSafetyFactor: 0.7
+  BaseRunMultiplier: 2
+  BaseJumpCount: 2
+  MaxDoubleJumpRise: 12
+  MainRouteJumpRatio: 0.7
   PlayerWidth: 1
   PlayerHeight: 1
   CollisionMargin: 0.12
@@ -2380,6 +2434,7 @@ MonoBehaviour:
   isStageChecking: 0
   stageNumber: 1
   playerPrefab: {fileID: 2381402618250098318, guid: 8a1e72bb50cde6b4997d45209f7e3acc, type: 3}
+  doorTravelCooldown: 0.35
 --- !u!1 &1936504693
 GameObject:
   m_ObjectHideFlags: 0
