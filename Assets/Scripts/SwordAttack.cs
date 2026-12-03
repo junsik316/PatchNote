@@ -269,6 +269,10 @@ public sealed class SwordAttack : MonoBehaviour
         if (body == null)
             return;
 
+        // Gizmos can run in Edit Mode before Awake caches the collider.
+        if (bodyCollider == null)
+            bodyCollider = body;
+
         Rect rectangle = GetHitBox();
         Gizmos.color = new Color(0.4f, 0.9f, 1f, 0.9f);
         Gizmos.DrawWireCube(rectangle.center, rectangle.size);
