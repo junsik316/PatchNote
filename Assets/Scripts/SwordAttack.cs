@@ -12,6 +12,11 @@ public sealed class SwordAttack : MonoBehaviour
     [SerializeField, Min(0f)] private float baseAttackPower = 10f;
     [SerializeField, Min(0.05f)] private float attackCooldown = 0.35f;
 
+    [Header("Enemy hit reaction")]
+    [SerializeField, Min(0f)] private float knockbackSpeed = 4f;
+    [SerializeField, Min(0f)] private float knockbackLift = 1.5f;
+    [SerializeField, Min(0f)] private float staggerDuration = 0.16f;
+
     [Header("Forward hit area")]
     [SerializeField, Min(0.1f)] private float reach = 1.5f;
     [SerializeField, Min(0.1f)] private float hitboxHeight = 1.35f;
@@ -158,6 +163,15 @@ public sealed class SwordAttack : MonoBehaviour
                 continue;
 
             enemy.TakeDamage(attackPower);
+
+            if (!enemy.IsDead && attackPower > 0f)
+            {
+                EnemyController controller =
+                    enemy.GetComponent<EnemyController>();
+                if (controller != null)
+                    controller.ReceiveKnockback(facing,
+                        knockbackSpeed, knockbackLift, staggerDuration);
+            }
         }
 
         if (slashLine != null)

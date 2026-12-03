@@ -7,26 +7,31 @@ public class EnemyController : MonoBehaviour
     {
         Idle,
         Chase,
-        Attack
+        Attack,
+        Stagger
     }
 
-    [Header("ÄÄÆ÷³ÍÆ®")]
+    [Header("ì»´í¬ë„ŒíŠ¸")]
     public Rigidbody2D rb;
 
-    [Header("ÀÌµ¿")]
+    [Header("ì´ë™")]
     public float moveSpeed = 3f;
 
-    [Header("°¨Áö ¹üÀ§")]
+    [Header("Hit reaction")]
+    [SerializeField, Range(0f, 0.9f)] private float knockbackResistance = 0f;
+
+    [Header("ê°ì§€ ë²”ìœ„")]
     public float detectionRange = 7f;
     public float loseRange = 10f;
     public float attackRange = 1.5f;
 
-    [Header("°ø°İ")]
+    [Header("ê³µê²©")]
     public int attackDamage = 10;
     public float attackInterval = 1.5f;
 
     private Transform player;
     private float nextAttackTime;
+    private float staggerUntil;
 
     public EnemyState CurrentState { get; private set; }
         = EnemyState.Idle;
@@ -39,7 +44,7 @@ public class EnemyController : MonoBehaviour
 
     private void Start()
     {
-        // »ı¼º ½Ã ÇÃ·¹ÀÌ¾î ÂüÁ¶¸¦ ¹ŞÁö ¸øÇÑ °æ¿ì
+        // ìƒì„± ì‹œ í”Œë ˆì´ì–´ ì°¸ì¡°ë¥¼ ë°›ì§€ ëª»í•œ ê²½ìš°
         if (player == null)
         {
             GameObject playerObject =
@@ -53,13 +58,39 @@ public class EnemyController : MonoBehaviour
     public void Initialize(Transform target)
     {
         player = target;
+        staggerUntil = 0f;
+        nextAttackTime = 0f;
         CurrentState = EnemyState.Idle;
+    }
+
+    // A successful weapon hit interrupts chasing while the impulse acts.
+    public void ReceiveKnockback(float horizontalDirection,
+        float horizontalSpeed, float upwardSpeed, float staggerDuration)
+    {
+        if (rb == null)
+            return;
+
+        float strength = 1f - Mathf.Clamp01(knockbackResistance);
+        float x = Mathf.Sign(horizontalDirection) *
+            Mathf.Max(0f, horizontalSpeed) * strength;
+        float y = Mathf.Max(rb.linearVelocity.y,
+            Mathf.Max(0f, upwardSpeed) * strength);
+        rb.linearVelocity = new Vector2(x, y);
+        staggerUntil = Mathf.Max(staggerUntil,
+            Time.time + Mathf.Max(0f, staggerDuration) * strength);
+        CurrentState = EnemyState.Stagger;
     }
 
     private void FixedUpdate()
     {
         if (rb == null)
             return;
+
+        if (Time.time < staggerUntil)
+        {
+            CurrentState = EnemyState.Stagger;
+            return;
+        }
 
         if (player == null)
         {
@@ -94,7 +125,7 @@ public class EnemyController : MonoBehaviour
 
     private void UpdateState(float distance)
     {
-        // ÃßÀû ÁßÀÌ ¾Æ´Ò ¶§´Â °¨Áö ¹üÀ§·Î ÆÇ´Ü
+        // ì¶”ì  ì¤‘ì´ ì•„ë‹ ë•ŒëŠ” ê°ì§€ ë²”ìœ„ë¡œ íŒë‹¨
         if (CurrentState == EnemyState.Idle)
         {
             if (distance <= detectionRange)
@@ -103,14 +134,14 @@ public class EnemyController : MonoBehaviour
                 return;
         }
 
-        // ÃßÀû Áß¿¡´Â ´õ ³ĞÀº ÇØÁ¦ ¹üÀ§ »ç¿ë
+        // ì¶”ì  ì¤‘ì—ëŠ” ë” ë„“ì€ í•´ì œ ë²”ìœ„ ì‚¬ìš©
         if (distance > loseRange)
         {
             CurrentState = EnemyState.Idle;
             return;
         }
 
-        // °ø°İ ¹üÀ§ ¾È¿¡ µé¾î¿À¸é °ø°İ
+        // ê³µê²© ë²”ìœ„ ì•ˆì— ë“¤ì–´ì˜¤ë©´ ê³µê²©
         if (distance <= attackRange)
             CurrentState = EnemyState.Attack;
         else
@@ -128,7 +159,7 @@ public class EnemyController : MonoBehaviour
             rb.linearVelocity.y
         );
 
-        // ÇÃ·¹ÀÌ¾î ¹æÇâ ¹Ù¶óº¸±â
+        // í”Œë ˆì´ì–´ ë°©í–¥ ë°”ë¼ë³´ê¸°
         Vector3 scale = transform.localScale;
         scale.x = Mathf.Abs(scale.x) * direction;
         transform.localScale = scale;
@@ -149,7 +180,7 @@ public class EnemyController : MonoBehaviour
 
         nextAttackTime = Time.time + attackInterval;
 
-        // °ø°İ ¼ø°£¿¡µµ °Å¸® È®ÀÎ
+        // ê³µê²© ìˆœê°„ì—ë„ ê±°ë¦¬ í™•ì¸
         float distance = Vector2.Distance(
             transform.position,
             player.position
@@ -158,9 +189,9 @@ public class EnemyController : MonoBehaviour
         if (distance > attackRange)
             return;
 
-        Debug.Log($"{gameObject.name} °ø°İ!");
+        Debug.Log($"{gameObject.name} ê³µê²©!");
 
-        // ÇÇÇØ¸¦ ¹ŞÀ» ¼ö ÀÖ´Â ÄÄÆ÷³ÍÆ® °Ë»ö
+        // í”¼í•´ë¥¼ ë°›ì„ ìˆ˜ ìˆëŠ” ì»´í¬ë„ŒíŠ¸ ê²€ìƒ‰
         IDamagable target =
             player.GetComponentInParent<IDamagable>();
 
@@ -188,21 +219,21 @@ public class EnemyController : MonoBehaviour
 
     private void OnDrawGizmosSelected()
     {
-        // °¨Áö °Å¸®
+        // ê°ì§€ ê±°ë¦¬
         Gizmos.color = Color.yellow;
         Gizmos.DrawWireSphere(
             transform.position,
             detectionRange
         );
 
-        // ÃßÀû ÇØÁ¦ °Å¸®
+        // ì¶”ì  í•´ì œ ê±°ë¦¬
         Gizmos.color = Color.cyan;
         Gizmos.DrawWireSphere(
             transform.position,
             loseRange
         );
 
-        // °ø°İ °Å¸®
+        // ê³µê²© ê±°ë¦¬
         Gizmos.color = Color.red;
         Gizmos.DrawWireSphere(
             transform.position,
