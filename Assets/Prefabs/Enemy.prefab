@@ -8,6 +8,7 @@ GameObject:
   m_PrefabAsset: {fileID: 0}
   serializedVersion: 6
   m_Component:
+  - component: {fileID: -7456102038984483211}
   - component: {fileID: 2580696079037951183}
   - component: {fileID: 3377615663981300475}
   - component: {fileID: 3449090254080314095}
@@ -186,7 +187,7 @@ Rigidbody2D:
   m_Interpolate: 0
   m_SleepingMode: 1
   m_CollisionDetection: 0
-  m_Constraints: 0
+  m_Constraints: 4
 --- !u!114 &-3433113537484261037
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -199,3 +200,19 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: b890af4bdeb95f14fb7b0c6ce746046f, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::EnemyLife
+--- !u!114 &-7456102038984483211
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5326051388432116745}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1a6fcb0295d84dd986ab2d1b4eff9b67, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: Assembly-CSharp::FallDamage2D
+  safeLandingSpeed: 15
+  damagePerExcessSpeed: 4
+  minLandingNormalY: 0.65
+  repeatedLandingCooldown: 0.2
