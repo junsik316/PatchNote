@@ -786,20 +786,24 @@ public class RoomMaker : MonoBehaviour
     }
 
     // Descending crossing time of the target ledge's top surface. A second
-    // airborne jump ADDS another upward impulse (matching Playercontroller).
+    // airborne jump RESETS vertical speed (matching Playercontroller).
     private float SolveLandingTime(float rise, float secondJumpTime)
     {
-        float jump = movement.jumpVelocity;
-        float gravity = movement.gravity;
-        bool doubleJump = secondJumpTime >= 0f;
-        float totalVelocity = jump * (doubleJump ? 2f : 1f);
-        float offset = rise + (doubleJump ? jump * secondJumpTime : 0f);
-        float discriminant = totalVelocity * totalVelocity -
-            2f * gravity * offset;
-        if (discriminant < 0f)
-            return 0f;
-        float time = (totalVelocity + Mathf.Sqrt(discriminant)) / gravity;
-        return doubleJump && time <= secondJumpTime + 0.05f ? 0f : time;
+        float v = movement.jumpVelocity;
+        float g = movement.gravity;
+        if (v <= 0f || g <= 0f) return 0f;
+        if (secondJumpTime < 0f)
+        {
+            float d = v * v - 2f * g * rise;
+            return d < 0f ? 0f : (v + Mathf.Sqrt(d)) / g;
+        }
+
+        // The second jump preserves current height but resets vertical speed.
+        float firstHeight = v * secondJumpTime -
+            0.5f * g * secondJumpTime * secondJumpTime;
+        float d2 = v * v - 2f * g * (rise - firstHeight);
+        if (d2 < 0f) return 0f;
+        return secondJumpTime + (v + Mathf.Sqrt(d2)) / g;
     }
 
     private int SampleOptionalHorizontalGap(float safeReach, bool mergeShelf)
@@ -1101,6 +1105,9 @@ public class RoomMaker : MonoBehaviour
         {
             float secondAt = mode == 0 ? -1f :
                 apex * (0.55f + (mode - 1) * 0.23f);
+            if (secondAt >= 0f &&
+                secondAt >= SolveLandingTime(rise, -1f))
+                continue;
             float duration = SolveLandingTime(rise, secondAt);
             if (duration <= 0.1f)
                 continue;
@@ -1152,11 +1159,19 @@ public class RoomMaker : MonoBehaviour
     private Rect PlayerRectAt(JumpArc arc, float time)
     {
         float x = arc.startX + arc.velocityX * time;
-        float extraVelocityDistance = arc.secondJumpTime >= 0f &&
-            time >= arc.secondJumpTime
-            ? arc.jumpVelocity * (time - arc.secondJumpTime) : 0f;
-        float feet = arc.startFeetY + arc.jumpVelocity * time +
-            extraVelocityDistance - 0.5f * arc.gravity * time * time;
+        float feet;
+        if (arc.secondJumpTime >= 0f && time >= arc.secondJumpTime)
+        {
+            float t1 = arc.secondJumpTime;
+            float h1 = arc.jumpVelocity * t1 -
+                0.5f * arc.gravity * t1 * t1;
+            float t2 = time - t1;
+            feet = arc.startFeetY + h1 +
+                arc.jumpVelocity * t2 - 0.5f * arc.gravity * t2 * t2;
+        }
+        else
+            feet = arc.startFeetY + arc.jumpVelocity * time -
+                0.5f * arc.gravity * time * time;
         float half = PlayerWidth * 0.5f + CollisionMargin;
         return Rect.MinMaxRect(x - half, feet + CollisionMargin,
             x + half, feet + PlayerHeight + CollisionMargin);
