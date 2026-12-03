@@ -193,6 +193,8 @@ public class RoomMaker : MonoBehaviour
     private MapTree.Node currentNode;
     private RectInt entryWalkwayBounds;
     private int entryTopY;
+    // Y of the solid floor tile; zero in boss rooms and older snapshots.
+    private int floorTileY;
     private int entryRouteDirection = 1;
     private float densityNoiseOffsetX;
     private float densityNoiseOffsetY;
@@ -457,6 +459,27 @@ public class RoomMaker : MonoBehaviour
             highest = Mathf.Max(highest, p.position.y);
         Mapsize.y = Mathf.Min(requestedHeight,
             Mathf.Max(entryTopY + 18, highest + Mathf.Max(TopEmptyMargin, PlatformMargin + 5)));
+
+        // When the room ceiling is compacted, lift its bottom boundary too.
+        // The start ledge should be one tile closer than a safe double jump.
+        // Keep enough headroom BELOW the solid start platform as well.
+        floorTileY = 0;
+        if (Mapsize.y < requestedHeight)
+        {
+            int safeRise = Mathf.Max(1, MaximumSafeRise());
+            int desiredFloorY = entryTopY - Mathf.Max(1, safeRise - 1);
+            int startBottomY = mainPath[0].Bounds.yMin;
+            int clearance = Mathf.CeilToInt(PlayerHeight + CollisionMargin) + 1;
+            int highestFloorY = startBottomY - clearance;
+            floorTileY = Mathf.Clamp(
+                Mathf.Min(desiredFloorY, highestFloorY),
+                0, Mathf.Max(0, entryTopY - 1));
+
+            if (entryTopY - floorTileY > safeRise)
+                Debug.LogWarning(
+                    "RoomMaker: Start platform is too low to leave sufficient " +
+                    "clearance and guarantee a return jump from the floor.", this);
+        }
 
         // Step 3: evaluate the empty regions and expand reachable branches.
         FillEmptySpace(layout);
@@ -1043,7 +1066,8 @@ public class RoomMaker : MonoBehaviour
         RectInt b = p.Bounds;
         return b.xMin >= PlatformMargin &&
             b.xMax <= Mapsize.x - PlatformMargin &&
-            b.yMin >= 2 && b.yMax <= Mapsize.y - PlatformMargin - 2;
+            b.yMin >= Mathf.Max(2, floorTileY + 1) &&
+            b.yMax <= Mapsize.y - PlatformMargin - 2;
     }
 
     private bool HasClearSpace(Platform candidate)
@@ -1105,8 +1129,10 @@ public class RoomMaker : MonoBehaviour
         {
             float secondAt = mode == 0 ? -1f :
                 apex * (0.55f + (mode - 1) * 0.23f);
-            if (secondAt >= 0f &&
-                secondAt >= SolveLandingTime(rise, -1f))
+            // An unreachable first-jump height returns zero from
+            // SolveLandingTime(rise, -1). That must NOT reject all valid
+            // second jumps to higher ledges.
+            if (secondAt >= 2f * apex)
                 continue;
             float duration = SolveLandingTime(rise, secondAt);
             if (duration <= 0.1f)
@@ -1372,9 +1398,11 @@ public class RoomMaker : MonoBehaviour
 
     private void DrawRoomBoundary()
     {
+        // Do not keep the original y=0 floor or side walls below it
+        // after the usable room has been shortened.
         for (int x = 0; x < Mapsize.x; x++)
-            for (int y = 0; y < Mapsize.y; y++)
-                if (x == 0 || x == Mapsize.x - 1 || y == 0 ||
+            for (int y = floorTileY; y < Mapsize.y; y++)
+                if (x == 0 || x == Mapsize.x - 1 || y == floorTileY ||
                     y == Mapsize.y - 2)
                     tilemap.SetTile(new Vector3Int(x, y, 0), tileset.ground);
     }
@@ -1402,6 +1430,7 @@ public class RoomMaker : MonoBehaviour
             Destroy(door);
         }
         spawnedDoors.Clear();
+        floorTileY = 0;
         platforms.Clear();
         platformPositions.Clear();
         reachablePlatforms.Clear();
@@ -1411,6 +1440,7 @@ public class RoomMaker : MonoBehaviour
 
     private void SaveRoomData(RoomData data)
     {
+        data.floorTileY = floorTileY;
         data.platforms.Clear();
         foreach (Platform p in platforms)
         {
@@ -1426,6 +1456,8 @@ public class RoomMaker : MonoBehaviour
     private void LoadRoomData(RoomData data)
     {
         Mapsize = data.roomSize;
+        floorTileY = currentNode.type == MapTree.NodeType.boss ? 0 :
+            Mathf.Clamp(data.floorTileY, 0, Mathf.Max(0, Mapsize.y - 3));
         foreach (Platform saved in data.platforms)
         {
             Platform copy = new Platform(saved.position, saved.width,
