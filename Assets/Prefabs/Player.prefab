@@ -16,6 +16,7 @@ GameObject:
   - component: {fileID: 3815695583078195037}
   - component: {fileID: 3138865548383359165}
   - component: {fileID: -8825564602491975920}
+  - component: {fileID: 6100432251839877241}
   m_Layer: 0
   m_Name: Player
   m_TagString: Player
@@ -309,6 +310,26 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: b6e39c9a2ee702849aa1f726c6e204d6, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::IDamagable
+--- !u!114 &6100432251839877241
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2381402618250098318}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: f4b865bc7c6a4e52b671d2c15d19e4f2, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: Assembly-CSharp::SwordAttack
+  baseAttackPower: 10
+  attackCooldown: 0.35
+  reach: 1.5
+  hitboxHeight: 1.35
+  bodyOverlap: 0.12
+  swingVisualDuration: 0.16
+  slashRadius: 1.05
+  slashWidth: 0.09
 --- !u!1 &5533711451756117618
 GameObject:
   m_ObjectHideFlags: 0
