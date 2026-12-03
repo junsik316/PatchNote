@@ -12,6 +12,9 @@ public class RoomData
 
     // 재방문 시 방 크기와 패턴을 다시 추첨하지 않는다.
     public Vector2Int roomSize;
+
+    // Solid floor row after room compaction. Defaults to 0 for old rooms.
+    public int floorTileY;
     public RoomMaker.RoomLayoutType layoutType;
 
     // 방의 플랫폼 정보
