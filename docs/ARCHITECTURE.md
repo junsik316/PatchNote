@@ -214,3 +214,13 @@ SampleScene
 | `MiniMap` | 기존 `LateUpdate`로 현재 노드에 맞춰 위치 갱신 |
 
 문은 `MapManager.currentNode`를 직접 바꾸지 않는다. 보스 클리어 후 다음 스테이지 전환은 문 이동과 분리된 기존 흐름을 유지한다. 임시 안내는 `Door.OnGUI`로 구현하므로 새로운 씬·프리팹 참조가 필요 없다. 상세 흐름은 [방 생성 기술 문서](ROOM_GENERATION_DESIGN.md)를, 적용/테스트 여부는 [R-07](REFACTOR_ROADMAP.md)을 따른다.
+
+## 15. 시작 검 공격과 적 피해 처리 (2026-12-03 Draft PR)
+
+- **`SwordAttack`:** 플레이어 프리팹에 별도 컴포넌트로 연결한다. `PlayerInput`의 `Player/Attack`(마우스 왼쪽 버튼)을 구독하며 `Playercontroller`의 달리기·점프·문 상호작용과 공격을 분리한다. 마지막 수평 이동 입력으로 공격 방향을 정한다.
+- **공격 판정:** 플레이어 앞쪽 사각형 범위에 포함된 `EnemyLife`만 피해를 받는다. 한 번 공격에 동일 적의 복수 콜라이더가 중복 피해를 받지 않도록 한다. `Ground` 태그의 지형을 관통하는 공격은 차단한다. 초기 쿨다운 0.35초, 사거리 1.5 월드 단위, 기본 공격력 10이다.
+- **공격 연출:** 외부 이미지/애니메이션 없이 런타임 `LineRenderer`로 짧은 베기 궤적을 표시한다. 정식 검 스프라이트/애니메이션·효과음은 후속 콘텐츠다.
+- **`EnemyLife`:** 적 체력의 단일 소유자(초기 체력 30)이며, 체력이 0이면 `Die()`에서 기존 `RoomEnemySpawner.NotifyEnemyDied`를 정확히 한 번 호출한다. 다른 적 생성·방 클리어·카드 보상 로직은 기존 흐름을 사용한다. 플레이어의 `IDamagable`과 적 `EnemyLife`를 혼합하지 않는다.
+- **`CardEffectEvaluator.EvaluateStat` / `CardManager.GetModifiedStatValue`:** 기존 물리 카드와 동일한 카드 루트·숫자 연산 순서로 `StatType.AttackPower`를 평가한다. `SwordAttack`은 공격 순간 해당 결과를 조회한다. 카드 효과의 UI와 타입 관계는 바꾸지 않는다.
+- **현재 범위:** 검 시작 공격만 구현. 활·창·철퇴, 무기 획득·교체, 적 방어력 적용, 보스 전용 전투 연출은 보상 시스템 후속 작업으로 보류한다.
+- **상태:** 작업 브랜치의 Draft PR 코드 제안, **Unity 컴파일/Play Mode 검증 전**. 검증 없이 병합하지 않는다.

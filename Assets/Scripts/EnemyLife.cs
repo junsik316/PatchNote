@@ -1,12 +1,24 @@
-
 using UnityEngine;
 
+// One enemy health pool. RoomEnemySpawner still owns death/clear tracking.
 public class EnemyLife : MonoBehaviour
 {
+    [Header("Health")]
+    [SerializeField, Min(1f)] private float maxHealth = 30f;
+
     private RoomEnemySpawner spawner;
     private EnemyController enemy;
+    private float currentHealth;
+    private bool isDead;
 
-    private bool isDead = false;
+    public float CurrentHealth => currentHealth;
+    public float MaxHealth => maxHealth;
+    public bool IsDead => isDead;
+
+    private void Awake()
+    {
+        currentHealth = Mathf.Max(1f, maxHealth);
+    }
 
     public void Initialize(
         RoomEnemySpawner owner,
@@ -15,6 +27,22 @@ public class EnemyLife : MonoBehaviour
         spawner = owner;
         enemy = controller;
         isDead = false;
+        currentHealth = Mathf.Max(1f, maxHealth);
+    }
+
+    // Called by player weapons. Each weapon swing is responsible for
+    // de-duplicating targets with multiple colliders.
+    public void TakeDamage(float amount)
+    {
+        if (isDead || float.IsNaN(amount) || amount <= 0f)
+            return;
+
+        float safeDamage = float.IsInfinity(amount)
+            ? currentHealth : Mathf.Max(0f, amount);
+        currentHealth = Mathf.Max(0f, currentHealth - safeDamage);
+
+        if (currentHealth <= 0f)
+            Die();
     }
 
     public void Die()
@@ -23,11 +51,18 @@ public class EnemyLife : MonoBehaviour
             return;
 
         isDead = true;
+        currentHealth = 0f;
 
-        // 스포너에 사망 알림
+        // Notify exactly once so MapManager can clear the room and
+        // offer its card reward after the last enemy is defeated.
         if (spawner != null)
             spawner.NotifyEnemyDied(enemy);
 
         Destroy(gameObject);
+    }
+
+    private void OnValidate()
+    {
+        maxHealth = Mathf.Max(1f, maxHealth);
     }
 }

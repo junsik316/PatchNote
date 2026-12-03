@@ -45,6 +45,47 @@ public sealed class CardEffectEvaluator
         return value;
     }
 
+    // Stat cards use the same chain ordering and number operations as physics.
+    public float EvaluateStat(IReadOnlyList<CardInstance> inventory,
+        EffectTarget target, StatType property, float baseValue)
+    {
+        if (inventory == null)
+            return baseValue;
+
+        float value = baseValue;
+        foreach (CardInstance root in inventory)
+        {
+            if (root == null || root.parentCard != null)
+                continue;
+
+            EffectTarget chainTarget = EffectTarget.Player;
+            CardInstance propertyCard = root;
+            if (root is TargetCardInstance subject)
+            {
+                chainTarget = subject.target;
+                propertyCard = root.childCard;
+            }
+
+            if (chainTarget != target ||
+                !(propertyCard is StatCardInstance stat) ||
+                stat.statType != property)
+                continue;
+
+            var visited = new HashSet<CardInstance> { root, propertyCard };
+            CardInstance current = propertyCard.childCard;
+            while (current != null && visited.Add(current))
+            {
+                if (current is NumberCardInstance number)
+                    value = ApplyNumber(value, number);
+                current = current.childCard;
+            }
+            if (current != null)
+                Debug.LogWarning("카드 체인에 순환 참조가 있습니다.");
+        }
+
+        return value;
+    }
+
     private static float ApplyNumber(float value, NumberCardInstance card)
     {
         float number = card.numberValue;

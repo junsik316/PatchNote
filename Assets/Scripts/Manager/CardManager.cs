@@ -92,6 +92,12 @@ public class CardManager : MonoBehaviour
         return evaluator.EvaluatePhysics(inventory, target, property, baseValue);
     }
 
+    public float GetModifiedStatValue(
+        EffectTarget target, StatType property, float baseValue)
+    {
+        return evaluator.EvaluateStat(inventory, target, property, baseValue);
+    }
+
     public void RegisterReceiver(ICardEffectReceiver receiver)
     {
         if (receiver == null)

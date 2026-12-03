@@ -1123,8 +1123,10 @@ public class RoomMaker : MonoBehaviour
 
         // Negative trigger = one jump. The other candidates use the second
         // jump around the first apex, including slightly earlier/later taps.
+
         float apex = movement.jumpVelocity / movement.gravity;
         int modes = movement.maxJumpCount >= 2 ? 6 : 1;
+
         for (int mode = 0; mode < modes; mode++)
         {
             float secondAt = mode == 0 ? -1f :
@@ -1134,11 +1136,17 @@ public class RoomMaker : MonoBehaviour
             // second jumps to higher ledges.
             if (secondAt >= 2f * apex)
                 continue;
+
             float duration = SolveLandingTime(rise, secondAt);
+
             if (duration <= 0.1f)
                 continue;
 
-            for (int i = 0; i < takeoffs.Length; i++)
+            // 아래 기존 takeoffs / landings 반복문 유지
+        
+
+
+        for (int i = 0; i < takeoffs.Length; i++)
             {
                 for (int j = 0; j < landings.Length; j++)
                 {
