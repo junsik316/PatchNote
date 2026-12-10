@@ -14,6 +14,8 @@ public sealed class ChaserController : EnemyController
     private Rect area;
     private LineRenderer outline;
     private Material material;
+    private SpriteRenderer fill;
+    private Sprite fillSprite;
 
     protected override void Awake()
     {
@@ -42,6 +44,39 @@ public sealed class ChaserController : EnemyController
             outline.sortingOrder = sprite.sortingOrder + 5;
         }
         outline.enabled = false;
+
+        var fillObject = new GameObject("AttackTelegraphFill");
+        fillObject.transform.SetParent(visual.transform, false);
+        fill = fillObject.AddComponent<SpriteRenderer>();
+        Texture2D white = Texture2D.whiteTexture;
+        fillSprite = Sprite.Create(white, new Rect(0, 0, white.width, white.height),
+            new Vector2(0.5f, 0.5f), white.width);
+        fill.sprite = fillSprite;
+        fill.sharedMaterial = material;
+        fill.color = new Color(1f, 0.08f, 0.08f, 0.48f);
+        fill.sortingLayerID = outline.sortingLayerID;
+        fill.sortingOrder = outline.sortingOrder - 1;
+        fill.enabled = false;
+    }
+
+    private void Update()
+    {
+        if (pending)
+            UpdateFill(Mathf.Clamp01(1f - (fireAt - Time.time) / Mathf.Max(0.01f, windup)));
+    }
+
+    private void UpdateFill(float progress)
+    {
+        if (fill == null) return;
+        float height = area.height * progress;
+        fill.enabled = pending && height > 0f;
+        if (!fill.enabled) return;
+        Transform t = fill.transform;
+        t.position = new Vector3(area.center.x, area.yMin + height * 0.5f, 0f);
+        t.rotation = Quaternion.identity;
+        Vector3 parentScale = t.parent.lossyScale;
+        t.localScale = new Vector3(area.width / Mathf.Max(0.0001f, Mathf.Abs(parentScale.x)),
+            height / Mathf.Max(0.0001f, Mathf.Abs(parentScale.y)), 1f);
     }
 
     protected override void TryAttack()
@@ -61,7 +96,9 @@ public sealed class ChaserController : EnemyController
         outline.SetPosition(2, new Vector3(area.xMax, area.yMax, 0));
         outline.SetPosition(3, new Vector3(area.xMin, area.yMax, 0));
         outline.startColor = outline.endColor = new Color(1f, 0.55f, 0.15f, 0.85f);
+        outline.widthMultiplier = 0.055f;
         outline.enabled = true;
+        UpdateFill(0f);
     }
 
     protected override bool TickPendingAttack()
@@ -75,12 +112,12 @@ public sealed class ChaserController : EnemyController
         StopMoving();
         if (Time.time < fireAt)
         {
-            float progress = Mathf.Clamp01(1f - (fireAt - Time.time) / windup);
-            outline.widthMultiplier = Mathf.Lerp(0.055f, 0.13f, progress);
+            UpdateFill(Mathf.Clamp01(1f - (fireAt - Time.time) / Mathf.Max(0.01f, windup)));
             return true;
         }
         pending = false;
         outline.enabled = false;
+        if (fill != null) fill.enabled = false;
         recoverAt = Time.time + attackRecovery;
         nextAttackTime = Time.time + Mathf.Max(attackInterval, attackRecovery);
         foreach (Collider2D hit in Physics2D.OverlapBoxAll(area.center, area.size, 0f))
@@ -104,7 +141,12 @@ public sealed class ChaserController : EnemyController
         pending = false;
         recoverAt = 0f;
         if (outline != null) outline.enabled = false;
+        if (fill != null) fill.enabled = false;
     }
     private void OnDisable() => CancelAttack();
-    private void OnDestroy() { if (material != null) Destroy(material); }
+    private void OnDestroy()
+    {
+        if (fillSprite != null) Destroy(fillSprite);
+        if (material != null) Destroy(material);
+    }
 }
