@@ -8,7 +8,9 @@ public class EnemyController : MonoBehaviour
         Idle,
         Chase,
         Attack,
-        Stagger
+        Stagger,
+        Airborne,
+        Recover
     }
 
     [Header("컴포넌트")]
@@ -19,6 +21,11 @@ public class EnemyController : MonoBehaviour
 
     [Header("Hit reaction")]
     [SerializeField, Range(0f, 0.9f)] private float knockbackResistance = 0f;
+
+    [Header("Ground and landing")]
+    [SerializeField, Range(0.5f, 0.95f)] private float minGroundNormalY = 0.65f;
+    [SerializeField, Min(0.01f)] private float groundProbeDistance = 0.12f;
+    [SerializeField, Min(0f)] private float landingRecovery = 0.15f;
 
     [Header("감지 범위")]
     public float detectionRange = 7f;
@@ -32,6 +39,12 @@ public class EnemyController : MonoBehaviour
     private Transform player;
     private float nextAttackTime;
     private float staggerUntil;
+    private float recoveryUntil;
+    private bool needsLandingRecovery;
+    private Collider2D bodyCollider;
+    private ContactFilter2D groundFilter;
+    private readonly ContactPoint2D[] groundContacts = new ContactPoint2D[8];
+    private readonly RaycastHit2D[] groundHits = new RaycastHit2D[8];
 
     public EnemyState CurrentState { get; private set; }
         = EnemyState.Idle;
@@ -40,6 +53,9 @@ public class EnemyController : MonoBehaviour
     {
         if (rb == null)
             rb = GetComponent<Rigidbody2D>();
+
+        bodyCollider = GetComponent<Collider2D>();
+        groundFilter = new ContactFilter2D { useTriggers = false };
     }
 
     private void Start()
@@ -59,28 +75,41 @@ public class EnemyController : MonoBehaviour
     {
         player = target;
         staggerUntil = 0f;
+        recoveryUntil = 0f;
+        needsLandingRecovery = false;
         nextAttackTime = 0f;
         CurrentState = EnemyState.Idle;
     }
 
-    // A successful weapon hit interrupts chasing while the impulse acts.
+    // Apply an impulse instead of teleporting or overriding the velocity.
+    // Cancel opposing chase momentum so a hit can actually push the enemy away.
     public void ReceiveKnockback(float horizontalDirection,
         float horizontalSpeed, float upwardSpeed, float staggerDuration)
     {
-        if (rb == null)
+        if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic)
             return;
 
+        float direction = Mathf.Sign(horizontalDirection);
         float strength = 1f - Mathf.Clamp01(knockbackResistance);
-        float x = Mathf.Sign(horizontalDirection) *
-            Mathf.Max(0f, horizontalSpeed) * strength;
-        float y = Mathf.Max(rb.linearVelocity.y,
-            Mathf.Max(0f, upwardSpeed) * strength);
-        rb.linearVelocity = new Vector2(x, y);
+        float opposingMomentum = Mathf.Max(
+            0f, -rb.linearVelocity.x * direction) * rb.mass;
+
+        Vector2 impulse = new Vector2(
+            direction * (Mathf.Max(0f, horizontalSpeed) + opposingMomentum) *
+                strength,
+            Mathf.Max(0f, upwardSpeed) * strength
+        );
+        rb.AddForce(impulse, ForceMode2D.Impulse);
+
         staggerUntil = Mathf.Max(staggerUntil,
             Time.time + Mathf.Max(0f, staggerDuration) * strength);
+        needsLandingRecovery = true;
         CurrentState = EnemyState.Stagger;
     }
 
+    // Stagger -> Airborne -> Recover -> Idle/Chase/Attack.
+    // Airborne never writes horizontal velocity: the physics impulse and
+    // gravity remain in charge until the enemy really lands.
     private void FixedUpdate()
     {
         if (rb == null)
@@ -92,6 +121,27 @@ public class EnemyController : MonoBehaviour
             return;
         }
 
+        if (!IsGrounded())
+        {
+            needsLandingRecovery = true;
+            CurrentState = EnemyState.Airborne;
+            return;
+        }
+
+        // Landing recovery starts only after a grounded contact is confirmed.
+        if (needsLandingRecovery)
+        {
+            needsLandingRecovery = false;
+            recoveryUntil = Time.time + landingRecovery;
+        }
+
+        if (Time.time < recoveryUntil)
+        {
+            CurrentState = EnemyState.Recover;
+            StopMoving();
+            return;
+        }
+
         if (player == null)
         {
             CurrentState = EnemyState.Idle;
@@ -99,11 +149,7 @@ public class EnemyController : MonoBehaviour
             return;
         }
 
-        float distance = Vector2.Distance(
-            transform.position,
-            player.position
-        );
-
+        float distance = Vector2.Distance(transform.position, player.position);
         UpdateState(distance);
 
         switch (CurrentState)
@@ -121,6 +167,39 @@ public class EnemyController : MonoBehaviour
                 TryAttack();
                 break;
         }
+    }
+
+    private bool IsGrounded()
+    {
+        if (bodyCollider == null || rb.linearVelocity.y > 0.1f)
+            return false;
+
+        int contactCount = bodyCollider.GetContacts(groundContacts);
+        for (int i = 0; i < contactCount; i++)
+        {
+            ContactPoint2D contact = groundContacts[i];
+            if (IsGround(contact.otherCollider) &&
+                contact.normal.y >= minGroundNormalY)
+                return true;
+        }
+
+        // A short downward cast detects the floor when the physics contact
+        // has not yet appeared, without mistaking walls for a landing.
+        int hitCount = bodyCollider.Cast(
+            Vector2.down, groundFilter, groundHits, groundProbeDistance);
+        for (int i = 0; i < hitCount; i++)
+        {
+            if (IsGround(groundHits[i].collider) &&
+                groundHits[i].normal.y >= minGroundNormalY)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsGround(Collider2D collider)
+    {
+        return collider != null && !collider.isTrigger &&
+            collider.CompareTag("Ground");
     }
 
     private void UpdateState(float distance)
