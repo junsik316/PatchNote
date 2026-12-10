@@ -651,23 +651,23 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::RoomEnemySpawner
   spawnRules:
   - roomType: 0
-    enemyPrefab: {fileID: 8703128147124175721, guid: 32e0227f29e8cc4439c3c8e51f57d5b4, type: 3}
+    enemyPrefab: {fileID: 8703128147124175721, guid: 13a9bfc71d5e42a48bdb8c0709e6af11, type: 3}
     archetype: 0
     count: 8
   - roomType: 0
-    enemyPrefab: {fileID: 8703128147124175721, guid: 32e0227f29e8cc4439c3c8e51f57d5b4, type: 3}
+    enemyPrefab: {fileID: 8703128147124175721, guid: 13a9bfc71d5e42a48bdb8c0709e6af12, type: 3}
     archetype: 1
     count: 2
   - roomType: 1
-    enemyPrefab: {fileID: 8703128147124175721, guid: 32e0227f29e8cc4439c3c8e51f57d5b4, type: 3}
+    enemyPrefab: {fileID: 8703128147124175721, guid: 13a9bfc71d5e42a48bdb8c0709e6af11, type: 3}
     archetype: 0
     count: 3
   - roomType: 1
-    enemyPrefab: {fileID: 8703128147124175721, guid: 32e0227f29e8cc4439c3c8e51f57d5b4, type: 3}
+    enemyPrefab: {fileID: 8703128147124175721, guid: 13a9bfc71d5e42a48bdb8c0709e6af12, type: 3}
     archetype: 1
     count: 2
   - roomType: 2
-    enemyPrefab: {fileID: 8703128147124175721, guid: 32e0227f29e8cc4439c3c8e51f57d5b4, type: 3}
+    enemyPrefab: {fileID: 8703128147124175721, guid: 13a9bfc71d5e42a48bdb8c0709e6af13, type: 3}
     archetype: 2
     count: 6
   - roomType: 4
