@@ -224,3 +224,15 @@ SampleScene
 - **`CardEffectEvaluator.EvaluateStat` / `CardManager.GetModifiedStatValue`:** 기존 물리 카드와 동일한 카드 루트·숫자 연산 순서로 `StatType.AttackPower`를 평가한다. `SwordAttack`은 공격 순간 해당 결과를 조회한다. 카드 효과의 UI와 타입 관계는 바꾸지 않는다.
 - **현재 범위:** 검 시작 공격만 구현. 활·창·철퇴, 무기 획득·교체, 적 방어력 적용, 보스 전용 전투 연출은 보상 시스템 후속 작업으로 보류한다.
 - **상태:** 작업 브랜치의 Draft PR 코드 제안, **Unity 컴파일/Play Mode 검증 전**. 검증 없이 병합하지 않는다.
+
+
+## 후속 설계: 적 유형별 프리팹과 행동 컴포넌트 분리 (미구현)
+
+- 현재 Enemy.prefab + EnemyController.ConfigureArchetype의 유형별 분기 구조를 독립적인 적 프리팹 및 행동 컴포넌트로 교체하는 방향이다.
+- Chaser, Skirmisher, Armored, Guardian, Charger, Boss는 각각 전용 프리팹과 행동 컴포넌트를 갖는다. 원거리형은 추가 후보이며 이름과 세부 행동은 미정이다.
+- 체력은 기존 EnemyLife, 이동 및 넉백·착지·경직 처리는 공통 EnemyMotor/EnemyHitReaction(이름 가안), 공격 예고/판정/취소는 재사용 가능한 EnemyAttack(이름 가안)에 분리한다. 적별 행동 컴포넌트만 추적·대기·공격 선택 및 고유 행동을 결정한다.
+- 프리팹 Inspector에서 색상, 체력, 이동 속도, 공격 프로필 및 넉백 저항을 설정한다. 스폰 시 유형별 switch로 값을 덮어쓰지 않는다.
+- 공통 EnemyActor(이름 가안) 또는 공통 인터페이스로 스폰 초기화, 생존 추적 및 피격 참조를 통일한다. RoomEnemySpawner와 EnemyLife, SwordAttack의 기존 EnemyController 직접 의존성을 함께 이전하며, 사망 통지와 방 클리어는 정확히 한 번 유지한다.
+- RoomEnemySpawner는 유형별 프리팹을 직접 참조하고 행동의 세부 내용을 알지 않는다. 프리팹/씬 참조와 스크립트 GUID를 이전한 뒤에만 기존 EnemyController를 제거한다.
+- 현재 적끼리의 충돌 무시 정책은 유지 여부를 별도 결정한다. 집단 배치의 간격 유지/겹침 방지는 별도 검증한다.
+- Unity 프리팹·씬 변경은 기존 작업 원칙대로 PR에서 검토한다. 컴파일, Missing Script/Reference, 모든 유형 스폰, 공격 예고와 취소, 넉백/착지, 방 클리어 및 보스 전환 검증 전에는 완료 처리하지 않는다.
