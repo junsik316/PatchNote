@@ -206,6 +206,15 @@ public class RoomMaker : MonoBehaviour
     [Range(0f,1f)] public float StructureChance = 0.8f;
     [Min(3)] public int MainRouteSteps = 7;
     private int extraRouteCount;
+
+    [Header("Structure footprint preview (no collision)")]
+    public bool ShowStructureFootprints = true;
+    [Range(0.05f, 0.8f)] public float StructureFootprintOpacity = 0.32f;
+    private Tilemap structurePreview;
+    private Texture2D structurePreviewTexture;
+    private Sprite structurePreviewSprite;
+    private readonly Dictionary<string, Tile> structurePreviewTiles =
+        new Dictionary<string, Tile>();
     private readonly List<int> pendingEnemyRules = new List<int>();
 
     // Read BASE values from the player prefab rather than the player's current
@@ -305,6 +314,7 @@ public class RoomMaker : MonoBehaviour
 
         DrawRoomBoundary();
         DrawPlatforms();
+        DrawStructureFootprints();
         CreateDoorsFromPlatforms();
 
         if (node.type == MapTree.NodeType.boss)
@@ -491,6 +501,12 @@ public class RoomMaker : MonoBehaviour
         {
             right = Mathf.Max(right, p.Bounds.xMax);
             top = Mathf.Max(top, p.Bounds.yMax);
+            if (!string.IsNullOrEmpty(p.structureKind))
+            {
+                RectInt footprint = GetStructureFootprint(p);
+                right = Mathf.Max(right, footprint.xMax);
+                top = Mathf.Max(top, footprint.yMax);
+            }
         }
         Mapsize = new Vector2Int(right + PlatformMargin + 4,
             top + Mathf.Max(TopEmptyMargin, MaximumSafeRise() +
@@ -1583,8 +1599,127 @@ public class RoomMaker : MonoBehaviour
         }
     }
 
+    // Provisional local footprint of a future structure template.
+    // The lower edge sits on the host platform's top surface.
+    // This is deliberately visual-only: it is NOT reserved collision geometry.
+    public RectInt GetStructureFootprint(Platform p)
+    {
+        int height;
+        switch (p.structureKind)
+        {
+            case "Camp": height = 5; break;
+            case "Outpost": height = 12; break;
+            case "Storage": height = 6; break;
+            case "Mineshaft": height = 8; break;
+            case "Stronghold": height = 10; break;
+            case "Treasury": height = 6; break;
+            default: height = 4; break;
+        }
+        return new RectInt(p.Bounds.xMin, p.position.y + 1, p.width, height);
+    }
+
+    private Color StructureFootprintColor(string kind)
+    {
+        Color c;
+        switch (kind)
+        {
+            case "Camp": c = new Color(0.42f, 0.78f, 0.53f); break;
+            case "Outpost": c = new Color(0.36f, 0.67f, 0.95f); break;
+            case "Storage": c = new Color(0.78f, 0.53f, 0.31f); break;
+            case "Mineshaft": c = new Color(0.60f, 0.58f, 0.55f); break;
+            case "Stronghold": c = new Color(0.66f, 0.48f, 0.92f); break;
+            case "Treasury": c = new Color(0.96f, 0.80f, 0.29f); break;
+            default: c = Color.white; break;
+        }
+        c.a = StructureFootprintOpacity;
+        return c;
+    }
+
+    private void EnsureStructurePreview()
+    {
+        if (structurePreview != null) return;
+        GameObject go = new GameObject("StructureFootprintPreview",
+            typeof(Tilemap), typeof(TilemapRenderer));
+        go.layer = tilemap.gameObject.layer;
+        go.transform.SetParent(tilemap.transform.parent, false);
+        go.transform.localPosition = tilemap.transform.localPosition;
+        go.transform.localRotation = tilemap.transform.localRotation;
+        go.transform.localScale = tilemap.transform.localScale;
+        structurePreview = go.GetComponent<Tilemap>();
+        structurePreview.tileAnchor = tilemap.tileAnchor;
+        structurePreview.orientation = tilemap.orientation;
+        structurePreview.orientationMatrix = tilemap.orientationMatrix;
+        TilemapRenderer renderer = go.GetComponent<TilemapRenderer>();
+        TilemapRenderer terrainRenderer = tilemap.GetComponent<TilemapRenderer>();
+        if (terrainRenderer != null)
+        {
+            renderer.sortingLayerID = terrainRenderer.sortingLayerID;
+            renderer.sortingOrder = terrainRenderer.sortingOrder + 1;
+        }
+        // No TilemapCollider2D, Rigidbody2D or composite collider.
+        structurePreviewTexture = new Texture2D(16, 16, TextureFormat.RGBA32, false);
+        structurePreviewTexture.name = "Structure footprint tile (runtime)";
+        structurePreviewTexture.filterMode = FilterMode.Point;
+        structurePreviewTexture.wrapMode = TextureWrapMode.Clamp;
+        Color[] pixels = new Color[16 * 16];
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+                pixels[y * 16 + x] = new Color(1f, 1f, 1f,
+                    x == 0 || y == 0 ? 0.55f : 1f);
+        structurePreviewTexture.SetPixels(pixels);
+        structurePreviewTexture.Apply();
+        structurePreviewSprite = Sprite.Create(structurePreviewTexture,
+            new Rect(0, 0, 16, 16), new Vector2(0.5f, 0.5f), 16f);
+    }
+
+    private Tile GetStructurePreviewTile(string kind)
+    {
+        if (!structurePreviewTiles.TryGetValue(kind, out Tile previewTile))
+        {
+            previewTile = ScriptableObject.CreateInstance<Tile>();
+            previewTile.sprite = structurePreviewSprite;
+            previewTile.colliderType = Tile.ColliderType.None;
+            previewTile.flags = TileFlags.None;
+            structurePreviewTiles.Add(kind, previewTile);
+        }
+        previewTile.color = StructureFootprintColor(kind);
+        return previewTile;
+    }
+
+    private void DrawStructureFootprints()
+    {
+        if (structurePreview != null) structurePreview.ClearAllTiles();
+        if (!ShowStructureFootprints || currentNode.type == MapTree.NodeType.boss)
+            return;
+        foreach (Platform p in platforms)
+        {
+            if (string.IsNullOrEmpty(p.structureKind)) continue;
+            EnsureStructurePreview();
+            RectInt bounds = GetStructureFootprint(p);
+            Tile previewTile = GetStructurePreviewTile(p.structureKind);
+            for (int y = bounds.yMin; y < bounds.yMax; y++)
+                for (int x = bounds.xMin; x < bounds.xMax; x++)
+                {
+                    if (x <= 0 || x >= Mapsize.x - 1 ||
+                        y <= floorTileY || y >= Mapsize.y - 2) continue;
+                    structurePreview.SetTile(new Vector3Int(x, y, 0), previewTile);
+                }
+        }
+    }
+
+    private void OnDestroy()
+    {
+        if (structurePreview != null) Destroy(structurePreview.gameObject);
+        foreach (Tile previewTile in structurePreviewTiles.Values)
+            if (previewTile != null) Destroy(previewTile);
+        structurePreviewTiles.Clear();
+        if (structurePreviewSprite != null) Destroy(structurePreviewSprite);
+        if (structurePreviewTexture != null) Destroy(structurePreviewTexture);
+    }
+
     private void ClearPreviousRoom()
     {
+        if (structurePreview != null) structurePreview.ClearAllTiles();
         tilemap.ClearAllTiles();
         foreach (GameObject door in spawnedDoors)
         {
