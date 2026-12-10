@@ -158,11 +158,12 @@ MonoBehaviour:
   moveSpeed: 4.2
   archetype: 1
   knockbackResistance: 0
-  detectionRange: 10
-  loseRange: 14
-  attackRange: 3.8
+  detectionRange: 12
+  loseRange: 16
+  attackRange: 12
   attackDamage: 10
   attackInterval: 1.5
+  leapDistance: 12
 --- !u!50 &-3959729378442348651
 Rigidbody2D:
   serializedVersion: 5

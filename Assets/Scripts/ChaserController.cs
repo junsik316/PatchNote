@@ -134,7 +134,7 @@ public sealed class ChaserController : EnemyController
                     { blocked = true; break; }
             if (blocked) continue;
             IDamagable target = player.GetComponentInParent<IDamagable>();
-            if (target != null) { target.TakeDamage(attackDamage); break; }
+            if (target != null) { target.TryTakeDamage(attackDamage, bodyCollider.bounds.center); break; }
         }
         return true;
     }
