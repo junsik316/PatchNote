@@ -59,8 +59,10 @@ public sealed class EnemyStatusBars : MonoBehaviour
         hpBack.enabled = alive;
         hpFill.enabled = alive;
         bool windingUp = alive && enemy != null && enemy.IsAttackPoiseActive;
-        poiseBack.enabled = windingUp;
-        poiseFill.enabled = windingUp;
+        bool stunned = alive && enemy != null && enemy.IsPoiseStunned;
+        bool showSecondary = windingUp || stunned;
+        poiseBack.enabled = showSecondary;
+        poiseFill.enabled = showSecondary;
         if (!alive) return;
 
         Bounds bounds = body != null ? body.bounds : new Bounds(transform.position, Vector3.one);
@@ -71,11 +73,13 @@ public sealed class EnemyStatusBars : MonoBehaviour
         PositionBar(hpBack, x, y, z, width, healthHeight);
         SetFill(hpFill, x, y, z, width, healthHeight,
             Mathf.Clamp01(life.CurrentHealth / Mathf.Max(1f, life.MaxHealth)));
-        if (!windingUp) return;
+        if (!showSecondary) return;
+        poiseFill.color = stunned ? new Color32(101, 183, 235, 255) :
+            new Color32(235, 186, 89, 255);
         float py = y + healthHeight * 0.5f + barGap + poiseHeight * 0.5f;
         PositionBar(poiseBack, x, py, z, width, poiseHeight);
         SetFill(poiseFill, x, py, z, width, poiseHeight,
-            enemy.RemainingPoiseFraction);
+            stunned ? enemy.StunRemainingFraction : enemy.RemainingPoiseFraction);
     }
 
     private void SetFill(SpriteRenderer renderer, float x, float y, float z,

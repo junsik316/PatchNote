@@ -272,6 +272,15 @@ public sealed class SwordAttack : MonoBehaviour
         slashLine.endColor = color;
     }
 
+    public void ResetForNewRun()
+    {
+        nextAttackTime = 0f;
+        facing = 1f;
+        hitThisSwing.Clear();
+        if (slashRoutine != null) { StopCoroutine(slashRoutine); slashRoutine = null; }
+        if (slashLine != null) slashLine.enabled = false;
+    }
+
     private void OnDestroy()
     {
         if (slashMaterial != null)
