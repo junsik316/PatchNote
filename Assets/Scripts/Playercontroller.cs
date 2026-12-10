@@ -341,7 +341,9 @@ public class Playercontroller : MonoBehaviour
         manager.mapMaker.SetDoorPreviewNode(destination);
     }
 
-    public void ReceiveDamageKnockback(Vector2 sourcePosition, float horizontalMultiplier = 1f, float liftMultiplier = 1f)
+    public void ReceiveDamageKnockback(Vector2 sourcePosition,
+        float horizontalMultiplier = 1f, float liftMultiplier = 1f,
+        float controlMultiplier = 1f)
     {
         if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic) return;
         float offset = rb.position.x - sourcePosition.x;
@@ -352,7 +354,7 @@ public class Playercontroller : MonoBehaviour
         float desiredY = Mathf.Max(velocity.y, hitUpwardSpeed * Mathf.Max(0f, liftMultiplier));
         rb.AddForce((new Vector2(desiredX, desiredY) - velocity) * rb.mass,
             ForceMode2D.Impulse);
-        hitControlUntil = Time.time + Mathf.Max(0f, hitControlLock) * Mathf.Max(1f, Mathf.Sqrt(Mathf.Max(0f, horizontalMultiplier)));
+        hitControlUntil = Time.time + Mathf.Max(0f, hitControlLock * Mathf.Max(0f, controlMultiplier));
         pendingJump = false;
         pendingJumpAt = float.NegativeInfinity;
         if (isOnGround) usedJumps = Mathf.Max(1, usedJumps);
