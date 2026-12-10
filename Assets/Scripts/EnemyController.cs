@@ -22,7 +22,8 @@ public class EnemyController : MonoBehaviour
         Attack,
         Stagger,
         Airborne,
-        Recover
+        Recover,
+        Stunned
     }
 
     [Header("컴포넌트")]
@@ -49,6 +50,11 @@ public class EnemyController : MonoBehaviour
     [SerializeField, Min(0f)] private float poiseThresholdOverride = 0f;
     [SerializeField, Min(1f)] private float poiseBreakHorizontalMultiplier = 1.5f;
     [SerializeField, Min(1f)] private float poiseBreakLiftMultiplier = 1.15f;
+    [SerializeField, Min(0f)] private float poiseBreakStunDuration = 0.6f;
+    private bool pendingPoiseStun;
+    private float poiseStunUntil;
+    public bool IsPoiseStunned => pendingPoiseStun || Time.time < poiseStunUntil;
+    public float StunRemainingFraction => pendingPoiseStun ? 1f : Mathf.Clamp01((poiseStunUntil - Time.time) / Mathf.Max(0.01f, poiseBreakStunDuration));
     private float accumulatedPoiseDamage;
     private float activeWindupPoiseDamageMultiplier = 1f;
     public float ActiveWindupPoiseDamageMultiplier => activeWindupPoiseDamageMultiplier;
@@ -225,6 +231,8 @@ public class EnemyController : MonoBehaviour
         ResetWindupPoise();
         player = target;
         staggerUntil = 0f;
+        pendingPoiseStun = false;
+        poiseStunUntil = 0f;
         recoveryUntil = 0f;
         needsLandingRecovery = false;
         nextAttackTime = 0f;
@@ -269,12 +277,17 @@ public class EnemyController : MonoBehaviour
         CancelAttack();
         ResetWindupPoise();
         rb.AddForce(impulse, ForceMode2D.Impulse);
-        if (poiseBroken) OnPoiseBroken();
+        if (poiseBroken)
+        {
+            pendingPoiseStun = poiseBreakStunDuration > 0f;
+            poiseStunUntil = 0f;
+            OnPoiseBroken();
+        }
 
         staggerUntil = Mathf.Max(staggerUntil,
             Time.time + Mathf.Max(0f, staggerDuration) * strength);
         needsLandingRecovery = true;
-        CurrentState = EnemyState.Stagger;
+        CurrentState = IsPoiseStunned ? EnemyState.Stunned : EnemyState.Stagger;
     }
 
     // Stagger -> Airborne -> Recover -> Idle/Chase/Attack.
@@ -287,7 +300,7 @@ public class EnemyController : MonoBehaviour
 
         if (Time.time < staggerUntil)
         {
-            CurrentState = EnemyState.Stagger;
+            CurrentState = IsPoiseStunned ? EnemyState.Stunned : EnemyState.Stagger;
             return;
         }
 
@@ -299,7 +312,22 @@ public class EnemyController : MonoBehaviour
         {
             needsLandingRecovery = true;
             CancelAttack();
-            CurrentState = EnemyState.Airborne;
+            CurrentState = IsPoiseStunned ? EnemyState.Stunned : EnemyState.Airborne;
+            return;
+        }
+
+        // Begin the full poise-break stun after knockback and landing.
+        if (pendingPoiseStun)
+        {
+            pendingPoiseStun = false;
+            poiseStunUntil = Time.time + Mathf.Max(0f, poiseBreakStunDuration);
+            needsLandingRecovery = false;
+            recoveryUntil = 0f;
+        }
+        if (Time.time < poiseStunUntil)
+        {
+            CurrentState = EnemyState.Stunned;
+            StopMoving();
             return;
         }
 
