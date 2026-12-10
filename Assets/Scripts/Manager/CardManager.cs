@@ -49,6 +49,13 @@ public class CardManager : MonoBehaviour
             Instance = null;
     }
 
+    public void ResetForNewRun()
+    {
+        inventory.Clear();
+        selectedCards.Clear();
+        NotifyCardStateChanged();
+    }
+
     public bool ContainsCard(CardInstance card)
     {
         return card != null && inventory.Contains(card);
@@ -157,6 +164,7 @@ public class CardManager : MonoBehaviour
 
     public void ShowCardSelection(MapTree.Node node)
     {
+        if (GameManager.Instance != null && GameManager.Instance.IsGameOver) return;
         CardPool pool = GetCardPool(node);
         if (pool == null)
         {
@@ -342,6 +350,7 @@ public class CardManager : MonoBehaviour
 
     public void SendCard(int index)
     {
+        if (GameManager.Instance != null && GameManager.Instance.IsGameOver) return;
         if (index < 0 || index >= selectedCards.Count)
             return;
 
