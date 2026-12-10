@@ -35,6 +35,7 @@ public class RoomMaker : MonoBehaviour
         public string structureKind;
         public int structureGroup;
         public RectInt structureFootprint;
+        public List<int> mainRouteIds = new List<int>();
 
         public Platform(Vector2Int position, int width, PlatformType type,
             int thickness = 1, PlatformShape shape = PlatformShape.Solid,
@@ -207,6 +208,9 @@ public class RoomMaker : MonoBehaviour
     [Range(0f,1f)] public float StructureChance = 0.8f;
     [Min(3)] public int MainRouteSteps = 7;
     private int extraRouteCount;
+    [Header("Shared routes / generation diagnostics")]
+    [Min(0)] public int SharedRouteSteps = 2;
+    public bool LogRoomGeneration = true;
     [Min(8)] public int PreferredDoorSpacing = 36;
     private readonly List<RectInt> reservedStructures = new List<RectInt>();
 
@@ -315,6 +319,7 @@ public class RoomMaker : MonoBehaviour
             SaveRoomData(data);
         }
 
+        if (LogRoomGeneration) LogGeneratedRoom(data, hasUsableSnapshot);
         DrawRoomBoundary();
         DrawPlatforms();
         DrawStructureFootprints();
@@ -387,6 +392,23 @@ public class RoomMaker : MonoBehaviour
         entryWalkwayBounds = new RectInt(start.Bounds.xMin, entryTopY + 1,
             start.width, Mathf.CeilToInt(PlayerHeight + CollisionMargin));
         List<Platform> doors = new List<Platform>();
+        List<Platform> trunk = new List<Platform> { start };
+        Platform hub = start;
+        // Branching is a shared prefix followed by different endpoints.
+        // Generate encounters around this spine before extending door routes.
+        int sharedSteps = Mathf.Min(steps - 1, Mathf.Max(0, SharedRouteSteps));
+        if (layout == RoomLayoutType.Branch && exits > 1) sharedSteps = Mathf.Max(1, sharedSteps);
+        float trunkSide = Random.value < 0.5f ? -1f : 1f;
+        for (int t = 0; t < sharedSteps; t++)
+        {
+            Vector2 heading = layout == RoomLayoutType.Zigzag
+                ? new Vector2(t % 2 == 0 ? trunkSide : -trunkSide, 1f).normalized
+                : new Vector2(trunkSide * 0.35f, 1f).normalized;
+            if (!TryGrowDoorStep(hub, heading, doors, false, out Platform next)) break;
+            hub = next;
+            trunk.Add(hub);
+        }
+        AddEncounterTerrain();
         for (int i = 0; i < Mathf.Max(1, exits); i++)
         {
             float angle;
@@ -398,18 +420,25 @@ public class RoomMaker : MonoBehaviour
             }
             Vector2 direction = new Vector2(Mathf.Cos(angle * Mathf.Deg2Rad),
                 Mathf.Sin(angle * Mathf.Deg2Rad));
-            Platform end = start;
+            List<Platform> route = new List<Platform>(trunk);
+            Platform end = hub;
             int grown = 0;
             for (int step = 0; step < steps + 5; step++)
             {
-                if (step >= steps && IsDoorSeparated(end, doors)) break;
-                if (!TryGrowDoorStep(end, direction, doors, step >= steps - 1, out Platform next))
-                    break;
+                if (step >= steps && IsDoorSeparated(end, doors) && IsDoorEndpoint(end)) break;
+                Vector2 heading = direction;
+                if (layout == RoomLayoutType.Zigzag && step % 3 == 1)
+                    heading = new Vector2(-direction.x * 0.5f, Mathf.Max(0.7f, direction.y)).normalized;
+                Platform next;
+                // Reuse an existing encounter or branch shelf instead of always generating another one.
+                if (!(step < steps - 1 && TryReuseRoutePlatform(end, heading, route, out next)) &&
+                    !TryGrowDoorStep(end, heading, doors, step >= steps - 1, out next)) break;
                 end = next;
+                route.Add(end);
                 grown++;
             }
-            if (i >= exits) continue;
-            if (end == start)
+            if (i >= exits) { MarkRoute(route, i); continue; }
+            if (end == hub || !IsDoorEndpoint(end))
             {
                 if (!TryFieldPlatform(Mathf.Max(8, DoorPlatformWidth), false, false, out end))
                 {
@@ -418,7 +447,7 @@ public class RoomMaker : MonoBehaviour
                     float bestDistance = -1f;
                     foreach (Platform candidate in mainPath)
                     {
-                        if (candidate == start || candidate.type == Platform.PlatformType.Door ||
+                        if (candidate == start || !IsDoorEndpoint(candidate) ||
                             candidate.width < DoorPlatformWidth) continue;
                         float distance = Vector2Int.Distance(start.position, candidate.position);
                         foreach (Platform door in doors)
@@ -429,7 +458,12 @@ public class RoomMaker : MonoBehaviour
                         throw new System.InvalidOperationException("RoomMaker: could not connect door " + i);
                 }
                 if (!mainPath.Contains(end)) mainPath.Add(end);
+                // The fallback may come from another reachable branch. Record only
+                // proven route membership, not a fictitious edge to this endpoint.
+                route.Clear();
+                route.Add(end);
             }
+            MarkRoute(route, i);
             if (grown < steps || !IsDoorSeparated(end, doors))
                 Debug.LogWarning("RoomMaker: door " + i +
                     " used a short route or relaxed preferred separation.", this);
@@ -437,7 +471,6 @@ public class RoomMaker : MonoBehaviour
             end.targetNode = currentNode.connections[i];
             doors.Add(end);
         }
-        AddEncounterTerrain();
         extraRouteCount = 0;
         int targetRoutes = Random.Range(2, 4);
         for (int i = 0; i < targetRoutes; i++)
@@ -445,6 +478,47 @@ public class RoomMaker : MonoBehaviour
         if (extraRouteCount < targetRoutes)
             Debug.LogWarning("RoomMaker: generated " + extraRouteCount +
                 " of " + targetRoutes + " requested alternate routes.", this);
+    }
+
+    private bool IsDoorEndpoint(Platform p)
+    {
+        return p != null && p.type == Platform.PlatformType.Normal &&
+            p.structureGroup == 0 && p.enemyRuleSlots.Count == 0 &&
+            !p.elements.Contains(Platform.PlatformElement.Item);
+    }
+
+    private void MarkRoute(List<Platform> route, int id)
+    {
+        foreach (Platform p in route)
+            if (!p.mainRouteIds.Contains(id)) p.mainRouteIds.Add(id);
+    }
+
+    private bool TryReuseRoutePlatform(Platform from, Vector2 heading,
+        List<Platform> route, out Platform next)
+    {
+        next = null;
+        JumpArc forward = default(JumpArc), reverse = default(JumpArc);
+        float best = float.NegativeInfinity;
+        foreach (Platform candidate in reachablePlatforms)
+        {
+            if (candidate == from || route.Contains(candidate) ||
+                candidate.type == Platform.PlatformType.Door || candidate.width < 5) continue;
+            bool encounter = candidate.structureGroup != 0 || candidate.enemyRuleSlots.Count > 0;
+            if (!encounter && !mainPath.Contains(candidate)) continue;
+            Vector2 delta = (Vector2)(candidate.position - from.position);
+            float alignment = Vector2.Dot(delta.normalized, heading);
+            if (alignment < 0.1f || delta.magnitude < 3f) continue;
+            if (!TryFindJump(from, candidate, out JumpArc a) ||
+                !TryFindJump(candidate, from, out JumpArc b)) continue;
+            float score = alignment * 3f + (encounter ? 2f : 0f) + Random.value;
+            if (score <= best) continue;
+            best = score; next = candidate; forward = a; reverse = b;
+        }
+        if (next == null) return false;
+        if (!mainPath.Contains(next)) mainPath.Add(next);
+        protectedJumps.Add(forward);
+        protectedJumps.Add(reverse);
+        return true;
     }
 
     private bool IsDoorSeparated(Platform candidate, List<Platform> doors)
@@ -1905,6 +1979,7 @@ public class RoomMaker : MonoBehaviour
             copy.structureKind = p.structureKind;
             copy.structureGroup = p.structureGroup;
             copy.structureFootprint = p.structureFootprint;
+            copy.mainRouteIds = new List<int>(p.mainRouteIds);
             data.platforms.Add(copy);
         }
         data.isGenerated = true;
@@ -1925,9 +2000,47 @@ public class RoomMaker : MonoBehaviour
             copy.structureKind = saved.structureKind;
             copy.structureGroup = saved.structureGroup;
             copy.structureFootprint = saved.structureFootprint;
+            copy.mainRouteIds = new List<int>(saved.mainRouteIds ?? new List<int>());
             platforms.Add(copy);
             platformPositions.Add(copy.position);
         }
+    }
+
+    private void LogGeneratedRoom(RoomData data, bool restored)
+    {
+        int doors = 0, shared = 0, encounters = 0, routeEncounters = 0, structures = 0;
+        var routeLengths = new Dictionary<int, int>();
+        var doorList = new List<Platform>();
+        foreach (Platform p in platforms)
+        {
+            if (p.type == Platform.PlatformType.Door) { doors++; doorList.Add(p); }
+            if (p.mainRouteIds.Count > 1 && p != platforms[0]) shared++;
+            if (!string.IsNullOrEmpty(p.structureKind)) structures++;
+            bool encounter = p.enemyRuleSlots.Count > 0 || p.structureGroup != 0;
+            if (encounter) { encounters++; if (p.mainRouteIds.Count > 0) routeEncounters++; }
+            foreach (int id in p.mainRouteIds)
+                routeLengths[id] = routeLengths.TryGetValue(id, out int n) ? n + 1 : 1;
+        }
+        float separation = float.PositiveInfinity;
+        for (int i = 0; i < doorList.Count; i++)
+            for (int j = i + 1; j < doorList.Count; j++)
+                separation = Mathf.Min(separation, Vector2Int.Distance(doorList[i].position, doorList[j].position));
+        string topology = data.layoutType == RoomLayoutType.BossArena ? "BossArena" :
+            doors <= 1 ? "SingleRoute" : shared > 0 ? "SharedBranch" : "IndependentBranches";
+        var log = new System.Text.StringBuilder();
+        log.Append($"[RoomGen] {(restored ? "Restored" : "Generated")} type={currentNode.type} layout={data.layoutType} topology={topology} size={Mapsize} doors={doors} sharedPlatforms={shared} encounterPlatforms={encounters} onMainRoute={routeEncounters} structures={structures}");
+        log.Append($" minDoorDistance={(float.IsInfinity(separation) ? "n/a" : separation.ToString("F1"))} alternateRoutes={(restored ? "n/a" : extraRouteCount.ToString())}");
+        foreach (var pair in routeLengths) log.Append($" route{pair.Key}Platforms={pair.Value}");
+        foreach (Platform p in platforms)
+        {
+            if (p.enemyRuleSlots.Count == 0 && p.type != Platform.PlatformType.Door && string.IsNullOrEmpty(p.structureKind)) continue;
+            log.Append($"\n  platform {p.position} width={p.width} kind={p.structureKind ?? "Natural"} door={p.type == Platform.PlatformType.Door} routes=[{string.Join(",", p.mainRouteIds)}] enemies=[");
+            var rules = mapManager.enemySpawner != null ? mapManager.enemySpawner.spawnRules : null;
+            foreach (int index in p.enemyRuleSlots)
+                if (rules != null && index >= 0 && index < rules.Count) log.Append(rules[index].archetype).Append(' ');
+            log.Append(']');
+        }
+        Debug.Log(log.ToString(), this);
     }
 
     private void CreateDoorsFromPlatforms()
