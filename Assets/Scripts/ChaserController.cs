@@ -9,6 +9,7 @@ public sealed class ChaserController : EnemyController
     [SerializeField, Min(0.1f)] private float windup = 0.7f;
     [SerializeField, Min(0f)] private float attackRecovery = 0.45f;
     [SerializeField, Min(0.1f)] private float attackHeight = 1.35f;
+    [SerializeField, Min(0f)] private float basicAttackPoiseDamageMultiplier = 1f;
     private bool pending;
     public override bool IsAttackWindup => pending;
     private float fireAt, recoverAt;
@@ -91,7 +92,7 @@ public sealed class ChaserController : EnemyController
         area = new Rect(direction > 0 ? edge - 0.12f : edge - width + 0.12f,
             body.center.y - attackHeight * 0.5f, width, attackHeight);
         fireAt = Time.time + windup;
-        ResetWindupPoise();
+        BeginWindupPoise(basicAttackPoiseDamageMultiplier);
         pending = true;
         outline.SetPosition(0, new Vector3(area.xMin, area.yMin, 0));
         outline.SetPosition(1, new Vector3(area.xMax, area.yMin, 0));
