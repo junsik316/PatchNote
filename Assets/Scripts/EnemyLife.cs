@@ -9,25 +9,31 @@ public class EnemyLife : MonoBehaviour
     private RoomEnemySpawner spawner;
     private EnemyController enemy;
     private float currentHealth;
+    private float effectiveMaxHealth;
     private bool isDead;
 
     public float CurrentHealth => currentHealth;
-    public float MaxHealth => maxHealth;
+    public float MaxHealth => effectiveMaxHealth > 0f
+        ? effectiveMaxHealth : Mathf.Max(1f, maxHealth);
     public bool IsDead => isDead;
 
     private void Awake()
     {
-        currentHealth = Mathf.Max(1f, maxHealth);
+        effectiveMaxHealth = Mathf.Max(1f, maxHealth);
+        currentHealth = effectiveMaxHealth;
     }
 
     public void Initialize(
         RoomEnemySpawner owner,
-        EnemyController controller)
+        EnemyController controller,
+        float healthMultiplier = 1f)
     {
         spawner = owner;
         enemy = controller;
         isDead = false;
-        currentHealth = Mathf.Max(1f, maxHealth);
+        effectiveMaxHealth = Mathf.Max(1f,
+            Mathf.Max(1f, maxHealth) * Mathf.Max(0.1f, healthMultiplier));
+        currentHealth = effectiveMaxHealth;
     }
 
     // Called by player weapons. Each weapon swing is responsible for
