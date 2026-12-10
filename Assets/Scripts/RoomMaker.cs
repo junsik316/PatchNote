@@ -409,6 +409,12 @@ public class RoomMaker : MonoBehaviour
             trunk.Add(hub);
         }
         AddEncounterTerrain();
+        if (exits > 1 && TryReuseRoutePlatform(hub, Vector2.up, trunk,
+            out Platform encounterHub, true))
+        {
+            hub = encounterHub;
+            trunk.Add(hub);
+        }
         for (int i = 0; i < Mathf.Max(1, exits); i++)
         {
             float angle;
@@ -494,7 +500,7 @@ public class RoomMaker : MonoBehaviour
     }
 
     private bool TryReuseRoutePlatform(Platform from, Vector2 heading,
-        List<Platform> route, out Platform next)
+        List<Platform> route, out Platform next, bool requireEncounter = false)
     {
         next = null;
         JumpArc forward = default(JumpArc), reverse = default(JumpArc);
@@ -504,6 +510,7 @@ public class RoomMaker : MonoBehaviour
             if (candidate == from || route.Contains(candidate) ||
                 candidate.type == Platform.PlatformType.Door || candidate.width < 5) continue;
             bool encounter = candidate.structureGroup != 0 || candidate.enemyRuleSlots.Count > 0;
+            if (requireEncounter && !encounter) continue;
             if (!encounter && !mainPath.Contains(candidate)) continue;
             Vector2 delta = (Vector2)(candidate.position - from.position);
             float alignment = Vector2.Dot(delta.normalized, heading);
@@ -2026,6 +2033,7 @@ public class RoomMaker : MonoBehaviour
             for (int j = i + 1; j < doorList.Count; j++)
                 separation = Mathf.Min(separation, Vector2Int.Distance(doorList[i].position, doorList[j].position));
         string topology = data.layoutType == RoomLayoutType.BossArena ? "BossArena" :
+            routeLengths.Count == 0 ? "UnknownLegacy" :
             doors <= 1 ? "SingleRoute" : shared > 0 ? "SharedBranch" : "IndependentBranches";
         var log = new System.Text.StringBuilder();
         log.Append($"[RoomGen] {(restored ? "Restored" : "Generated")} type={currentNode.type} layout={data.layoutType} topology={topology} size={Mapsize} doors={doors} sharedPlatforms={shared} encounterPlatforms={encounters} onMainRoute={routeEncounters} structures={structures}");
