@@ -57,18 +57,19 @@ public sealed class SkirmisherController : EnemyController
         if (windingUp || flight != Flight.None || Time.time < nextAttackTime ||
             Time.time < readyAt || player == null || bodyCollider == null) return;
         Vector2 delta = (Vector2)player.position - (Vector2)bodyCollider.bounds.center;
-        if (Mathf.Abs(delta.y) > 1.6f) return;
+        if (Mathf.Abs(delta.y) > 1.6f) { ChasePlayer(); return; }
         lockedDirection = delta.x < 0f ? -1f : 1f;
         lockedDistance = Mathf.Clamp(Mathf.Abs(delta.x), 0.7f, leapDistance);
         if (!TryPlanVoluntaryJump(lockedDirection, lockedDistance, leapUpSpeed,
             out _, out Vector2 landing))
         {
             nextAttackTime = Time.time + 0.25f;
+            ChasePlayer();
             return;
         }
         // Do not wind up for a jump that cannot get reasonably close.
         if (Mathf.Abs(landing.x - player.position.x) > contactRange + bodyCollider.bounds.extents.x + 0.6f)
-        { nextAttackTime = Time.time + 0.25f; return; }
+        { nextAttackTime = Time.time + 0.25f; ChasePlayer(); return; }
         BeginWindupPoise(leapPoiseDamageMultiplier);
         windingUp = true;
         fireAt = Time.time + windup;
@@ -125,6 +126,11 @@ public sealed class SkirmisherController : EnemyController
     protected override bool TickVoluntaryAirborne()
     {
         if (flight == Flight.None) return false;
+        if (Time.time - launchAt > 2.75f)
+        {
+            CancelAttack();
+            return false; // ordinary airborne/landing handling owns the body again
+        }
         if (flight == Flight.Attack && !hitPlayer) TryContactAttack();
         // Do not treat the launch tick's old grounded contact as a landing.
         if (Time.time - launchAt < Time.fixedDeltaTime || !IsGrounded()) return true;

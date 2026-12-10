@@ -449,7 +449,9 @@ public class EnemyController : MonoBehaviour
     public Vector2 PredictImpulseDisplacement(Vector2 impulse, float seconds)
     {
         if (rb == null || seconds <= 0f || float.IsNaN(seconds) ||
-            float.IsInfinity(seconds)) return Vector2.zero;
+            float.IsInfinity(seconds) || float.IsNaN(impulse.x) ||
+            float.IsNaN(impulse.y) || float.IsInfinity(impulse.x) ||
+            float.IsInfinity(impulse.y)) return Vector2.zero;
         Vector2 velocity = rb.linearVelocity + impulse / Mathf.Max(0.0001f, rb.mass);
         Vector2 offset = Vector2.zero;
         float elapsed = 0f;
