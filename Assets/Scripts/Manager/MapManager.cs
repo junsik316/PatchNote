@@ -104,6 +104,32 @@ public class MapManager : MonoBehaviour
         nextDoorTravelTime = Time.unscaledTime + doorTravelCooldown;
     }
 
+    public bool CanRestartRun => mapTree != null && roomMaker != null &&
+        roomMaker.tilemap != null && roomMaker.tileset != null &&
+        GetRegisteredPlayer() != null &&
+        GetRegisteredPlayer().GetComponentInChildren<IDamagable>() != null;
+
+    public bool RestartRun()
+    {
+        if (!CanRestartRun) return false;
+        Playercontroller player = GetRegisteredPlayer();
+        isTransitioning = true;
+        isStageChecking = false;
+        try
+        {
+            if (enemySpawner != null) enemySpawner.ClearEnemies();
+            stageNumber = 1;
+            isStageCleared = false;
+            player.GetComponentInChildren<IDamagable>().ResetForNewRun();
+            SwordAttack sword = player.GetComponent<SwordAttack>();
+            if (sword != null) sword.ResetForNewRun();
+            InitializeMap(true);
+            if (miniMap != null) miniMap.ExitFullMapMode();
+            return true;
+        }
+        finally { isTransitioning = false; }
+    }
+
     private void AdvanceStage()
     {
         Debug.Log($"Boss cleared. Entering stage {stageNumber + 1}.");
@@ -258,14 +284,16 @@ public class MapManager : MonoBehaviour
     {
         // Clearing previous enemies during a door transition must not
         // accidentally clear the destination or trigger a card reward.
-        if (isTransitioning || !isStageChecking || isStageCleared)
+        if ((GameManager.Instance != null && GameManager.Instance.IsGameOver) ||
+            isTransitioning || !isStageChecking || isStageCleared)
             return;
         ClearStage();
     }
 
     private void ClearStage()
     {
-        if (currentNode == null || isStageCleared)
+        if ((GameManager.Instance != null && GameManager.Instance.IsGameOver) ||
+            currentNode == null || isStageCleared)
             return;
 
         RoomData data = GetRoomData(currentNode);
@@ -295,6 +323,7 @@ public class MapManager : MonoBehaviour
 
     private void Update()
     {
+        if (GameManager.Instance != null && GameManager.Instance.IsGameOver) return;
         if (Input.GetKeyDown(KeyCode.C) && isStageChecking && !isStageCleared)
         {
             if (enemySpawner != null)
