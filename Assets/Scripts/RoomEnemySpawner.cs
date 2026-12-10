@@ -81,6 +81,36 @@ public class RoomEnemySpawner : MonoBehaviour
             return;
         }
 
+        // New room snapshots carry the actual planned rule slots.
+        bool hasPlan = platforms.Exists(p => p.enemyRuleSlots != null &&
+            p.enemyRuleSlots.Count > 0);
+        if (hasPlan)
+        {
+            foreach (RoomMaker.Platform p in platforms)
+            {
+                if (p.enemyRuleSlots == null) continue;
+                int n = p.enemyRuleSlots.Count;
+                for (int i = 0; i < n; i++)
+                {
+                    int index = p.enemyRuleSlots[i];
+                    if (index < 0 || index >= spawnRules.Count ||
+                        spawnRules[index].enemyPrefab == null ||
+                        spawnRules[index].roomType != roomType)
+                    {
+                        Debug.LogError("Invalid saved encounter rule slot.", this);
+                        continue;
+                    }
+                    EnemySpawnEntry rule = spawnRules[index];
+                    int min = p.Bounds.xMin + edgePadding;
+                    int max = Mathf.Max(min, p.Bounds.xMax - 1 - edgePadding);
+                    int x = Mathf.RoundToInt(Mathf.Lerp(min, max,
+                        (i + 0.5f) / n));
+                    SpawnEnemy(rule.enemyPrefab, rule.archetype, p, tilemap, player, x);
+                }
+            }
+            return;
+        }
+
         // 적을 생성할 수 있는 플랫폼 찾기
         List<RoomMaker.Platform> enemyPlatforms =
             new List<RoomMaker.Platform>();
@@ -190,7 +220,7 @@ public class RoomEnemySpawner : MonoBehaviour
         EnemyArchetype archetype,
         RoomMaker.Platform platform,
         Tilemap tilemap,
-        Transform player)
+        Transform player, int? plannedX = null)
     {
         // 플랫폼이 차지하는 타일 범위
         int startX =
@@ -215,6 +245,8 @@ public class RoomEnemySpawner : MonoBehaviour
         {
             spawnX = platform.position.x;
         }
+
+        if (plannedX.HasValue) spawnX = plannedX.Value;
 
         Vector3 spawnPosition =
             tilemap.GetCellCenterWorld(
