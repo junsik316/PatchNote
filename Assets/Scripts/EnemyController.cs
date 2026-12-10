@@ -39,6 +39,43 @@ public class EnemyController : MonoBehaviour
     protected virtual bool TickPendingAttack() => false;
     public float HealthMultiplier { get; private set; } = 1f;
 
+    // Poise protects an attack windup, not health. Zero uses the archetype
+    // default; a positive override is useful for individual prefab tuning.
+    [Header("Attack windup poise")]
+    [SerializeField, Min(0f)] private float poiseThresholdOverride = 0f;
+    private float accumulatedPoiseDamage;
+    public virtual bool IsAttackWindup => false;
+    public float PoiseThreshold => poiseThresholdOverride > 0f
+        ? poiseThresholdOverride : DefaultPoiseThreshold(Archetype);
+    public float AccumulatedPoiseDamage => accumulatedPoiseDamage;
+    public float RemainingPoiseFraction => Mathf.Clamp01(
+        1f - accumulatedPoiseDamage / Mathf.Max(0.01f, PoiseThreshold));
+
+    private static float DefaultPoiseThreshold(EnemyArchetype type)
+    {
+        switch (type)
+        {
+            case EnemyArchetype.Skirmisher: return 1f;
+            case EnemyArchetype.Armored: return 3f;
+            case EnemyArchetype.Guardian: return 3f;
+            case EnemyArchetype.Charger: return 2f;
+            case EnemyArchetype.Boss: return 4f;
+            default: return 2f;
+        }
+    }
+
+    protected void ResetWindupPoise() => accumulatedPoiseDamage = 0f;
+
+    private bool AbsorbWindupHit(float impact)
+    {
+        if (!IsAttackWindup) return false;
+        // Invalid impact must not poison the meter with NaN.
+        if (float.IsNaN(impact) || impact <= 0f) return true;
+        accumulatedPoiseDamage = Mathf.Min(PoiseThreshold,
+            accumulatedPoiseDamage + impact);
+        return accumulatedPoiseDamage < PoiseThreshold;
+    }
+
     [Header("Hit reaction")]
     [SerializeField, Range(0f, 0.9f)] private float knockbackResistance = 0f;
 
@@ -159,6 +196,7 @@ public class EnemyController : MonoBehaviour
     public void Initialize(Transform target)
     {
         CancelAttack();
+        ResetWindupPoise();
         player = target;
         staggerUntil = 0f;
         recoveryUntil = 0f;
@@ -170,9 +208,16 @@ public class EnemyController : MonoBehaviour
     // Apply an impulse instead of teleporting or overriding the velocity.
     // Cancel opposing chase momentum so a hit can actually push the enemy away.
     public void ReceiveKnockback(float horizontalDirection,
-        float horizontalSpeed, float upwardSpeed, float staggerDuration)
+        float horizontalSpeed, float upwardSpeed, float staggerDuration,
+        float poiseImpact = 1f)
     {
         if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic)
+            return;
+
+        // Damage was applied by the weapon before this call. While grounded
+        // and winding up, sub-threshold hits do not move or stagger the enemy.
+        // Losing ground still cancels the attack via the normal state machine.
+        if (IsAttackWindup && IsGrounded() && AbsorbWindupHit(poiseImpact))
             return;
 
         float direction = Mathf.Sign(horizontalDirection);
@@ -186,6 +231,7 @@ public class EnemyController : MonoBehaviour
             Mathf.Max(0f, upwardSpeed) * strength
         );
         CancelAttack();
+        ResetWindupPoise();
         rb.AddForce(impulse, ForceMode2D.Impulse);
 
         staggerUntil = Mathf.Max(staggerUntil,
