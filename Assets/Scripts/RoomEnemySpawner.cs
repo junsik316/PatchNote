@@ -168,7 +168,7 @@ public class RoomEnemySpawner : MonoBehaviour
                     ? enemyContainer : transform;
                 EnemyController enemy = Instantiate(rule.enemyPrefab,
                     spawnPosition, Quaternion.identity, parent);
-                enemy.ConfigureArchetype(rule.archetype);
+                if (!enemy.UsesPrefabProfile) enemy.ConfigureArchetype(rule.archetype);
                 enemy.Initialize(player);
 
                 EnemyLife life = enemy.GetComponent<EnemyLife>();
@@ -238,7 +238,7 @@ public class RoomEnemySpawner : MonoBehaviour
      parent
  );
 
-        enemy.ConfigureArchetype(archetype);
+        if (!enemy.UsesPrefabProfile) enemy.ConfigureArchetype(archetype);
         enemy.Initialize(player);
 
         // 적 사망 컴포넌트 초기화

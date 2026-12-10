@@ -33,7 +33,10 @@ public class EnemyController : MonoBehaviour
 
     [Header("Enemy type")]
     [SerializeField] private EnemyArchetype archetype = EnemyArchetype.Chaser;
-    public EnemyArchetype Archetype => archetype;
+    public virtual EnemyArchetype Archetype => archetype;
+    public virtual bool UsesPrefabProfile => false;
+    protected virtual void CancelAttack() { }
+    protected virtual bool TickPendingAttack() => false;
     public float HealthMultiplier { get; private set; } = 1f;
 
     [Header("Hit reaction")]
@@ -53,15 +56,15 @@ public class EnemyController : MonoBehaviour
     public int attackDamage = 10;
     public float attackInterval = 1.5f;
 
-    private Transform player;
+    protected Transform player;
     private float baseMoveSpeed;
     private int baseAttackDamage;
     private float baseKnockbackResistance;
-    private float nextAttackTime;
+    protected float nextAttackTime;
     private float staggerUntil;
     private float recoveryUntil;
     private bool needsLandingRecovery;
-    private Collider2D bodyCollider;
+    protected Collider2D bodyCollider;
     private ContactFilter2D groundFilter;
     private readonly ContactPoint2D[] groundContacts = new ContactPoint2D[8];
     private readonly RaycastHit2D[] groundHits = new RaycastHit2D[8];
@@ -69,7 +72,7 @@ public class EnemyController : MonoBehaviour
     public EnemyState CurrentState { get; private set; }
         = EnemyState.Idle;
 
-    private void Awake()
+    protected virtual void Awake()
     {
         if (rb == null)
             rb = GetComponent<Rigidbody2D>();
@@ -80,12 +83,13 @@ public class EnemyController : MonoBehaviour
         baseMoveSpeed = moveSpeed;
         baseAttackDamage = attackDamage;
         baseKnockbackResistance = knockbackResistance;
-        ConfigureArchetype(archetype);
+        if (!UsesPrefabProfile) ConfigureArchetype(archetype);
     }
 
     // Applied to each spawned instance; never modifies the shared prefab.
     public void ConfigureArchetype(EnemyArchetype type)
     {
+        if (UsesPrefabProfile) return;
         archetype = type;
         float speedFactor = 1f;
         float damageFactor = 1f;
@@ -139,7 +143,7 @@ public class EnemyController : MonoBehaviour
             sprite.color = tint;
     }
 
-    private void Start()
+    protected virtual void Start()
     {
         // 생성 시 플레이어 참조를 받지 못한 경우
         if (player == null)
@@ -154,6 +158,7 @@ public class EnemyController : MonoBehaviour
 
     public void Initialize(Transform target)
     {
+        CancelAttack();
         player = target;
         staggerUntil = 0f;
         recoveryUntil = 0f;
@@ -180,6 +185,7 @@ public class EnemyController : MonoBehaviour
                 strength,
             Mathf.Max(0f, upwardSpeed) * strength
         );
+        CancelAttack();
         rb.AddForce(impulse, ForceMode2D.Impulse);
 
         staggerUntil = Mathf.Max(staggerUntil,
@@ -191,7 +197,7 @@ public class EnemyController : MonoBehaviour
     // Stagger -> Airborne -> Recover -> Idle/Chase/Attack.
     // Airborne never writes horizontal velocity: the physics impulse and
     // gravity remain in charge until the enemy really lands.
-    private void FixedUpdate()
+    protected virtual void FixedUpdate()
     {
         if (rb == null)
             return;
@@ -205,6 +211,7 @@ public class EnemyController : MonoBehaviour
         if (!IsGrounded())
         {
             needsLandingRecovery = true;
+            CancelAttack();
             CurrentState = EnemyState.Airborne;
             return;
         }
@@ -225,11 +232,13 @@ public class EnemyController : MonoBehaviour
 
         if (player == null)
         {
+            CancelAttack();
             CurrentState = EnemyState.Idle;
             StopMoving();
             return;
         }
 
+        if (TickPendingAttack()) return;
         float distance = Vector2.Distance(transform.position, player.position);
         UpdateState(distance);
 
@@ -325,7 +334,7 @@ public class EnemyController : MonoBehaviour
         transform.localScale = scale;
     }
 
-    private void StopMoving()
+    protected void StopMoving()
     {
         rb.linearVelocity = new Vector2(
             0f,
@@ -333,7 +342,7 @@ public class EnemyController : MonoBehaviour
         );
     }
 
-    private void TryAttack()
+    protected virtual void TryAttack()
     {
         if (Time.time < nextAttackTime)
             return;
