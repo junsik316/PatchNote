@@ -43,7 +43,11 @@ public class EnemyController : MonoBehaviour
     // default; a positive override is useful for individual prefab tuning.
     [Header("Attack windup poise")]
     [SerializeField, Min(0f)] private float poiseThresholdOverride = 0f;
+    [SerializeField, Min(1f)] private float poiseBreakHorizontalMultiplier = 1.5f;
+    [SerializeField, Min(1f)] private float poiseBreakLiftMultiplier = 1.15f;
     private float accumulatedPoiseDamage;
+    private float activeWindupPoiseDamageMultiplier = 1f;
+    public float ActiveWindupPoiseDamageMultiplier => activeWindupPoiseDamageMultiplier;
     public virtual bool IsAttackWindup => false;
     public float PoiseThreshold => poiseThresholdOverride > 0f
         ? poiseThresholdOverride : DefaultPoiseThreshold(Archetype);
@@ -64,15 +68,31 @@ public class EnemyController : MonoBehaviour
         }
     }
 
-    protected void ResetWindupPoise() => accumulatedPoiseDamage = 0f;
+    // Every future attack pattern supplies its own vulnerability when its
+    // windup starts. The value is locked for that attack, not for the enemy.
+    protected void BeginWindupPoise(float damageMultiplier = 1f)
+    {
+        accumulatedPoiseDamage = 0f;
+        activeWindupPoiseDamageMultiplier =
+            float.IsNaN(damageMultiplier) || float.IsInfinity(damageMultiplier)
+                ? 1f : Mathf.Max(0f, damageMultiplier);
+    }
+
+    protected void ResetWindupPoise()
+    {
+        accumulatedPoiseDamage = 0f;
+        activeWindupPoiseDamageMultiplier = 1f;
+    }
 
     private bool AbsorbWindupHit(float impact)
     {
         if (!IsAttackWindup) return false;
         // Invalid impact must not poison the meter with NaN.
-        if (float.IsNaN(impact) || impact <= 0f) return true;
+        if (float.IsNaN(impact) || impact <= 0f ||
+            activeWindupPoiseDamageMultiplier <= 0f) return true;
+        float effectiveImpact = impact * activeWindupPoiseDamageMultiplier;
         accumulatedPoiseDamage = Mathf.Min(PoiseThreshold,
-            accumulatedPoiseDamage + impact);
+            accumulatedPoiseDamage + effectiveImpact);
         return accumulatedPoiseDamage < PoiseThreshold;
     }
 
@@ -217,18 +237,28 @@ public class EnemyController : MonoBehaviour
         // Damage was applied by the weapon before this call. While grounded
         // and winding up, sub-threshold hits do not move or stagger the enemy.
         // Losing ground still cancels the attack via the normal state machine.
-        if (IsAttackWindup && IsGrounded() && AbsorbWindupHit(poiseImpact))
-            return;
+        bool poiseBroken = false;
+        if (IsAttackWindup && IsGrounded())
+        {
+            if (AbsorbWindupHit(poiseImpact)) return;
+            poiseBroken = true;
+        }
 
+        // Only a hit that breaks grounded windup poise gets the bonus.
+        // Ordinary hits, airborne cancellation and natural attack endings do not.
+        float horizontalMultiplier = poiseBroken
+            ? Mathf.Max(1f, poiseBreakHorizontalMultiplier) : 1f;
+        float liftMultiplier = poiseBroken
+            ? Mathf.Max(1f, poiseBreakLiftMultiplier) : 1f;
         float direction = Mathf.Sign(horizontalDirection);
         float strength = 1f - Mathf.Clamp01(knockbackResistance);
         float opposingMomentum = Mathf.Max(
             0f, -rb.linearVelocity.x * direction) * rb.mass;
 
         Vector2 impulse = new Vector2(
-            direction * (Mathf.Max(0f, horizontalSpeed) + opposingMomentum) *
-                strength,
-            Mathf.Max(0f, upwardSpeed) * strength
+            direction * (Mathf.Max(0f, horizontalSpeed) * horizontalMultiplier +
+                opposingMomentum) * strength,
+            Mathf.Max(0f, upwardSpeed) * liftMultiplier * strength
         );
         CancelAttack();
         ResetWindupPoise();
