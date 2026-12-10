@@ -11,6 +11,7 @@ public class EnemyLife : MonoBehaviour
     private float currentHealth;
     private float effectiveMaxHealth;
     private bool isDead;
+    private EnemyStatusBars statusBars;
 
     public float CurrentHealth => currentHealth;
     public float MaxHealth => effectiveMaxHealth > 0f
@@ -21,6 +22,13 @@ public class EnemyLife : MonoBehaviour
     {
         effectiveMaxHealth = Mathf.Max(1f, maxHealth);
         currentHealth = effectiveMaxHealth;
+    }
+
+    private void Start()
+    {
+        statusBars = GetComponent<EnemyStatusBars>();
+        if (statusBars == null) statusBars = gameObject.AddComponent<EnemyStatusBars>();
+        statusBars.Refresh();
     }
 
     public void Initialize(
@@ -46,6 +54,7 @@ public class EnemyLife : MonoBehaviour
         float safeDamage = float.IsInfinity(amount)
             ? currentHealth : Mathf.Max(0f, amount);
         currentHealth = Mathf.Max(0f, currentHealth - safeDamage);
+        if (statusBars != null) statusBars.Refresh();
 
         if (currentHealth <= 0f)
             Die();
@@ -58,6 +67,7 @@ public class EnemyLife : MonoBehaviour
 
         isDead = true;
         currentHealth = 0f;
+        if (statusBars != null) statusBars.Refresh();
 
         // Notify exactly once so MapManager can clear the room and
         // offer its card reward after the last enemy is defeated.

@@ -16,6 +16,7 @@ public sealed class SwordAttack : MonoBehaviour
     [SerializeField, Min(0f)] private float knockbackSpeed = 4f;
     [SerializeField, Min(0f)] private float knockbackLift = 1.5f;
     [SerializeField, Min(0f)] private float staggerDuration = 0.16f;
+    [SerializeField, Min(0f)] private float poiseImpact = 1f;
 
     [Header("Forward hit area")]
     [SerializeField, Min(0.1f)] private float reach = 1.5f;
@@ -170,7 +171,7 @@ public sealed class SwordAttack : MonoBehaviour
                     enemy.GetComponent<EnemyController>();
                 if (controller != null)
                     controller.ReceiveKnockback(facing,
-                        knockbackSpeed, knockbackLift, staggerDuration);
+                        knockbackSpeed, knockbackLift, staggerDuration, poiseImpact);
             }
         }
 
