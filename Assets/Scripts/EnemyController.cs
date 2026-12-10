@@ -1,6 +1,18 @@
 
 using UnityEngine;
 
+// Visual identity and initial numeric profiles. Unique attack patterns for
+// Guardian, Charger and Boss will be introduced separately.
+public enum EnemyArchetype
+{
+    Chaser = 0,
+    Skirmisher = 1,
+    Armored = 2,
+    Guardian = 3,
+    Charger = 4,
+    Boss = 5
+}
+
 public class EnemyController : MonoBehaviour
 {
     public enum EnemyState
@@ -18,6 +30,11 @@ public class EnemyController : MonoBehaviour
 
     [Header("이동")]
     public float moveSpeed = 3f;
+
+    [Header("Enemy type")]
+    [SerializeField] private EnemyArchetype archetype = EnemyArchetype.Chaser;
+    public EnemyArchetype Archetype => archetype;
+    public float HealthMultiplier { get; private set; } = 1f;
 
     [Header("Hit reaction")]
     [SerializeField, Range(0f, 0.9f)] private float knockbackResistance = 0f;
@@ -37,6 +54,9 @@ public class EnemyController : MonoBehaviour
     public float attackInterval = 1.5f;
 
     private Transform player;
+    private float baseMoveSpeed;
+    private int baseAttackDamage;
+    private float baseKnockbackResistance;
     private float nextAttackTime;
     private float staggerUntil;
     private float recoveryUntil;
@@ -56,6 +76,67 @@ public class EnemyController : MonoBehaviour
 
         bodyCollider = GetComponent<Collider2D>();
         groundFilter = new ContactFilter2D { useTriggers = false };
+
+        baseMoveSpeed = moveSpeed;
+        baseAttackDamage = attackDamage;
+        baseKnockbackResistance = knockbackResistance;
+        ConfigureArchetype(archetype);
+    }
+
+    // Applied to each spawned instance; never modifies the shared prefab.
+    public void ConfigureArchetype(EnemyArchetype type)
+    {
+        archetype = type;
+        float speedFactor = 1f;
+        float damageFactor = 1f;
+        float resistanceBonus = 0f;
+        Color tint = new Color32(232, 101, 106, 255); // Chaser: red
+        HealthMultiplier = 1f;
+
+        switch (type)
+        {
+            case EnemyArchetype.Skirmisher:
+                tint = new Color32(61, 213, 198, 255); // Mint
+                speedFactor = 1.4f;
+                HealthMultiplier = 0.7f;
+                break;
+            case EnemyArchetype.Armored:
+                tint = new Color32(162, 132, 231, 255); // Purple
+                speedFactor = 0.65f;
+                damageFactor = 1.25f;
+                resistanceBonus = 0.6f;
+                HealthMultiplier = 2.2f;
+                break;
+            case EnemyArchetype.Guardian:
+                tint = new Color32(235, 186, 89, 255); // Gold
+                speedFactor = 0.75f;
+                resistanceBonus = 0.35f;
+                HealthMultiplier = 1.5f;
+                break;
+            case EnemyArchetype.Charger:
+                tint = new Color32(245, 131, 67, 255); // Orange
+                speedFactor = 1.2f;
+                damageFactor = 1.15f;
+                HealthMultiplier = 1.1f;
+                break;
+            case EnemyArchetype.Boss:
+                tint = new Color32(212, 73, 149, 255); // Magenta
+                speedFactor = 0.9f;
+                damageFactor = 1.5f;
+                resistanceBonus = 0.5f;
+                HealthMultiplier = 4f;
+                break;
+        }
+
+        moveSpeed = baseMoveSpeed * speedFactor;
+        attackDamage = Mathf.Max(1, Mathf.RoundToInt(
+            baseAttackDamage * damageFactor));
+        knockbackResistance = Mathf.Clamp(
+            baseKnockbackResistance + resistanceBonus, 0f, 0.9f);
+
+        SpriteRenderer sprite = GetComponentInChildren<SpriteRenderer>();
+        if (sprite != null)
+            sprite.color = tint;
     }
 
     private void Start()

@@ -18,6 +18,7 @@ public class EnemySpawnEntry
 {
     public EnemyRoomType roomType;
     public EnemyController enemyPrefab;
+    public EnemyArchetype archetype = EnemyArchetype.Chaser;
 
     [Min(0)]
     public int count = 1;
@@ -130,6 +131,7 @@ public class RoomEnemySpawner : MonoBehaviour
 
                 SpawnEnemy(
                     rule.enemyPrefab,
+                    rule.archetype,
                     platform,
                     tilemap,
                     player
@@ -166,13 +168,14 @@ public class RoomEnemySpawner : MonoBehaviour
                     ? enemyContainer : transform;
                 EnemyController enemy = Instantiate(rule.enemyPrefab,
                     spawnPosition, Quaternion.identity, parent);
+                enemy.ConfigureArchetype(rule.archetype);
                 enemy.Initialize(player);
 
                 EnemyLife life = enemy.GetComponent<EnemyLife>();
                 if (life == null)
                     life = enemy.gameObject.AddComponent<EnemyLife>();
-                life.Initialize(this, enemy);
-                spawnedEnemies.Add(enemy);
+                life.Initialize(this, enemy, enemy.HealthMultiplier);
+                RegisterSpawnedEnemy(enemy);
             }
         }
 
@@ -184,6 +187,7 @@ public class RoomEnemySpawner : MonoBehaviour
 
     private void SpawnEnemy(
         EnemyController prefab,
+        EnemyArchetype archetype,
         RoomMaker.Platform platform,
         Tilemap tilemap,
         Transform player)
@@ -234,6 +238,7 @@ public class RoomEnemySpawner : MonoBehaviour
      parent
  );
 
+        enemy.ConfigureArchetype(archetype);
         enemy.Initialize(player);
 
         // 적 사망 컴포넌트 초기화
@@ -242,9 +247,42 @@ public class RoomEnemySpawner : MonoBehaviour
         if (life == null)
             life = enemy.gameObject.AddComponent<EnemyLife>();
 
-        life.Initialize(this, enemy);
+        life.Initialize(this, enemy, enemy.HealthMultiplier);
 
-        spawnedEnemies.Add(enemy);
+        RegisterSpawnedEnemy(enemy);
+    }
+
+    // Ignores collision only between spawned enemies. Player and Ground
+    // physics contacts remain intact, so sword hits and fall damage work.
+    private void RegisterSpawnedEnemy(EnemyController newcomer)
+    {
+        if (newcomer == null)
+            return;
+
+        Collider2D[] newcomerColliders =
+            newcomer.GetComponentsInChildren<Collider2D>(true);
+
+        foreach (EnemyController existing in spawnedEnemies)
+        {
+            if (existing == null)
+                continue;
+
+            Collider2D[] existingColliders =
+                existing.GetComponentsInChildren<Collider2D>(true);
+            foreach (Collider2D a in newcomerColliders)
+            {
+                if (a == null)
+                    continue;
+
+                foreach (Collider2D b in existingColliders)
+                {
+                    if (b != null && b != a)
+                        Physics2D.IgnoreCollision(a, b, true);
+                }
+            }
+        }
+
+        spawnedEnemies.Add(newcomer);
     }
 
     // 이전 방의 적 제거
