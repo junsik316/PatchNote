@@ -1,6 +1,6 @@
 using UnityEngine;
 
-// Mobile enemy: telegraph, leap attack, land, retreat and re-engage.
+// Mobile enemy: walk to a preferred launch distance, telegraph, leap and disengage.
 // The base class owns hit reaction; voluntary flight never overrides knockback.
 public sealed class SkirmisherController : EnemyController
 {
@@ -9,6 +9,12 @@ public sealed class SkirmisherController : EnemyController
     public override bool IsAttackWindup => windingUp;
     public override bool IsAttackPoiseActive => windingUp || (flight == Flight.Attack && !hitPlayer);
     protected override bool AllowAirborneAttackPoise => flight == Flight.Attack && !hitPlayer;
+
+    [Header("Preferred combat distance")]
+    [SerializeField, Min(0.1f)] private float preferredMinDistance = 9f;
+    [SerializeField, Min(0.1f)] private float preferredMaxDistance = 12f;
+    private float LaunchMax => Mathf.Min(leapDistance, Mathf.Max(0.1f, preferredMaxDistance));
+    private float LaunchMin => Mathf.Clamp(preferredMinDistance, 0.1f, LaunchMax);
 
     [Header("Leap attack")]
     [SerializeField, Min(0.1f)] private float windup = 0.45f;
@@ -54,24 +60,76 @@ public sealed class SkirmisherController : EnemyController
         base.Initialize(target);
     }
 
+    // The base state machine uses radial detection/attack ranges. Inside that
+    // envelope, ground positioning is governed by horizontal launch distance.
+    protected override void ChasePlayer()
+    {
+        if (player == null || bodyCollider == null) return;
+        Vector2 delta = (Vector2)player.position - (Vector2)bodyCollider.bounds.center;
+        if (Mathf.Abs(delta.y) <= 1.6f && Mathf.Abs(delta.x) <= LaunchMax)
+        {
+            TryAttack();
+            return;
+        }
+        float toward = delta.x < 0f ? -1f : 1f;
+        if (Mathf.Abs(delta.x) < 0.05f) { StopMoving(); return; }
+        TryWalk(toward);
+    }
+
+    private bool TryWalk(float direction)
+    {
+        float speed = direction * moveSpeed;
+        if (!CanWalkSafely(speed)) { StopMoving(); return false; }
+        Bounds body = bodyCollider.bounds;
+        // Ground below the feet is not a wall. Check the inset body ahead.
+        Vector2 size = new Vector2(Mathf.Max(0.05f, body.size.x - 0.08f),
+            Mathf.Max(0.05f, body.size.y - 0.12f));
+        float step = Mathf.Max(0.08f, Mathf.Abs(speed) * Time.fixedDeltaTime + 0.04f);
+        foreach (RaycastHit2D hit in Physics2D.BoxCastAll(body.center, size, 0f,
+            Vector2.right * direction, step))
+        {
+            if (IsGround(hit.collider) && hit.normal.x * direction < -0.5f)
+            { StopMoving(); return false; }
+        }
+        rb.linearVelocity = new Vector2(speed, rb.linearVelocity.y);
+        return true;
+    }
+
     protected override void TryAttack()
     {
-        if (windingUp || flight != Flight.None || Time.time < nextAttackTime ||
-            Time.time < readyAt || player == null || bodyCollider == null) return;
+        if (windingUp || flight != Flight.None || player == null || bodyCollider == null)
+            return;
         Vector2 delta = (Vector2)player.position - (Vector2)bodyCollider.bounds.center;
-        if (Mathf.Abs(delta.y) > 1.6f) { ChasePlayer(); return; }
-        lockedDirection = delta.x < 0f ? -1f : 1f;
-        lockedDistance = Mathf.Clamp(Mathf.Abs(delta.x), 0.7f, leapDistance);
+        float distance = Mathf.Abs(delta.x);
+        float toward = delta.x < 0f ? -1f : 1f;
+        if (Mathf.Abs(delta.y) > 1.6f)
+        {
+            if (distance > 0.05f) TryWalk(toward);
+            else StopMoving();
+            return;
+        }
+        if (distance > LaunchMax)
+        {
+            TryWalk(toward);
+            return;
+        }
+        // Keep backing away even during cooldown. On a short platform,
+        // a blocked retreat permits a shorter, still safety-checked leap.
+        if (distance < LaunchMin && TryWalk(-toward)) return;
+        StopMoving();
+        if (Time.time < nextAttackTime || Time.time < readyAt) return;
+        lockedDirection = toward;
+        lockedDistance = Mathf.Clamp(distance, 0.7f, leapDistance);
         if (!TryPlanVoluntaryJump(lockedDirection, lockedDistance, leapUpSpeed,
             out _, out Vector2 landing))
         {
             nextAttackTime = Time.time + 0.25f;
-            ChasePlayer();
+            TryAdjustLaunchPosition(toward, distance);
             return;
         }
         // Do not wind up for a jump that cannot get reasonably close.
         if (Mathf.Abs(landing.x - player.position.x) > contactRange + bodyCollider.bounds.extents.x + 0.6f)
-        { nextAttackTime = Time.time + 0.25f; ChasePlayer(); return; }
+        { nextAttackTime = Time.time + 0.25f; TryAdjustLaunchPosition(toward, distance); return; }
         BeginWindupPoise(leapPoiseDamageMultiplier);
         windingUp = true;
         fireAt = Time.time + windup;
@@ -82,6 +140,14 @@ public sealed class SkirmisherController : EnemyController
             warning.startColor = warning.endColor = new Color(1f, 0.55f, 0.15f, 0.9f);
             warning.enabled = true;
         }
+    }
+
+    private void TryAdjustLaunchPosition(float toward, float distance)
+    {
+        // Never blindly chase into the close-range crowd when a jump fails.
+        // Only close a little distance while still inside the preferred band.
+        if (distance > LaunchMin + 0.5f) TryWalk(toward);
+        else StopMoving();
     }
 
     protected override bool TickPendingAttack()
