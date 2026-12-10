@@ -168,6 +168,27 @@ public class CardManager : MonoBehaviour
         GameManager.Instance.uiManager.ShowCardSelection(selectedCards);
     }
 
+    // Exploration rewards grant one card directly. Keep the existing
+    // three-card room-clear selection independent.
+    public bool TryGrantExplorationCard(MapTree.Node node)
+    {
+        if (node == null) return false;
+        CardPool pool = GetCardPool(node);
+        if (pool == null || pool.cards == null) return false;
+        var candidates = new List<CardPoolEntry>(pool.cards);
+        while (candidates.Count > 0)
+        {
+            CardPoolEntry entry = SelectCard(candidates);
+            if (entry == null) return false;
+            candidates.RemoveAll(candidate => candidate.cardData == entry.cardData);
+            CardInstance card = GenerateCardInstance(entry.cardData);
+            if (card == null || !AddCard(card)) continue;
+            Debug.Log("[RoomReward] Acquired: " + card.cardData.cardName, this);
+            return true;
+        }
+        return false;
+    }
+
     private CardPool GetCardPool(MapTree.Node node)
     {
         switch (node.type)
