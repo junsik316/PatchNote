@@ -72,7 +72,7 @@ public class EnemyController : MonoBehaviour
         switch (type)
         {
             case EnemyArchetype.Skirmisher: return 1f;
-            case EnemyArchetype.Armored: return 3f;
+            case EnemyArchetype.Armored: return 5f;
             case EnemyArchetype.Guardian: return 3f;
             case EnemyArchetype.Charger: return 2f;
             case EnemyArchetype.Boss: return 4f;
