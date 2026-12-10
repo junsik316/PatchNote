@@ -208,6 +208,14 @@ public class RoomMaker : MonoBehaviour
     [Range(0f,1f)] public float StructureChance = 0.8f;
     [Min(3)] public int MainRouteSteps = 7;
     private int extraRouteCount;
+    [Header("Floor recovery / empty-space infill")]
+    [Min(0)] public int DensityPlatformLimit = 28;
+    [Min(60)] public int DensityAreaPerPlatform = 220;
+    [Min(1)] public int DensityMinEdgeDistance = 2;
+    private int infillCount;
+    private int floorRecoveryLinks;
+    private int FloorClearanceRow => floorTileY + 1 +
+        Mathf.CeilToInt(PlayerHeight + CollisionMargin);
     [Header("Shared routes / generation diagnostics")]
     [Min(0)] public int SharedRouteSteps = 2;
     public bool LogRoomGeneration = true;
@@ -383,12 +391,15 @@ public class RoomMaker : MonoBehaviour
         int steps = Mathf.Max(3, MainRouteSteps);
         int horizontalBudget = Mathf.CeilToInt(SafeHorizontalReach(0f)) +
             Mathf.Max(DoorPlatformWidth, NormalPlatformMaxWidth) + 8;
-        entryTopY = Mathf.Max(8, PlatformMargin + 3);
+        entryTopY = Mathf.Max(FloorClearanceRow, Mathf.Min(6, MaximumSafeRise() - 1));
         Platform start = new Platform(new Vector2Int(
             PlatformMargin + 8 + (steps + 6) * horizontalBudget, entryTopY),
-            Mathf.Max(10, StartPlatformWidth), Platform.PlatformType.Normal, 3);
+            Mathf.Max(10, StartPlatformWidth), Platform.PlatformType.Normal,
+            Mathf.Clamp(entryTopY - FloorClearanceRow + 1, 1, 3));
         ExpandWorkingBounds(start);
         AddPlatform(start, true);
+        ProtectFloorRecovery(start);
+        entryTopY = start.position.y;
         entryWalkwayBounds = new RectInt(start.Bounds.xMin, entryTopY + 1,
             start.width, Mathf.CeilToInt(PlayerHeight + CollisionMargin));
         List<Platform> doors = new List<Platform>();
@@ -484,6 +495,132 @@ public class RoomMaker : MonoBehaviour
         if (extraRouteCount < targetRoutes)
             Debug.LogWarning("RoomMaker: generated " + extraRouteCount +
                 " of " + targetRoutes + " requested alternate routes.", this);
+        FillInteriorGaps();
+    }
+
+    // The continuous floor is an actual landing surface. Use short proxy
+    // segments beside the start ledge to test a real jump from it.
+    private void ProtectFloorRecovery(Platform start)
+    {
+        floorRecoveryLinks = 0;
+        int top = start.position.y;
+        for (int y = top; y >= FloorClearanceRow; y--)
+        {
+            start.position.y = y;
+            start.thickness = Mathf.Clamp(y - FloorClearanceRow + 1, 1, 3);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                for (int gap = 1; gap <= 12; gap += 2)
+                {
+                    int width = 8;
+                    int x = side < 0 ? start.Bounds.xMin - gap - width / 2 :
+                        start.Bounds.xMax + gap + width / 2;
+                    var floorPad = new Platform(new Vector2Int(x, floorTileY),
+                        width, Platform.PlatformType.Normal, 1);
+                    ExpandWorkingBounds(floorPad);
+                    if (!TryFindJump(floorPad, start, out JumpArc arc)) continue;
+                    protectedJumps.Add(arc);
+                    floorRecoveryLinks++;
+                    break;
+                }
+            }
+            if (floorRecoveryLinks > 0)
+            {
+                platformPositions[0] = start.position;
+                return;
+            }
+        }
+        // If the configured baseline cannot jump around even a thin low
+        // shelf, make the start part of the continuous floor instead.
+        start.position.y = floorTileY;
+        start.thickness = 1;
+        start.shape = PlatformShape.Solid;
+        platformPositions[0] = start.position;
+        Debug.LogWarning("RoomMaker: floor-connected start fallback.", this);
+    }
+
+    private float EmptyGapScore(Platform candidate)
+    {
+        RectInt b = candidate.Bounds;
+        float nearest = 1000f;
+        int nearby = 0;
+        foreach (Platform p in platforms)
+        {
+            RectInt a = p.Bounds;
+            float dx = Mathf.Max(0f, Mathf.Max(a.xMin-b.xMax, b.xMin-a.xMax));
+            float dy = Mathf.Max(0f, Mathf.Max(a.yMin-b.yMax, b.yMin-a.yMax));
+            float d = Mathf.Sqrt(dx*dx+dy*dy);
+            nearest = Mathf.Min(nearest, d);
+            if (d < 18f) nearby++;
+        }
+        if (nearest < DensityMinEdgeDistance) return -1f;
+        return 2f * Mathf.Min(nearest, 18f) / 18f +
+            1f / (1f + nearby) + 0.25f * DistributionNoise(candidate.position);
+    }
+
+    // Sample actual empty space inside the already-generated bounding box,
+    // never the oversized temporary workspace. Infill does not grow the room.
+    private void FillInteriorGaps()
+    {
+        infillCount = 0;
+        if (platforms.Count == 0 || DensityPlatformLimit <= 0) return;
+        int left = int.MaxValue, right = int.MinValue, top = 0;
+        foreach (Platform p in platforms)
+        {
+            left = Mathf.Min(left, p.Bounds.xMin);
+            right = Mathf.Max(right, p.Bounds.xMax);
+            top = Mathf.Max(top, p.Bounds.yMax);
+        }
+        int bottom = FloorClearanceRow;
+        int budget = Mathf.Clamp(Mathf.CeilToInt((right-left) *
+            Mathf.Max(0, top-bottom) / (float)Mathf.Max(60, DensityAreaPerPlatform))
+            - platforms.Count, 0, DensityPlatformLimit);
+        // Small rooms get some infill too if a candidate fits.
+        budget = Mathf.Min(DensityPlatformLimit, Mathf.Max(5, budget));
+        int misses = 0;
+        for (int i = 0; i < budget && misses < 3; i++)
+        {
+            var candidates = new List<KeyValuePair<Platform, float>>();
+            for (int attempt = 0; attempt < Mathf.Max(60, CandidateTries * 2); attempt++)
+            {
+                int width = Random.Range(5, Mathf.Max(7, NormalPlatformMaxWidth + 1));
+                int minX = left + width / 2, maxX = right - (width-width/2);
+                if (maxX < minX || top <= bottom) continue;
+                var p = new Platform(new Vector2Int(Random.Range(minX, maxX + 1),
+                    Random.Range(bottom, top)), width, Platform.PlatformType.Normal,
+                    Random.Range(1, 4), RandomShape(), Random.Range(1, int.MaxValue));
+                if (!IsInsideRoom(p) || !HasClearSpace(p) ||
+                    !KeepsEntryWalkwayClear(p) || IntersectsStructureReservation(p.Bounds) ||
+                    !RespectsVerticalSpacing(p)) continue;
+                float score = EmptyGapScore(p);
+                if (score >= 0f) candidates.Add(new KeyValuePair<Platform,float>(p, score));
+            }
+            candidates.Sort((a,b) => b.Value.CompareTo(a.Value));
+            bool accepted = false;
+            foreach (var candidate in candidates)
+            {
+                Platform p = candidate.Key;
+                if (BlocksProtectedJump(p)) continue;
+                var parents = new List<Platform>(reachablePlatforms);
+                parents.Sort((a,b) => Vector2Int.Distance(a.position,p.position)
+                    .CompareTo(Vector2Int.Distance(b.position,p.position)));
+                int checkedParents = 0;
+                foreach (Platform parent in parents)
+                {
+                    if (checkedParents++ >= 6) break;
+                    if (!TryFindJump(parent,p,out JumpArc forward) ||
+                        !TryFindJump(p,parent,out JumpArc back)) continue;
+                    AddPlatform(p,false);
+                    protectedJumps.Add(forward);
+                    protectedJumps.Add(back);
+                    infillCount++;
+                    accepted = true;
+                    break;
+                }
+                if (accepted) break;
+            }
+            if (accepted) misses = 0; else misses++;
+        }
     }
 
     private bool IsDoorEndpoint(Platform p)
@@ -1489,7 +1626,7 @@ public class RoomMaker : MonoBehaviour
         RectInt b = p.Bounds;
         return b.xMin >= PlatformMargin &&
             b.xMax <= Mapsize.x - PlatformMargin &&
-            b.yMin >= Mathf.Max(2, floorTileY + 1) &&
+            b.yMin >= FloorClearanceRow &&
             b.yMax <= Mapsize.y - PlatformMargin - 2;
     }
 
@@ -1601,7 +1738,7 @@ public class RoomMaker : MonoBehaviour
         {
             Rect body = PlayerRectAt(arc, arc.duration * i / steps);
             if (body.xMin < 1f || body.xMax > Mapsize.x - 1f ||
-                body.yMin < 1f || body.yMax > Mapsize.y - 2f)
+                body.yMin < floorTileY + 1f || body.yMax > Mapsize.y - 2f)
                 return false;
 
             if (IntersectsPlatform(body, to) || IntersectsPlatform(body, from))
@@ -1817,8 +1954,22 @@ public class RoomMaker : MonoBehaviour
 
     private void PlacePlatformElements()
     {
-        // Enemy slots were planned before terrain generation.
-        // Reward markers remain data-only until the reward spawning system is integrated.
+        // Keep the existing reward markers. Ensure a non-start combat/reward room
+        // also has a reachable exploration reward if no structure supplied one.
+        if (currentNode == mapTree.GetStartNode() || currentNode.type == MapTree.NodeType.boss) return;
+        foreach (Platform p in platforms)
+            if (p.elements.Contains(Platform.PlatformElement.Item)) return;
+        Platform best = null;
+        float score = float.NegativeInfinity;
+        foreach (Platform p in platforms)
+        {
+            if (p == platforms[0] || p.type == Platform.PlatformType.Door ||
+                p.enemyRuleSlots.Count != 0 || p.width < 4) continue;
+            float value = (p.mainRouteIds.Count == 0 ? 25f : 0f) +
+                Vector2Int.Distance(p.position, platforms[0].position) * 0.25f;
+            if (value > score) { score = value; best = p; }
+        }
+        if (best != null) best.elements.Add(Platform.PlatformElement.Item);
     }
 
     private void DrawRoomBoundary()
@@ -2037,6 +2188,7 @@ public class RoomMaker : MonoBehaviour
             doors <= 1 ? "SingleRoute" : shared > 0 ? "SharedBranch" : "IndependentBranches";
         var log = new System.Text.StringBuilder();
         log.Append($"[RoomGen] {(restored ? "Restored" : "Generated")} type={currentNode.type} layout={data.layoutType} topology={topology} size={Mapsize} doors={doors} sharedPlatforms={shared} encounterPlatforms={encounters} onMainRoute={routeEncounters} structures={structures}");
+        log.Append($" infillPlatforms={(restored ? "n/a" : infillCount.ToString())} floorRecoveryLinks={(restored ? "n/a" : floorRecoveryLinks.ToString())}");
         log.Append($" minDoorDistance={(float.IsInfinity(separation) ? "n/a" : separation.ToString("F1"))} alternateRoutes={(restored ? "n/a" : extraRouteCount.ToString())}");
         foreach (var pair in routeLengths) log.Append($" route{pair.Key}Platforms={pair.Value}");
         foreach (Platform p in platforms)
