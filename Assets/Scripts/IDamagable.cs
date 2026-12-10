@@ -24,7 +24,7 @@ public class IDamagable : MonoBehaviour
     // Existing callers (e.g. landing damage) remain source-compatible.
     public void TakeDamage(float damage) => TryTakeDamage(damage);
 
-    public bool TryTakeDamage(float damage, Vector2? sourcePosition = null)
+    public bool TryTakeDamage(float damage, Vector2? sourcePosition = null, float horizontalMultiplier = 1f, float liftMultiplier = 1f)
     {
         if (dead || health <= 0f || IsInvulnerable || float.IsNaN(damage) ||
             damage <= 0f) return false;
@@ -32,7 +32,7 @@ public class IDamagable : MonoBehaviour
         health = Mathf.Max(0f, health - applied);
         invulnerableUntil = Time.time + Mathf.Max(0f, invulnerabilityDuration);
         if (playerController != null && sourcePosition.HasValue)
-            playerController.ReceiveDamageKnockback(sourcePosition.Value);
+            playerController.ReceiveDamageKnockback(sourcePosition.Value, horizontalMultiplier, liftMultiplier);
         Debug.Log($"{gameObject.name} took {applied} damage. Remaining health: {health}");
         if (health <= 0f) Die();
         return true;
