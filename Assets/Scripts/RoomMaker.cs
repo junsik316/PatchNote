@@ -426,10 +426,11 @@ public class RoomMaker : MonoBehaviour
             Platform end = route[route.Count - 1];
             Vector2 goal = ChooseDoorGoal(start, doors, steps);
             bool joined = false;
-            for (int step = 0; step < steps + 5; step++)
+            int branchSteps = Mathf.Max(2, steps - (route.Count - 1));
+            for (int step = 0; step < branchSteps + 5; step++)
             {
-                bool endpoint = step >= steps - 1;
-                if (step >= steps && IsDoorSeparated(end, doors) && IsDoorEndpoint(end)) break;
+                bool endpoint = step >= branchSteps - 1;
+                if (step >= branchSteps && IsDoorSeparated(end, doors) && IsDoorEndpoint(end) && end.mainRouteIds.Count == 0) break;
                 Vector2 heading = (goal - (Vector2)end.position).normalized;
                 if (heading.sqrMagnitude < 0.01f) heading = Vector2.up;
                 Platform next;
@@ -453,7 +454,7 @@ public class RoomMaker : MonoBehaviour
             }
             if (i >= exits) { MarkRoute(route, i); continue; }
 
-            if (end == start || !IsDoorEndpoint(end))
+            if (end == start || !IsDoorEndpoint(end) || end.mainRouteIds.Count > 0)
             {
                 // Prefer an additional checked hop; otherwise shorten the
                 // actual route to an existing suitable endpoint.
@@ -462,7 +463,7 @@ public class RoomMaker : MonoBehaviour
                 else
                 {
                     int last = route.FindLastIndex(p => p != start && IsDoorEndpoint(p) &&
-                        (intersect || p.mainRouteIds.Count == 0));
+                        p.mainRouteIds.Count == 0);
                     if (last >= 0)
                     { route.RemoveRange(last + 1, route.Count - last - 1); end = route[last]; }
                     else
@@ -2245,10 +2246,10 @@ public class RoomMaker : MonoBehaviour
             routeLengths.Count == 0 ? "UnknownLegacy" :
             doors <= 1 ? "SingleRoute" : shared > 0 ? "IntersectingRoutes" : "SeparateRoutes";
         int reconnections = CountRouteReconnections();
-        logRouteTopologyMatch(data, topology, restored);
+        LogRouteTopologyMatch(data, topology, restored);
         var log = new System.Text.StringBuilder();
         log.Append($"[RoomGen] {(restored ? "Restored" : "Generated")} type={currentNode.type} layout={data.layoutType} topology={topology} size={Mapsize} doors={doors} sharedPlatforms={shared} encounterPlatforms={encounters} onMainRoute={routeEncounters} structures={structures}");
-        log.Append($" aspect={Mapsize.x / (float)Mathf.Max(1, Mapsize.y - floorTileY):F2} reconnections={reconnections} routeFallbacks={(restored ? "n/a" : routeFallbackCount.ToString())}");
+        log.Append($" aspect={Mapsize.x / (float)Mathf.Max(1, Mapsize.y - floorTileY):F2} reconnections={(restored && data.layoutType != RoomLayoutType.SingleRoute && data.layoutType != RoomLayoutType.SeparateRoutes && data.layoutType != RoomLayoutType.IntersectingRoutes ? "n/a" : reconnections.ToString())} routeFallbacks={(restored ? "n/a" : routeFallbackCount.ToString())}");
         log.Append($" infillPlatforms={(restored ? "n/a" : infillCount.ToString())} floorRecoveryLinks={(restored ? "n/a" : floorRecoveryLinks.ToString())}");
         log.Append($" minDoorDistance={(float.IsInfinity(separation) ? "n/a" : separation.ToString("F1"))} alternateRoutes={(restored ? "n/a" : extraRouteCount.ToString())}");
         foreach (var pair in routeLengths) log.Append($" route{pair.Key}Platforms={pair.Value}");
@@ -2299,7 +2300,7 @@ public class RoomMaker : MonoBehaviour
         return count;
     }
 
-    private void logRouteTopologyMatch(RoomData data, string actual, bool restored)
+    private void LogRouteTopologyMatch(RoomData data, string actual, bool restored)
     {
         if (restored) return;
         if ((data.layoutType == RoomLayoutType.IntersectingRoutes ||
