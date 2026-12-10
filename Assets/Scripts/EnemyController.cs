@@ -37,6 +37,10 @@ public class EnemyController : MonoBehaviour
     public virtual bool UsesPrefabProfile => false;
     protected virtual void CancelAttack() { }
     protected virtual bool TickPendingAttack() => false;
+    protected virtual bool TickVoluntaryAirborne() => false;
+    protected virtual void OnPoiseBroken() { }
+    protected virtual bool AvoidPlatformEdges =>
+        Archetype == EnemyArchetype.Chaser || Archetype == EnemyArchetype.Skirmisher;
     public float HealthMultiplier { get; private set; } = 1f;
 
     // Poise protects an attack windup, not health. Zero uses the archetype
@@ -213,7 +217,7 @@ public class EnemyController : MonoBehaviour
         }
     }
 
-    public void Initialize(Transform target)
+    public virtual void Initialize(Transform target)
     {
         CancelAttack();
         ResetWindupPoise();
@@ -263,6 +267,7 @@ public class EnemyController : MonoBehaviour
         CancelAttack();
         ResetWindupPoise();
         rb.AddForce(impulse, ForceMode2D.Impulse);
+        if (poiseBroken) OnPoiseBroken();
 
         staggerUntil = Mathf.Max(staggerUntil,
             Time.time + Mathf.Max(0f, staggerDuration) * strength);
@@ -283,6 +288,10 @@ public class EnemyController : MonoBehaviour
             CurrentState = EnemyState.Stagger;
             return;
         }
+
+        // Only an active, deliberately launched attack/retreat owns its flight.
+        // Weapon hits cancel that state before the normal airborne recovery.
+        if (TickVoluntaryAirborne()) return;
 
         if (!IsGrounded())
         {
@@ -335,7 +344,7 @@ public class EnemyController : MonoBehaviour
         }
     }
 
-    private bool IsGrounded()
+    protected bool IsGrounded()
     {
         if (bodyCollider == null || rb.linearVelocity.y > 0.1f)
             return false;
@@ -362,7 +371,7 @@ public class EnemyController : MonoBehaviour
         return false;
     }
 
-    private static bool IsGround(Collider2D collider)
+    protected static bool IsGround(Collider2D collider)
     {
         return collider != null && !collider.isTrigger &&
             collider.CompareTag("Ground");
@@ -393,21 +402,153 @@ public class EnemyController : MonoBehaviour
             CurrentState = EnemyState.Chase;
     }
 
-    private void ChasePlayer()
+    protected virtual void ChasePlayer()
     {
         float direction = Mathf.Sign(
             player.position.x - transform.position.x
         );
 
-        rb.linearVelocity = new Vector2(
-            direction * moveSpeed,
-            rb.linearVelocity.y
-        );
+        float speed = direction * moveSpeed;
+        if (AvoidPlatformEdges && !CanWalkSafely(speed)) speed = 0f;
+        rb.linearVelocity = new Vector2(speed, rb.linearVelocity.y);
 
         // 플레이어 방향 바라보기
         Vector3 scale = transform.localScale;
         scale.x = Mathf.Abs(scale.x) * direction;
         transform.localScale = scale;
+    }
+
+    [Header("Voluntary movement safety")]
+    [SerializeField, Min(0.05f)] private float edgeLookAhead = 0.22f;
+    [SerializeField, Min(0.05f)] private float maxVoluntaryDrop = 0.45f;
+    [SerializeField, Min(0.01f)] private float landingMargin = 0.12f;
+
+    private bool HasGroundAt(float x, float feetY, float drop)
+    {
+        Vector2 origin = new Vector2(x, feetY + 0.12f);
+        foreach (RaycastHit2D hit in Physics2D.RaycastAll(origin, Vector2.down, drop + 0.12f))
+            if (IsGround(hit.collider) && hit.normal.y >= minGroundNormalY &&
+                hit.point.y <= feetY + 0.12f) return true;
+        return false;
+    }
+
+    protected bool CanWalkSafely(float horizontalVelocity)
+    {
+        if (bodyCollider == null || Mathf.Abs(horizontalVelocity) < 0.001f) return false;
+        Bounds b = bodyCollider.bounds;
+        float direction = Mathf.Sign(horizontalVelocity);
+        float leadingX = b.center.x + direction * (b.extents.x +
+            Mathf.Max(edgeLookAhead, Mathf.Abs(horizontalVelocity) * Time.fixedDeltaTime));
+        return HasGroundAt(leadingX, b.min.y, maxVoluntaryDrop);
+    }
+
+    // Predict the displacement from an impulse (N*s), not a continuous force.
+    // Use current velocity, actual mass, gravity and linear damping. This
+    // is a collision-free estimate using the same fixed-step integration
+    // as the landing predictor below.
+    public Vector2 PredictImpulseDisplacement(Vector2 impulse, float seconds)
+    {
+        if (rb == null || seconds <= 0f || float.IsNaN(seconds) ||
+            float.IsInfinity(seconds)) return Vector2.zero;
+        Vector2 velocity = rb.linearVelocity + impulse / Mathf.Max(0.0001f, rb.mass);
+        Vector2 offset = Vector2.zero;
+        float elapsed = 0f;
+        float step = Mathf.Max(0.005f, Time.fixedDeltaTime);
+        seconds = Mathf.Min(seconds, 5f);
+        while (elapsed < seconds)
+        {
+            float dt = Mathf.Min(step, seconds - elapsed);
+            AdvancePrediction(ref velocity, dt);
+            offset += velocity * dt;
+            elapsed += dt;
+        }
+        return offset;
+    }
+
+    private void AdvancePrediction(ref Vector2 velocity, float dt)
+    {
+        velocity += Physics2D.gravity * rb.gravityScale * dt;
+        velocity /= 1f + Mathf.Max(0f, rb.linearDamping) * dt;
+    }
+
+    // Sweep the enemy's body through the estimated trajectory. Accept only
+    // the first top-facing landing with support under both feet, without
+    // a significant downward drop. A wall or ceiling rejects the jump.
+    public bool TryPredictImpulseLanding(Vector2 impulse, out Vector2 landingCenter,
+        out float flightTime)
+    {
+        landingCenter = Vector2.zero;
+        flightTime = 0f;
+        if (rb == null || bodyCollider == null || rb.gravityScale <= 0f ||
+            Physics2D.gravity.y >= 0f || float.IsNaN(impulse.x) ||
+            float.IsNaN(impulse.y) || float.IsInfinity(impulse.x) ||
+            float.IsInfinity(impulse.y)) return false;
+        Bounds b = bodyCollider.bounds;
+        Vector2 center = b.center;
+        Vector2 size = new Vector2(Mathf.Max(0.05f, b.size.x - 0.04f),
+            Mathf.Max(0.05f, b.size.y - 0.04f));
+        Vector2 velocity = rb.linearVelocity + impulse / Mathf.Max(0.0001f, rb.mass);
+        if (velocity.y <= 0f) return false;
+        float dt = Mathf.Max(0.005f, Time.fixedDeltaTime);
+        for (int i = 0; i < Mathf.CeilToInt(2.5f / dt); i++)
+        {
+            AdvancePrediction(ref velocity, dt);
+            Vector2 delta = velocity * dt;
+            if (delta.sqrMagnitude < 0.000001f) continue;
+            RaycastHit2D first = default(RaycastHit2D);
+            bool found = false;
+            foreach (RaycastHit2D hit in Physics2D.BoxCastAll(center, size, 0f,
+                delta.normalized, delta.magnitude))
+            {
+                if (!IsGround(hit.collider)) continue;
+                if (!found || hit.distance < first.distance) { first = hit; found = true; }
+            }
+            if (found)
+            {
+                if (velocity.y >= 0f || first.normal.y < minGroundNormalY ||
+                    first.distance <= 0.0001f) return false;
+                Vector2 at = center + delta.normalized * first.distance;
+                float feet = first.point.y;
+                if (feet < b.min.y - maxVoluntaryDrop) return false;
+                float inset = Mathf.Max(0.02f, b.extents.x - landingMargin);
+                if (!HasGroundAt(at.x - inset, feet, 0.15f) ||
+                    !HasGroundAt(at.x + inset, feet, 0.15f)) return false;
+                landingCenter = new Vector2(at.x, feet + b.extents.y);
+                flightTime = i * dt + first.distance / Mathf.Max(0.001f, velocity.magnitude);
+                return true;
+            }
+            center += delta;
+            if (center.y - b.extents.y < b.min.y - maxVoluntaryDrop - 0.5f)
+                return false;
+        }
+        return false;
+    }
+
+    // Try the requested jump first, then shorter variants. Set initial
+    // velocity via an impulse so existing momentum is accounted for.
+    protected bool TryPlanVoluntaryJump(float direction, float distance,
+        float upwardSpeed, out Vector2 impulse, out Vector2 landing)
+    {
+        impulse = Vector2.zero;
+        landing = Vector2.zero;
+        if (rb == null || bodyCollider == null || !IsGrounded()) return false;
+        float gravity = -Physics2D.gravity.y * rb.gravityScale;
+        if (gravity <= 0f || upwardSpeed <= 0f) return false;
+        float nominalTime = 2f * upwardSpeed / gravity;
+        float x = bodyCollider.bounds.center.x;
+        for (int i = 0; i < 5; i++)
+        {
+            float fraction = 1f - i * 0.2f;
+            Vector2 desired = new Vector2(Mathf.Sign(direction) *
+                distance * fraction / Mathf.Max(0.1f, nominalTime), upwardSpeed);
+            Vector2 candidate = (desired - rb.linearVelocity) * rb.mass;
+            if (!TryPredictImpulseLanding(candidate, out Vector2 point, out _)) continue;
+            if ((point.x - x) * Mathf.Sign(direction) < 0.2f) continue;
+            impulse = candidate;
+            landing = point;
+            return true;
+        }
+        return false;
     }
 
     protected void StopMoving()

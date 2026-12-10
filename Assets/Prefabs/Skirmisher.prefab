@@ -158,9 +158,9 @@ MonoBehaviour:
   moveSpeed: 4.2
   archetype: 1
   knockbackResistance: 0
-  detectionRange: 7
-  loseRange: 10
-  attackRange: 1.5
+  detectionRange: 10
+  loseRange: 14
+  attackRange: 3.8
   attackDamage: 10
   attackInterval: 1.5
 --- !u!50 &-3959729378442348651
