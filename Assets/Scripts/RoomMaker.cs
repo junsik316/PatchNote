@@ -412,8 +412,23 @@ public class RoomMaker : MonoBehaviour
             if (end == start)
             {
                 if (!TryFieldPlatform(Mathf.Max(8, DoorPlatformWidth), false, false, out end))
-                    throw new System.InvalidOperationException("RoomMaker: could not connect door " + i);
-                mainPath.Add(end);
+                {
+                    // Keep a unique reachable endpoint even if a new shelf cannot fit.
+                    end = null;
+                    float bestDistance = -1f;
+                    foreach (Platform candidate in mainPath)
+                    {
+                        if (candidate == start || candidate.type == Platform.PlatformType.Door ||
+                            candidate.width < DoorPlatformWidth) continue;
+                        float distance = Vector2Int.Distance(start.position, candidate.position);
+                        foreach (Platform door in doors)
+                            distance = Mathf.Min(distance, Vector2Int.Distance(door.position, candidate.position));
+                        if (distance > bestDistance) { bestDistance = distance; end = candidate; }
+                    }
+                    if (end == null)
+                        throw new System.InvalidOperationException("RoomMaker: could not connect door " + i);
+                }
+                if (!mainPath.Contains(end)) mainPath.Add(end);
             }
             if (grown < steps || !IsDoorSeparated(end, doors))
                 Debug.LogWarning("RoomMaker: door " + i +
@@ -595,7 +610,7 @@ public class RoomMaker : MonoBehaviour
     {
         placed = null;
         JumpArc forward = default(JumpArc), reverse = default(JumpArc),
-            second = default(JumpArc);
+            second = default(JumpArc), secondReverse = default(JumpArc);
         float total = 0f;
         for (int attempt = 0; attempt < Mathf.Max(45, CandidateTries * 3); attempt++)
         {
@@ -612,14 +627,15 @@ public class RoomMaker : MonoBehaviour
             ExpandWorkingBounds(candidate);
             if (!CanPlaceConnected(parent, candidate, out JumpArc a) ||
                 !TryFindJump(candidate, parent, out JumpArc back)) continue;
-            JumpArc otherArc = default(JumpArc);
+            JumpArc otherArc = default(JumpArc), otherBack = default(JumpArc);
             if (loop)
             {
                 bool found = false;
                 foreach (Platform other in reachablePlatforms)
                 {
                     if (other == parent || !mainPath.Contains(other) || !mainPath.Contains(parent)) continue;
-                    if (TryFindJump(candidate, other, out otherArc))
+                    if (TryFindJump(candidate, other, out otherArc) &&
+                        TryFindJump(other, candidate, out otherBack))
                     { found = true; break; }
                 }
                 if (!found) continue;
@@ -628,14 +644,14 @@ public class RoomMaker : MonoBehaviour
             total += weight;
             if (weight > 0f && Random.value * total < weight)
             {
-                placed = candidate; forward = a; reverse = back; second = otherArc;
+                placed = candidate; forward = a; reverse = back; second = otherArc; secondReverse = otherBack;
             }
         }
         if (placed == null) return false;
         AddPlatform(placed, false);
         protectedJumps.Add(forward);
         protectedJumps.Add(reverse);
-        if (loop) protectedJumps.Add(second);
+        if (loop) { protectedJumps.Add(second); protectedJumps.Add(secondReverse); }
         return true;
     }
 
@@ -728,9 +744,11 @@ public class RoomMaker : MonoBehaviour
             }
             RectInt area = new RectInt(left, bottom, right-left,
                 top-bottom + Mathf.CeilToInt(PlayerHeight + CollisionMargin) + 2);
+            Mapsize.y = Mathf.Max(Mapsize.y, area.yMax + TopEmptyMargin + 2);
             if (left < PlatformMargin || bottom < 2 ||
                 IntersectsStructureReservation(area) || area.Overlaps(entryWalkwayBounds))
                 continue;
+            if (Random.value > Mathf.Clamp01(FieldWeight(first, false))) continue;
             bool clear = true;
             foreach (Platform existing in platforms)
             {
