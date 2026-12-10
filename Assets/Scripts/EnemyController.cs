@@ -53,6 +53,8 @@ public class EnemyController : MonoBehaviour
     private float activeWindupPoiseDamageMultiplier = 1f;
     public float ActiveWindupPoiseDamageMultiplier => activeWindupPoiseDamageMultiplier;
     public virtual bool IsAttackWindup => false;
+    public virtual bool IsAttackPoiseActive => IsAttackWindup;
+    protected virtual bool AllowAirborneAttackPoise => false;
     public float PoiseThreshold => poiseThresholdOverride > 0f
         ? poiseThresholdOverride : DefaultPoiseThreshold(Archetype);
     public float AccumulatedPoiseDamage => accumulatedPoiseDamage;
@@ -90,7 +92,7 @@ public class EnemyController : MonoBehaviour
 
     private bool AbsorbWindupHit(float impact)
     {
-        if (!IsAttackWindup) return false;
+        if (!IsAttackPoiseActive) return false;
         // Invalid impact must not poison the meter with NaN.
         if (float.IsNaN(impact) || impact <= 0f ||
             activeWindupPoiseDamageMultiplier <= 0f) return true;
@@ -242,14 +244,14 @@ public class EnemyController : MonoBehaviour
         // and winding up, sub-threshold hits do not move or stagger the enemy.
         // Losing ground still cancels the attack via the normal state machine.
         bool poiseBroken = false;
-        if (IsAttackWindup && IsGrounded())
+        if (IsAttackPoiseActive && (AllowAirborneAttackPoise || IsGrounded()))
         {
             if (AbsorbWindupHit(poiseImpact)) return;
             poiseBroken = true;
         }
 
-        // Only a hit that breaks grounded windup poise gets the bonus.
-        // Ordinary hits, airborne cancellation and natural attack endings do not.
+        // Only a hit breaking active attack poise gets the bonus. Voluntary
+        // attack flight can opt in; ordinary falling/retreating cannot.
         float horizontalMultiplier = poiseBroken
             ? Mathf.Max(1f, poiseBreakHorizontalMultiplier) : 1f;
         float liftMultiplier = poiseBroken
@@ -584,7 +586,7 @@ public class EnemyController : MonoBehaviour
             player.GetComponentInParent<IDamagable>();
 
         if (target != null)
-            target.TakeDamage(attackDamage);
+            target.TryTakeDamage(attackDamage, transform.position);
     }
 
     private void OnValidate()

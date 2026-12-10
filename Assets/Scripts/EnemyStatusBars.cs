@@ -58,7 +58,7 @@ public sealed class EnemyStatusBars : MonoBehaviour
         bool alive = !life.IsDead;
         hpBack.enabled = alive;
         hpFill.enabled = alive;
-        bool windingUp = alive && enemy != null && enemy.IsAttackWindup;
+        bool windingUp = alive && enemy != null && enemy.IsAttackPoiseActive;
         poiseBack.enabled = windingUp;
         poiseFill.enabled = windingUp;
         if (!alive) return;

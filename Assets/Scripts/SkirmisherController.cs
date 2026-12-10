@@ -7,10 +7,12 @@ public sealed class SkirmisherController : EnemyController
     public override EnemyArchetype Archetype => EnemyArchetype.Skirmisher;
     public override bool UsesPrefabProfile => true;
     public override bool IsAttackWindup => windingUp;
+    public override bool IsAttackPoiseActive => windingUp || (flight == Flight.Attack && !hitPlayer);
+    protected override bool AllowAirborneAttackPoise => flight == Flight.Attack && !hitPlayer;
 
     [Header("Leap attack")]
     [SerializeField, Min(0.1f)] private float windup = 0.45f;
-    [SerializeField, Min(0.1f)] private float leapDistance = 4.2f;
+    [SerializeField, Min(0.1f)] private float leapDistance = 12f;
     [SerializeField, Min(0.1f)] private float leapUpSpeed = 4.8f;
     [SerializeField, Min(0f)] private float leapPoiseDamageMultiplier = 1f;
     [SerializeField, Min(0.1f)] private float contactRange = 0.55f;
@@ -104,13 +106,13 @@ public sealed class SkirmisherController : EnemyController
         StopMoving();
         if (Time.time < fireAt) return true;
         windingUp = false;
-        ResetWindupPoise();
+        // Retain accumulated poise and attack vulnerability through approach flight.
         if (warning != null) warning.enabled = false;
         nextAttackTime = Time.time + attackInterval;
         // Terrain or physics may have changed since the warning began.
         if (!TryPlanVoluntaryJump(lockedDirection, lockedDistance, leapUpSpeed,
             out Vector2 impulse, out _))
-        { readyAt = Time.time + retreatRecovery; return true; }
+        { ResetWindupPoise(); readyAt = Time.time + retreatRecovery; return true; }
         hitPlayer = false;
         Launch(impulse, Flight.Attack);
         return true;
@@ -136,6 +138,7 @@ public sealed class SkirmisherController : EnemyController
         if (Time.time - launchAt < Time.fixedDeltaTime || !IsGrounded()) return true;
         Flight completed = flight;
         flight = Flight.None;
+        ResetWindupPoise();
         StopMoving();
         if (completed == Flight.Attack)
             retreatQueued = true; // retreat on success or a missed commitment
@@ -159,7 +162,8 @@ public sealed class SkirmisherController : EnemyController
             IDamagable target = player.GetComponentInParent<IDamagable>();
             if (target == null) continue;
             hitPlayer = true;
-            target.TakeDamage(attackDamage);
+            ResetWindupPoise();
+            target.TryTakeDamage(attackDamage, b.center);
             break;
         }
     }
