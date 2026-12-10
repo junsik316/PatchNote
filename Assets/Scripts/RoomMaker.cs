@@ -382,6 +382,7 @@ public class RoomMaker : MonoBehaviour
         {
             Platform best = null;
             JumpArc bestArc = default(JumpArc);
+            JumpArc bestBack = default(JumpArc);
             float bestScore = float.NegativeInfinity;
 
             for (int attempt = 0; attempt < CandidateTries * 2; attempt++)
@@ -417,7 +418,8 @@ public class RoomMaker : MonoBehaviour
                     Random.Range(1, int.MaxValue));
 
                 ExpandWorkingBounds(candidate);
-                if (!CanPlaceConnected(parent, candidate, out JumpArc arc))
+                if (!CanPlaceConnected(parent, candidate, out JumpArc arc) ||
+                    !TryFindJump(candidate, parent, out JumpArc back))
                     continue;
 
                 // Prefer empty sectors and upward progress, but never trade
@@ -434,6 +436,7 @@ public class RoomMaker : MonoBehaviour
                     bestScore = score;
                     best = candidate;
                     bestArc = arc;
+                    bestBack = back;
                 }
             }
 
@@ -449,6 +452,7 @@ public class RoomMaker : MonoBehaviour
 
             AddPlatform(best, true);
             protectedJumps.Add(bestArc);
+            protectedJumps.Add(bestBack);
             parent = best;
             misses = 0;
 
@@ -570,7 +574,7 @@ public class RoomMaker : MonoBehaviour
                 bool found = false;
                 foreach (Platform other in reachablePlatforms)
                 {
-                    if (other == parent || !mainPath.Contains(other)) continue;
+                    if (other == parent || !mainPath.Contains(other) || !mainPath.Contains(parent)) continue;
                     if (TryFindJump(candidate, other, out otherArc))
                     { found = true; break; }
                 }
@@ -626,7 +630,10 @@ public class RoomMaker : MonoBehaviour
             {
                 // Preserve the spawn budget even when a new shelf cannot fit.
                 // A warning exposes the fallback rather than silently dropping enemies.
-                p = mainPath[mainPath.Count - 1];
+                p = mainPath[0];
+                foreach (Platform anchor in mainPath)
+                    if (anchor.type == Platform.PlatformType.Normal && anchor != mainPath[0] && anchor.enemyRuleSlots.Count == 0)
+                    { p = anchor; break; }
                 Debug.LogWarning("RoomMaker: encounter shelf fallback; spacing may be reduced.", this);
             }
             p.structureKind = kind;
@@ -1530,6 +1537,10 @@ public class RoomMaker : MonoBehaviour
         if (mainPath.Count - seedCount < exits)
             return;
 
+        for (int i = 0; i < exits; i++)
+            if (mainPath[mainPath.Count - exits + i].enemyRuleSlots.Count > 0)
+                return; // keep the original reserved doors as a group
+
         for (int i = 1; i <= exits; i++)
         {
             mainPath[i].type = Platform.PlatformType.Normal;
@@ -1538,8 +1549,6 @@ public class RoomMaker : MonoBehaviour
         for (int i = 0; i < exits; i++)
         {
             Platform door = mainPath[mainPath.Count - exits + i];
-            if (door.enemyRuleSlots.Count > 0)
-                door = mainPath[i];
             door.type = Platform.PlatformType.Door;
             door.targetNode = currentNode.connections[i];
         }
