@@ -503,7 +503,7 @@ public class RoomMaker : MonoBehaviour
             left = Mathf.Min(left, p.Bounds.xMin);
             right = Mathf.Max(right, p.Bounds.xMax);
             top = Mathf.Max(top, p.Bounds.yMax);
-            if (!string.IsNullOrEmpty(p.structureKind))
+            if (p.structureFootprint.width > 0)
             {
                 RectInt footprint = GetStructureFootprint(p);
                 left = Mathf.Min(left, footprint.xMin);
@@ -661,37 +661,155 @@ public class RoomMaker : MonoBehaviour
         return kinds[0];
     }
 
+    private bool IntersectsStructureReservation(RectInt bounds)
+    {
+        foreach (RectInt reservation in reservedStructures)
+            if (reservation.Overlaps(bounds)) return true;
+        return false;
+    }
+
+    // An independent template is a group of solid tile platforms, not a
+    // decoration attached to a pre-existing shelf. All members are tentative
+    // until the complete footprint and every connection have been checked.
+    private bool TryPlaceStructure(string kind, int width, int group, out Platform anchor)
+    {
+        anchor = null;
+        int shelfWidth = Mathf.Max(6, width / 2);
+        int rise = Mathf.Max(1, Mathf.Min(MaximumSafeRise(), EffectiveMinPlatformRise() + 1));
+        int gap = Mathf.Max(2, Mathf.Min(5, Mathf.FloorToInt(SafeHorizontalReach(rise) * 0.35f)));
+        for (int attempt = 0; attempt < Mathf.Max(40, CandidateTries * 2); attempt++)
+        {
+            Platform parent = reachablePlatforms[Random.Range(0, reachablePlatforms.Count)];
+            int side = Random.value < 0.5f ? -1 : 1;
+            int dy = Random.Range(0, MaximumSafeRise() + 1);
+            int separation = Random.Range(2, Mathf.Max(3, Mathf.FloorToInt(SafeHorizontalReach(dy) * 0.75f)));
+            Vector2Int pos = parent.position + new Vector2Int(side *
+                ((parent.width + width) / 2 + separation), dy);
+            Platform first = new Platform(pos, width, Platform.PlatformType.Normal,
+                3, PlatformShape.Solid);
+            // Each type has a distinct secondary shelf/block arrangement.
+            int offset = (width + shelfWidth) / 2 + gap;
+            int secondRise = kind == "Stronghold" || kind == "Storage" ||
+                kind == "Treasury" ? 0 : rise;
+            Platform second = new Platform(pos + new Vector2Int(side * offset, secondRise),
+                shelfWidth, Platform.PlatformType.Normal, kind == "Outpost" ? 5 : 3,
+                PlatformShape.Solid);
+            List<Platform> parts = new List<Platform> { first, second };
+            if (kind == "Outpost" || kind == "Mineshaft" || kind == "Stronghold")
+            {
+                int thirdRise = kind == "Stronghold" ? 0 : rise;
+                Platform third = new Platform(second.position +
+                    new Vector2Int(side * (shelfWidth + gap), thirdRise),
+                    shelfWidth, Platform.PlatformType.Normal, 3, PlatformShape.Solid);
+                parts.Add(third);
+            }
+            // Stronghold: a continuous solid bridge joins the two outer pads.
+            if (kind == "Stronghold")
+            {
+                int xMin = side > 0 ? first.Bounds.xMax : second.Bounds.xMax;
+                int xMax = side > 0 ? second.Bounds.xMin : first.Bounds.xMin;
+                if (xMax > xMin)
+                {
+                    // Walking connection is verified by continuous top tiles,
+                    // rather than treating the narrow bridge as a jump target.
+                    Platform bridge = new Platform(new Vector2Int(xMin + (xMax - xMin) / 2,
+                        first.position.y), xMax - xMin, Platform.PlatformType.Normal, 1);
+                    parts.Add(bridge);
+                }
+            }
+            int left = int.MaxValue, right = int.MinValue, bottom = int.MaxValue, top = int.MinValue;
+            foreach (Platform part in parts)
+            {
+                ExpandWorkingBounds(part);
+                left = Mathf.Min(left, part.Bounds.xMin);
+                right = Mathf.Max(right, part.Bounds.xMax);
+                bottom = Mathf.Min(bottom, part.Bounds.yMin);
+                top = Mathf.Max(top, part.Bounds.yMax);
+            }
+            RectInt area = new RectInt(left, bottom, right-left,
+                top-bottom + Mathf.CeilToInt(PlayerHeight + CollisionMargin) + 2);
+            if (left < PlatformMargin || bottom < 2 ||
+                IntersectsStructureReservation(area) || area.Overlaps(entryWalkwayBounds))
+                continue;
+            bool clear = true;
+            foreach (Platform existing in platforms)
+            {
+                RectInt occupied = existing.Bounds;
+                occupied.yMax += Mathf.CeilToInt(PlayerHeight + CollisionMargin);
+                if (area.Overlaps(occupied)) { clear = false; break; }
+            }
+            if (!clear) continue;
+            foreach (Platform part in parts)
+                if (!IsInsideRoom(part) || !HasClearSpace(part) ||
+                    BlocksProtectedJump(part)) { clear = false; break; }
+            if (!clear) continue;
+            // Validate with the complete proposed geometry present. Roll back
+            // the temporary collection on every rejection.
+            platforms.AddRange(parts);
+            List<JumpArc> arcs = new List<JumpArc>();
+            if (TryFindJump(parent, first, out JumpArc a) &&
+                TryFindJump(first, parent, out JumpArc b))
+            { arcs.Add(a); arcs.Add(b); }
+            else clear = false;
+            for (int i = 1; clear && i < parts.Count; i++)
+            {
+                if (kind == "Stronghold" && (i == 1 || i == 3)) continue;
+                Platform from = parts[i-1], to = parts[i];
+                if (TryFindJump(from, to, out JumpArc f) &&
+                    TryFindJump(to, from, out JumpArc back))
+                { arcs.Add(f); arcs.Add(back); }
+                else clear = false;
+            }
+            platforms.RemoveRange(platforms.Count - parts.Count, parts.Count);
+            if (!clear) continue;
+            foreach (Platform part in parts)
+            {
+                part.structureGroup = group;
+                AddPlatform(part, false);
+            }
+            first.structureKind = kind;
+            first.structureFootprint = area;
+            reservedStructures.Add(area);
+            protectedJumps.AddRange(arcs);
+            if (kind == "Stronghold" || kind == "Treasury")
+                second.elements.Add(Platform.PlatformElement.Item);
+            anchor = first;
+            return true;
+        }
+        return false;
+    }
+
     private void AddEncounterTerrain()
     {
-        int cursor = 0;
-        int group = 0;
+        int cursor = 0, group = 0;
         while (cursor < pendingEnemyRules.Count)
         {
             int count = Mathf.Min(4, pendingEnemyRules.Count - cursor);
             string kind = Random.value < StructureChance ? ChooseStructure() : null;
             int width = Mathf.Max(10, count * 4 + 4);
-            if (!TryFieldPlatform(width, false, false, out Platform p))
+            Platform p = null;
+            if (kind != null && !TryPlaceStructure(kind, width, ++group, out p))
+                Debug.LogWarning("RoomMaker: no valid footprint for " + kind + ".", this);
+            if (p == null && !TryFieldPlatform(width, false, false, out p))
             {
-                // Preserve the spawn budget even when a new shelf cannot fit.
-                // A warning exposes the fallback rather than silently dropping enemies.
                 p = mainPath[0];
-                foreach (Platform anchor in mainPath)
-                    if (anchor.type == Platform.PlatformType.Normal && anchor != mainPath[0] && anchor.enemyRuleSlots.Count == 0)
-                    { p = anchor; break; }
+                foreach (Platform candidate in mainPath)
+                    if (candidate.type == Platform.PlatformType.Normal && candidate != mainPath[0] &&
+                        candidate.enemyRuleSlots.Count == 0) { p = candidate; break; }
                 Debug.LogWarning("RoomMaker: encounter shelf fallback; spacing may be reduced.", this);
             }
-            p.structureKind = kind;
-            p.structureGroup = ++group;
             if (!p.elements.Contains(Platform.PlatformElement.Enemy))
                 p.elements.Add(Platform.PlatformElement.Enemy);
             for (int i = 0; i < count; i++)
                 p.enemyRuleSlots.Add(pendingEnemyRules[cursor++]);
         }
-        if (currentNode.type == MapTree.NodeType.reward &&
-            TryFieldPlatform(10, true, false, out Platform reward))
+        if (currentNode.type == MapTree.NodeType.reward)
         {
-            reward.structureKind = ChooseStructure();
-            reward.elements.Add(Platform.PlatformElement.Item);
+            Platform reward;
+            if (TryPlaceStructure(ChooseStructure(), 10, ++group, out reward) ||
+                TryFieldPlatform(10, true, false, out reward))
+                if (!reward.elements.Contains(Platform.PlatformElement.Item))
+                    reward.elements.Add(Platform.PlatformElement.Item);
         }
     }
 
@@ -742,7 +860,7 @@ public class RoomMaker : MonoBehaviour
         if (!IsInsideRoom(candidate) || !HasClearSpace(candidate) ||
             !RespectsVerticalSpacing(candidate) ||
             !KeepsEntryWalkwayClear(candidate) ||
-            BlocksProtectedJump(candidate))
+            BlocksProtectedJump(candidate) || IntersectsStructureReservation(candidate.Bounds))
             return false;
 
         return TryFindJump(parent, candidate, out arc);
@@ -1632,18 +1750,7 @@ public class RoomMaker : MonoBehaviour
     // This is deliberately visual-only: it is NOT reserved collision geometry.
     public RectInt GetStructureFootprint(Platform p)
     {
-        int height;
-        switch (p.structureKind)
-        {
-            case "Camp": height = 5; break;
-            case "Outpost": height = 12; break;
-            case "Storage": height = 6; break;
-            case "Mineshaft": height = 8; break;
-            case "Stronghold": height = 10; break;
-            case "Treasury": height = 6; break;
-            default: height = 4; break;
-        }
-        return new RectInt(p.Bounds.xMin, p.position.y + 1, p.width, height);
+        return p.structureFootprint;
     }
 
     private Color StructureFootprintColor(string kind)
@@ -1721,7 +1828,7 @@ public class RoomMaker : MonoBehaviour
             return;
         foreach (Platform p in platforms)
         {
-            if (string.IsNullOrEmpty(p.structureKind)) continue;
+            if (string.IsNullOrEmpty(p.structureKind) || p.structureFootprint.width <= 0) continue;
             EnsureStructurePreview();
             RectInt bounds = GetStructureFootprint(p);
             Tile previewTile = GetStructurePreviewTile(p.structureKind);
@@ -1758,6 +1865,7 @@ public class RoomMaker : MonoBehaviour
         }
         spawnedDoors.Clear();
         floorTileY = 0;
+        reservedStructures.Clear();
         platforms.Clear();
         platformPositions.Clear();
         reachablePlatforms.Clear();
@@ -1778,6 +1886,7 @@ public class RoomMaker : MonoBehaviour
             copy.enemyRuleSlots = new List<int>(p.enemyRuleSlots);
             copy.structureKind = p.structureKind;
             copy.structureGroup = p.structureGroup;
+            copy.structureFootprint = p.structureFootprint;
             data.platforms.Add(copy);
         }
         data.isGenerated = true;
@@ -1797,6 +1906,7 @@ public class RoomMaker : MonoBehaviour
             copy.enemyRuleSlots = new List<int>(saved.enemyRuleSlots ?? new List<int>());
             copy.structureKind = saved.structureKind;
             copy.structureGroup = saved.structureGroup;
+            copy.structureFootprint = saved.structureFootprint;
             platforms.Add(copy);
             platformPositions.Add(copy.position);
         }
