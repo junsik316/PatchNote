@@ -396,7 +396,7 @@ public class EnemyController : MonoBehaviour
 
         if (formation != null &&
             (CurrentState == EnemyState.Stagger || CurrentState == EnemyState.Airborne ||
-             CurrentState == EnemyState.Recover))
+             CurrentState == EnemyState.Recover || CurrentState == EnemyState.Stunned))
         {
             formation.Notify(this, FormationEventType.Recovered);
             if (!formation.OnHomePlatform(this))
@@ -485,8 +485,10 @@ public class EnemyController : MonoBehaviour
             moveSpeed * order.Speed * Time.fixedDeltaTime);
         if (order.Role != FormationRole.Attacker)
             step = formation.LimitSurroundStep(this, step);
-        rb.linearVelocity = new Vector2(step / Mathf.Max(0.0001f, Time.fixedDeltaTime),
-            rb.linearVelocity.y);
+        float formationVelocity = step / Mathf.Max(0.0001f, Time.fixedDeltaTime);
+        if (Archetype == EnemyArchetype.Charger && !CanWalkSafely(formationVelocity))
+            formationVelocity = 0f;
+        rb.linearVelocity = new Vector2(formationVelocity, rb.linearVelocity.y);
         float facing = player.position.x - transform.position.x;
         if (Mathf.Abs(facing) > 0.01f)
         {
@@ -496,7 +498,6 @@ public class EnemyController : MonoBehaviour
         }
     }
 
-    private bool IsGrounded()
     protected bool IsGrounded()
     {
         if (bodyCollider == null || rb.linearVelocity.y > 0.1f)
