@@ -39,6 +39,14 @@ public class RoomEnemySpawner : MonoBehaviour
     [Min(0)]
     public int edgePadding = 1;
 
+    [Header("Platform formation prototype")]
+    [Min(0.1f)] public float formationGap = 0.35f;
+    [Min(0.01f)] public float formationCloseSpeed = 0.5f;
+    [Min(0f)] public float formationGrace = 0.65f;
+    private readonly Dictionary<RoomMaker.Platform, EnemyFormation> formations =
+        new Dictionary<RoomMaker.Platform, EnemyFormation>();
+    private int nextFormationId;
+
     [Header("생성된 적의 부모")]
     public Transform enemyContainer;
 
@@ -282,6 +290,16 @@ public class RoomEnemySpawner : MonoBehaviour
         life.Initialize(this, enemy, enemy.HealthMultiplier);
 
         RegisterSpawnedEnemy(enemy);
+        if (!formations.TryGetValue(platform, out EnemyFormation group))
+        {
+            RectInt b = platform.Bounds;
+            Vector3 a = tilemap.CellToWorld(new Vector3Int(b.xMin, b.yMax, 0));
+            Vector3 z = tilemap.CellToWorld(new Vector3Int(b.xMax, b.yMax, 0));
+            group = new EnemyFormation(++nextFormationId, a.x, z.x, a.y,
+                formationGap, formationCloseSpeed, formationGrace);
+            formations.Add(platform, group);
+        }
+        enemy.JoinFormation(group);
     }
 
     // Ignores collision only between spawned enemies. Player and Ground
@@ -323,10 +341,15 @@ public class RoomEnemySpawner : MonoBehaviour
         foreach (EnemyController enemy in spawnedEnemies)
         {
             if (enemy != null)
+            {
+                enemy.StopFormation(false);
+                enemy.enabled = false;
                 Destroy(enemy.gameObject);
+            }
         }
 
         spawnedEnemies.Clear();
+        formations.Clear();
     }
 
     // 살아 있는 적 수
@@ -349,6 +372,8 @@ public class RoomEnemySpawner : MonoBehaviour
         // 현재 방에서 관리하는 적만 처리
         if (!spawnedEnemies.Remove(enemy))
             return;
+
+        if (enemy != null) enemy.StopFormation(true);
 
         Debug.Log(
             $"적 사망! 남은 적: {spawnedEnemies.Count}"

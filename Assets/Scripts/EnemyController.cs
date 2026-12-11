@@ -22,7 +22,8 @@ public class EnemyController : MonoBehaviour
         Attack,
         Stagger,
         Airborne,
-        Recover
+        Recover,
+        Surround
     }
 
     [Header("컴포넌트")]
@@ -71,6 +72,51 @@ public class EnemyController : MonoBehaviour
 
     public EnemyState CurrentState { get; private set; }
         = EnemyState.Idle;
+
+    private EnemyFormation formation;
+    private bool formationStopped;
+    public FormationRole CurrentFormationRole { get; private set; }
+    public FormationSignal LastFormationSignal { get; private set; }
+    public event System.Action<FormationSignal> FormationSignalReceived;
+    public Bounds FormationBody => bodyCollider != null && bodyCollider.enabled
+        ? bodyCollider.bounds : new Bounds(transform.position, Vector3.one);
+
+    public void JoinFormation(EnemyFormation group)
+    {
+        formation = group;
+        formationStopped = false;
+        group.Register(this);
+    }
+
+    public void ReceiveFormationSignal(FormationSignal signal)
+    {
+        LastFormationSignal = signal;
+        if (signal.OriginId == GetInstanceID() && signal.Type == FormationEventType.RoleChanged)
+            CurrentFormationRole = signal.Role;
+        if (signal.Type == FormationEventType.PlayerLost)
+            CurrentFormationRole = FormationRole.Unassigned;
+        FormationSignalReceived?.Invoke(signal);
+    }
+
+    public void StopFormation(bool died)
+    {
+        formationStopped = true;
+        CancelAttack();
+        formation?.Remove(this, died, !died);
+        formation = null;
+        CurrentFormationRole = FormationRole.Unassigned;
+        if (rb != null) StopMoving();
+    }
+
+    private void SetState(EnemyState state)
+    {
+        if (CurrentState == state) return;
+        CurrentState = state;
+        if (state == EnemyState.Stagger)
+            formation?.Notify(this, FormationEventType.Staggered);
+        else if (state == EnemyState.Airborne)
+            formation?.Notify(this, FormationEventType.Airborne);
+    }
 
     protected virtual void Awake()
     {
@@ -172,7 +218,7 @@ public class EnemyController : MonoBehaviour
     public void ReceiveKnockback(float horizontalDirection,
         float horizontalSpeed, float upwardSpeed, float staggerDuration)
     {
-        if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic)
+        if (formationStopped || rb == null || rb.bodyType != RigidbodyType2D.Dynamic)
             return;
 
         float direction = Mathf.Sign(horizontalDirection);
@@ -191,7 +237,7 @@ public class EnemyController : MonoBehaviour
         staggerUntil = Mathf.Max(staggerUntil,
             Time.time + Mathf.Max(0f, staggerDuration) * strength);
         needsLandingRecovery = true;
-        CurrentState = EnemyState.Stagger;
+        SetState(EnemyState.Stagger);
     }
 
     // Stagger -> Airborne -> Recover -> Idle/Chase/Attack.
@@ -199,12 +245,12 @@ public class EnemyController : MonoBehaviour
     // gravity remain in charge until the enemy really lands.
     protected virtual void FixedUpdate()
     {
-        if (rb == null)
+        if (rb == null || formationStopped)
             return;
 
         if (Time.time < staggerUntil)
         {
-            CurrentState = EnemyState.Stagger;
+            SetState(EnemyState.Stagger);
             return;
         }
 
@@ -212,7 +258,7 @@ public class EnemyController : MonoBehaviour
         {
             needsLandingRecovery = true;
             CancelAttack();
-            CurrentState = EnemyState.Airborne;
+            SetState(EnemyState.Airborne);
             return;
         }
 
@@ -225,9 +271,24 @@ public class EnemyController : MonoBehaviour
 
         if (Time.time < recoveryUntil)
         {
-            CurrentState = EnemyState.Recover;
+            SetState(EnemyState.Recover);
             StopMoving();
             return;
+        }
+
+        if (formation != null &&
+            (CurrentState == EnemyState.Stagger || CurrentState == EnemyState.Airborne ||
+             CurrentState == EnemyState.Recover))
+        {
+            formation.Notify(this, FormationEventType.Recovered);
+            if (!formation.OnHomePlatform(this))
+            {
+                // A displaced enemy remains alive and falls back to legacy AI.
+                formation.Remove(this, false);
+                formation = null;
+                CurrentFormationRole = FormationRole.Unassigned;
+            }
+            CurrentState = EnemyState.Idle;
         }
 
         if (player == null)
@@ -235,6 +296,12 @@ public class EnemyController : MonoBehaviour
             CancelAttack();
             CurrentState = EnemyState.Idle;
             StopMoving();
+            return;
+        }
+
+        if (formation != null)
+        {
+            TickFormation();
             return;
         }
 
@@ -256,6 +323,58 @@ public class EnemyController : MonoBehaviour
                 StopMoving();
                 TryAttack();
                 break;
+        }
+    }
+
+    private void TickFormation()
+    {
+        EnemyFormation.Order order = formation.GetOrder(this, player);
+        CurrentFormationRole = order.Role;
+        if (!order.Active)
+        {
+            CancelAttack();
+            SetState(EnemyState.Idle);
+            StopMoving();
+            return;
+        }
+
+        if (order.Role == FormationRole.Attacker)
+        {
+            // Preserve an existing prefab's windup/recovery logic.
+            if (TickPendingAttack()) return;
+            if (order.CanAttack && Vector2.Distance(transform.position, player.position) <= attackRange)
+            {
+                SetState(EnemyState.Attack);
+                StopMoving();
+                TryAttack();
+                return;
+            }
+            SetState(EnemyState.Chase);
+        }
+        else
+        {
+            CancelAttack();
+            SetState(EnemyState.Surround);
+        }
+
+        if (!order.HasSlot)
+        {
+            StopMoving();
+            return;
+        }
+        float delta = order.X - FormationBody.center.x;
+        float step = Mathf.Clamp(delta, -moveSpeed * order.Speed * Time.fixedDeltaTime,
+            moveSpeed * order.Speed * Time.fixedDeltaTime);
+        if (order.Role != FormationRole.Attacker)
+            step = formation.LimitSurroundStep(this, step);
+        rb.linearVelocity = new Vector2(step / Mathf.Max(0.0001f, Time.fixedDeltaTime),
+            rb.linearVelocity.y);
+        float facing = player.position.x - transform.position.x;
+        if (Mathf.Abs(facing) > 0.01f)
+        {
+            Vector3 scale = transform.localScale;
+            scale.x = Mathf.Abs(scale.x) * Mathf.Sign(facing);
+            transform.localScale = scale;
         }
     }
 
