@@ -24,6 +24,7 @@ public class EnemyController : MonoBehaviour
         Airborne,
         Recover,
         Surround
+        Stunned
     }
 
     [Header("컴포넌트")]
@@ -38,7 +39,75 @@ public class EnemyController : MonoBehaviour
     public virtual bool UsesPrefabProfile => false;
     protected virtual void CancelAttack() { }
     protected virtual bool TickPendingAttack() => false;
+    protected virtual bool TickVoluntaryAirborne() => false;
+    protected virtual void OnPoiseBroken() { }
+    protected virtual bool AvoidPlatformEdges =>
+        Archetype == EnemyArchetype.Chaser || Archetype == EnemyArchetype.Skirmisher;
     public float HealthMultiplier { get; private set; } = 1f;
+
+    // Poise protects an attack windup, not health. Zero uses the archetype
+    // default; a positive override is useful for individual prefab tuning.
+    [Header("Attack windup poise")]
+    [SerializeField, Min(0f)] private float poiseThresholdOverride = 0f;
+    [SerializeField, Min(1f)] private float poiseBreakHorizontalMultiplier = 1.5f;
+    [SerializeField, Min(1f)] private float poiseBreakLiftMultiplier = 1.15f;
+    [SerializeField, Min(0f)] private float poiseBreakStunDuration = 0.6f;
+    private bool pendingPoiseStun;
+    private float poiseStunUntil;
+    public bool IsPoiseStunned => pendingPoiseStun || Time.time < poiseStunUntil;
+    public float StunRemainingFraction => pendingPoiseStun ? 1f : Mathf.Clamp01((poiseStunUntil - Time.time) / Mathf.Max(0.01f, poiseBreakStunDuration));
+    private float accumulatedPoiseDamage;
+    private float activeWindupPoiseDamageMultiplier = 1f;
+    public float ActiveWindupPoiseDamageMultiplier => activeWindupPoiseDamageMultiplier;
+    public virtual bool IsAttackWindup => false;
+    public virtual bool IsAttackPoiseActive => IsAttackWindup;
+    protected virtual bool AllowAirborneAttackPoise => false;
+    public float PoiseThreshold => poiseThresholdOverride > 0f
+        ? poiseThresholdOverride : DefaultPoiseThreshold(Archetype);
+    public float AccumulatedPoiseDamage => accumulatedPoiseDamage;
+    public float RemainingPoiseFraction => Mathf.Clamp01(
+        1f - accumulatedPoiseDamage / Mathf.Max(0.01f, PoiseThreshold));
+
+    private static float DefaultPoiseThreshold(EnemyArchetype type)
+    {
+        switch (type)
+        {
+            case EnemyArchetype.Skirmisher: return 1f;
+            case EnemyArchetype.Armored: return 5f;
+            case EnemyArchetype.Guardian: return 3f;
+            case EnemyArchetype.Charger: return 2f;
+            case EnemyArchetype.Boss: return 4f;
+            default: return 2f;
+        }
+    }
+
+    // Every future attack pattern supplies its own vulnerability when its
+    // windup starts. The value is locked for that attack, not for the enemy.
+    protected void BeginWindupPoise(float damageMultiplier = 1f)
+    {
+        accumulatedPoiseDamage = 0f;
+        activeWindupPoiseDamageMultiplier =
+            float.IsNaN(damageMultiplier) || float.IsInfinity(damageMultiplier)
+                ? 1f : Mathf.Max(0f, damageMultiplier);
+    }
+
+    protected void ResetWindupPoise()
+    {
+        accumulatedPoiseDamage = 0f;
+        activeWindupPoiseDamageMultiplier = 1f;
+    }
+
+    private bool AbsorbWindupHit(float impact)
+    {
+        if (!IsAttackPoiseActive) return false;
+        // Invalid impact must not poison the meter with NaN.
+        if (float.IsNaN(impact) || impact <= 0f ||
+            activeWindupPoiseDamageMultiplier <= 0f) return true;
+        float effectiveImpact = impact * activeWindupPoiseDamageMultiplier;
+        accumulatedPoiseDamage = Mathf.Min(PoiseThreshold,
+            accumulatedPoiseDamage + effectiveImpact);
+        return accumulatedPoiseDamage < PoiseThreshold;
+    }
 
     [Header("Hit reaction")]
     [SerializeField, Range(0f, 0.9f)] private float knockbackResistance = 0f;
@@ -202,11 +271,14 @@ public class EnemyController : MonoBehaviour
         }
     }
 
-    public void Initialize(Transform target)
+    public virtual void Initialize(Transform target)
     {
         CancelAttack();
+        ResetWindupPoise();
         player = target;
         staggerUntil = 0f;
+        pendingPoiseStun = false;
+        poiseStunUntil = 0f;
         recoveryUntil = 0f;
         needsLandingRecovery = false;
         nextAttackTime = 0f;
@@ -216,28 +288,53 @@ public class EnemyController : MonoBehaviour
     // Apply an impulse instead of teleporting or overriding the velocity.
     // Cancel opposing chase momentum so a hit can actually push the enemy away.
     public void ReceiveKnockback(float horizontalDirection,
-        float horizontalSpeed, float upwardSpeed, float staggerDuration)
+        float horizontalSpeed, float upwardSpeed, float staggerDuration,
+        float poiseImpact = 1f)
     {
         if (formationStopped || rb == null || rb.bodyType != RigidbodyType2D.Dynamic)
             return;
 
+        // Damage was applied by the weapon before this call. While grounded
+        // and winding up, sub-threshold hits do not move or stagger the enemy.
+        // Losing ground still cancels the attack via the normal state machine.
+        bool poiseBroken = false;
+        if (IsAttackPoiseActive && (AllowAirborneAttackPoise || IsGrounded()))
+        {
+            if (AbsorbWindupHit(poiseImpact)) return;
+            poiseBroken = true;
+        }
+
+        // Only a hit breaking active attack poise gets the bonus. Voluntary
+        // attack flight can opt in; ordinary falling/retreating cannot.
+        float horizontalMultiplier = poiseBroken
+            ? Mathf.Max(1f, poiseBreakHorizontalMultiplier) : 1f;
+        float liftMultiplier = poiseBroken
+            ? Mathf.Max(1f, poiseBreakLiftMultiplier) : 1f;
         float direction = Mathf.Sign(horizontalDirection);
         float strength = 1f - Mathf.Clamp01(knockbackResistance);
         float opposingMomentum = Mathf.Max(
             0f, -rb.linearVelocity.x * direction) * rb.mass;
 
         Vector2 impulse = new Vector2(
-            direction * (Mathf.Max(0f, horizontalSpeed) + opposingMomentum) *
-                strength,
-            Mathf.Max(0f, upwardSpeed) * strength
+            direction * (Mathf.Max(0f, horizontalSpeed) * horizontalMultiplier +
+                opposingMomentum) * strength,
+            Mathf.Max(0f, upwardSpeed) * liftMultiplier * strength
         );
         CancelAttack();
+        ResetWindupPoise();
         rb.AddForce(impulse, ForceMode2D.Impulse);
+        if (poiseBroken)
+        {
+            pendingPoiseStun = poiseBreakStunDuration > 0f;
+            poiseStunUntil = 0f;
+            OnPoiseBroken();
+        }
 
         staggerUntil = Mathf.Max(staggerUntil,
             Time.time + Mathf.Max(0f, staggerDuration) * strength);
         needsLandingRecovery = true;
         SetState(EnemyState.Stagger);
+        CurrentState = IsPoiseStunned ? EnemyState.Stunned : EnemyState.Stagger;
     }
 
     // Stagger -> Airborne -> Recover -> Idle/Chase/Attack.
@@ -251,14 +348,35 @@ public class EnemyController : MonoBehaviour
         if (Time.time < staggerUntil)
         {
             SetState(EnemyState.Stagger);
+            CurrentState = IsPoiseStunned ? EnemyState.Stunned : EnemyState.Stagger;
             return;
         }
+
+        // Only an active, deliberately launched attack/retreat owns its flight.
+        // Weapon hits cancel that state before the normal airborne recovery.
+        if (TickVoluntaryAirborne()) return;
 
         if (!IsGrounded())
         {
             needsLandingRecovery = true;
             CancelAttack();
             SetState(EnemyState.Airborne);
+            CurrentState = IsPoiseStunned ? EnemyState.Stunned : EnemyState.Airborne;
+            return;
+        }
+
+        // Begin the full poise-break stun after knockback and landing.
+        if (pendingPoiseStun)
+        {
+            pendingPoiseStun = false;
+            poiseStunUntil = Time.time + Mathf.Max(0f, poiseBreakStunDuration);
+            needsLandingRecovery = false;
+            recoveryUntil = 0f;
+        }
+        if (Time.time < poiseStunUntil)
+        {
+            CurrentState = EnemyState.Stunned;
+            StopMoving();
             return;
         }
 
@@ -379,6 +497,7 @@ public class EnemyController : MonoBehaviour
     }
 
     private bool IsGrounded()
+    protected bool IsGrounded()
     {
         if (bodyCollider == null || rb.linearVelocity.y > 0.1f)
             return false;
@@ -405,7 +524,7 @@ public class EnemyController : MonoBehaviour
         return false;
     }
 
-    private static bool IsGround(Collider2D collider)
+    protected static bool IsGround(Collider2D collider)
     {
         return collider != null && !collider.isTrigger &&
             collider.CompareTag("Ground");
@@ -436,21 +555,155 @@ public class EnemyController : MonoBehaviour
             CurrentState = EnemyState.Chase;
     }
 
-    private void ChasePlayer()
+    protected virtual void ChasePlayer()
     {
         float direction = Mathf.Sign(
             player.position.x - transform.position.x
         );
 
-        rb.linearVelocity = new Vector2(
-            direction * moveSpeed,
-            rb.linearVelocity.y
-        );
+        float speed = direction * moveSpeed;
+        if (AvoidPlatformEdges && !CanWalkSafely(speed)) speed = 0f;
+        rb.linearVelocity = new Vector2(speed, rb.linearVelocity.y);
 
         // 플레이어 방향 바라보기
         Vector3 scale = transform.localScale;
         scale.x = Mathf.Abs(scale.x) * direction;
         transform.localScale = scale;
+    }
+
+    [Header("Voluntary movement safety")]
+    [SerializeField, Min(0.05f)] private float edgeLookAhead = 0.22f;
+    [SerializeField, Min(0.05f)] private float maxVoluntaryDrop = 0.45f;
+    [SerializeField, Min(0.01f)] private float landingMargin = 0.12f;
+
+    private bool HasGroundAt(float x, float feetY, float drop)
+    {
+        Vector2 origin = new Vector2(x, feetY + 0.12f);
+        foreach (RaycastHit2D hit in Physics2D.RaycastAll(origin, Vector2.down, drop + 0.12f))
+            if (IsGround(hit.collider) && hit.normal.y >= minGroundNormalY &&
+                hit.point.y <= feetY + 0.12f) return true;
+        return false;
+    }
+
+    protected bool CanWalkSafely(float horizontalVelocity)
+    {
+        if (bodyCollider == null || Mathf.Abs(horizontalVelocity) < 0.001f) return false;
+        Bounds b = bodyCollider.bounds;
+        float direction = Mathf.Sign(horizontalVelocity);
+        float leadingX = b.center.x + direction * (b.extents.x +
+            Mathf.Max(edgeLookAhead, Mathf.Abs(horizontalVelocity) * Time.fixedDeltaTime));
+        return HasGroundAt(leadingX, b.min.y, maxVoluntaryDrop);
+    }
+
+    // Predict the displacement from an impulse (N*s), not a continuous force.
+    // Use current velocity, actual mass, gravity and linear damping. This
+    // is a collision-free estimate using the same fixed-step integration
+    // as the landing predictor below.
+    public Vector2 PredictImpulseDisplacement(Vector2 impulse, float seconds)
+    {
+        if (rb == null || seconds <= 0f || float.IsNaN(seconds) ||
+            float.IsInfinity(seconds) || float.IsNaN(impulse.x) ||
+            float.IsNaN(impulse.y) || float.IsInfinity(impulse.x) ||
+            float.IsInfinity(impulse.y)) return Vector2.zero;
+        Vector2 velocity = rb.linearVelocity + impulse / Mathf.Max(0.0001f, rb.mass);
+        Vector2 offset = Vector2.zero;
+        float elapsed = 0f;
+        float step = Mathf.Max(0.005f, Time.fixedDeltaTime);
+        seconds = Mathf.Min(seconds, 5f);
+        while (elapsed < seconds)
+        {
+            float dt = Mathf.Min(step, seconds - elapsed);
+            AdvancePrediction(ref velocity, dt);
+            offset += velocity * dt;
+            elapsed += dt;
+        }
+        return offset;
+    }
+
+    private void AdvancePrediction(ref Vector2 velocity, float dt)
+    {
+        velocity += Physics2D.gravity * rb.gravityScale * dt;
+        velocity /= 1f + Mathf.Max(0f, rb.linearDamping) * dt;
+    }
+
+    // Sweep the enemy's body through the estimated trajectory. Accept only
+    // the first top-facing landing with support under both feet, without
+    // a significant downward drop. A wall or ceiling rejects the jump.
+    public bool TryPredictImpulseLanding(Vector2 impulse, out Vector2 landingCenter,
+        out float flightTime)
+    {
+        landingCenter = Vector2.zero;
+        flightTime = 0f;
+        if (rb == null || bodyCollider == null || rb.gravityScale <= 0f ||
+            Physics2D.gravity.y >= 0f || float.IsNaN(impulse.x) ||
+            float.IsNaN(impulse.y) || float.IsInfinity(impulse.x) ||
+            float.IsInfinity(impulse.y)) return false;
+        Bounds b = bodyCollider.bounds;
+        Vector2 center = b.center;
+        Vector2 size = new Vector2(Mathf.Max(0.05f, b.size.x - 0.04f),
+            Mathf.Max(0.05f, b.size.y - 0.04f));
+        Vector2 velocity = rb.linearVelocity + impulse / Mathf.Max(0.0001f, rb.mass);
+        if (velocity.y <= 0f) return false;
+        float dt = Mathf.Max(0.005f, Time.fixedDeltaTime);
+        for (int i = 0; i < Mathf.CeilToInt(2.5f / dt); i++)
+        {
+            AdvancePrediction(ref velocity, dt);
+            Vector2 delta = velocity * dt;
+            if (delta.sqrMagnitude < 0.000001f) continue;
+            RaycastHit2D first = default(RaycastHit2D);
+            bool found = false;
+            foreach (RaycastHit2D hit in Physics2D.BoxCastAll(center, size, 0f,
+                delta.normalized, delta.magnitude))
+            {
+                if (!IsGround(hit.collider)) continue;
+                if (!found || hit.distance < first.distance) { first = hit; found = true; }
+            }
+            if (found)
+            {
+                if (velocity.y >= 0f || first.normal.y < minGroundNormalY ||
+                    first.distance <= 0.0001f) return false;
+                Vector2 at = center + delta.normalized * first.distance;
+                float feet = first.point.y;
+                if (feet < b.min.y - maxVoluntaryDrop) return false;
+                float inset = Mathf.Max(0.02f, b.extents.x - landingMargin);
+                if (!HasGroundAt(at.x - inset, feet, 0.15f) ||
+                    !HasGroundAt(at.x + inset, feet, 0.15f)) return false;
+                landingCenter = new Vector2(at.x, feet + b.extents.y);
+                flightTime = i * dt + first.distance / Mathf.Max(0.001f, velocity.magnitude);
+                return true;
+            }
+            center += delta;
+            if (center.y - b.extents.y < b.min.y - maxVoluntaryDrop - 0.5f)
+                return false;
+        }
+        return false;
+    }
+
+    // Try the requested jump first, then shorter variants. Set initial
+    // velocity via an impulse so existing momentum is accounted for.
+    protected bool TryPlanVoluntaryJump(float direction, float distance,
+        float upwardSpeed, out Vector2 impulse, out Vector2 landing)
+    {
+        impulse = Vector2.zero;
+        landing = Vector2.zero;
+        if (rb == null || bodyCollider == null || !IsGrounded()) return false;
+        float gravity = -Physics2D.gravity.y * rb.gravityScale;
+        if (gravity <= 0f || upwardSpeed <= 0f) return false;
+        float nominalTime = 2f * upwardSpeed / gravity;
+        float x = bodyCollider.bounds.center.x;
+        for (int i = 0; i < 5; i++)
+        {
+            float fraction = 1f - i * 0.2f;
+            Vector2 desired = new Vector2(Mathf.Sign(direction) *
+                distance * fraction / Mathf.Max(0.1f, nominalTime), upwardSpeed);
+            Vector2 candidate = (desired - rb.linearVelocity) * rb.mass;
+            if (!TryPredictImpulseLanding(candidate, out Vector2 point, out _)) continue;
+            if ((point.x - x) * Mathf.Sign(direction) < 0.2f) continue;
+            impulse = candidate;
+            landing = point;
+            return true;
+        }
+        return false;
     }
 
     protected void StopMoving()
@@ -484,7 +737,7 @@ public class EnemyController : MonoBehaviour
             player.GetComponentInParent<IDamagable>();
 
         if (target != null)
-            target.TakeDamage(attackDamage);
+            target.TryTakeDamage(attackDamage, transform.position);
     }
 
     private void OnValidate()

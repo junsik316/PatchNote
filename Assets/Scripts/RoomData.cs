@@ -17,6 +17,9 @@ public class RoomData
     public int floorTileY;
     public RoomMaker.RoomLayoutType layoutType;
 
+    // Stable platform indices in the saved room layout; collected once per run.
+    public List<int> collectedRewardPlatforms = new List<int>();
+
     // 방의 플랫폼 정보
     public List<RoomMaker.Platform> platforms =
         new List<RoomMaker.Platform>();

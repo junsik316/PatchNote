@@ -16,6 +16,12 @@ public class Playercontroller : MonoBehaviour
     private float pendingJumpAt = float.NegativeInfinity;
     private float lastGroundedAt = float.NegativeInfinity;
     private float ignoreGroundUntil;
+    private float hitControlUntil;
+
+    [Header("Damage knockback")]
+    [SerializeField, Min(0f)] private float hitHorizontalSpeed = 4f;
+    [SerializeField, Min(0f)] private float hitUpwardSpeed = 2.2f;
+    [SerializeField, Min(0f)] private float hitControlLock = 0.12f;
 
     private readonly ContactPoint2D[] groundContacts = new ContactPoint2D[16];
     private readonly RaycastHit2D[] groundHits = new RaycastHit2D[16];
@@ -90,6 +96,9 @@ public class Playercontroller : MonoBehaviour
             return;
 
         RefreshGroundedState();
+
+        // Keep the physics-driven hit reaction instead of overwriting X velocity.
+        if (Time.time < hitControlUntil) return;
 
         if (pendingJump)
         {
@@ -208,7 +217,7 @@ public class Playercontroller : MonoBehaviour
     public void Jump(InputAction.CallbackContext context)
     {
         if (!context.performed || rb == null || physicsEffects == null ||
-            Time.timeScale <= 0f)
+            Time.timeScale <= 0f || Time.time < hitControlUntil)
             return;
 
         if (nearbyDoor != null && nearbyDoor.TryInteract(this))
@@ -332,6 +341,28 @@ public class Playercontroller : MonoBehaviour
         manager.mapMaker.SetDoorPreviewNode(destination);
     }
 
+    public void ReceiveDamageKnockback(Vector2 sourcePosition,
+        float horizontalMultiplier = 1f, float liftMultiplier = 1f,
+        float controlMultiplier = 1f)
+    {
+        if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic) return;
+        float offset = rb.position.x - sourcePosition.x;
+        float direction = Mathf.Abs(offset) > 0.01f ? Mathf.Sign(offset) :
+            (Mathf.Abs(moveVector.x) > 0.05f ? -Mathf.Sign(moveVector.x) : 1f);
+        Vector2 velocity = rb.linearVelocity;
+        float desiredX = direction * Mathf.Max(hitHorizontalSpeed * Mathf.Max(0f, horizontalMultiplier), velocity.x * direction);
+        float desiredY = Mathf.Max(velocity.y, hitUpwardSpeed * Mathf.Max(0f, liftMultiplier));
+        rb.AddForce((new Vector2(desiredX, desiredY) - velocity) * rb.mass,
+            ForceMode2D.Impulse);
+        hitControlUntil = Time.time + Mathf.Max(0f, hitControlLock * Mathf.Max(0f, controlMultiplier));
+        pendingJump = false;
+        pendingJumpAt = float.NegativeInfinity;
+        if (isOnGround) usedJumps = Mathf.Max(1, usedJumps);
+        isOnGround = false;
+        lastGroundedAt = float.NegativeInfinity;
+        ignoreGroundUntil = Time.time + 0.07f;
+    }
+
     public void TeleportForRoomTransition(Vector3 destination)
     {
         nearbyDoor = null;
@@ -343,6 +374,7 @@ public class Playercontroller : MonoBehaviour
         pendingJumpAt = float.NegativeInfinity;
         lastGroundedAt = float.NegativeInfinity;
         ignoreGroundUntil = 0f;
+        hitControlUntil = 0f;
         isOnGround = false;
         isJumping = false;
         isDoubleJumped = false;

@@ -18,6 +18,7 @@ public class UIManager : MonoBehaviour
         if (GameManager.Instance != null)
             GameManager.Instance.uiManager = this;
         BindCardManager();
+        if (GetComponent<PlayerRunHUD>() == null) gameObject.AddComponent<PlayerRunHUD>();
     }
     private void OnDisable()
     {
@@ -49,9 +50,18 @@ public class UIManager : MonoBehaviour
             subscribedManager.AddCard(instance);
     }
 
+    private bool GameOver => GameManager.Instance != null && GameManager.Instance.IsGameOver;
+
+    public void CloseForGameOver()
+    {
+        if (inventoryUI != null) inventoryUI.CloseInventory();
+        if (cardSelectionUI != null) cardSelectionUI.Close();
+        previousTimeScale = 1f;
+    }
+
     public void ToggleInventory()
     {
-        if (cardSelectionUI.IsOpen)
+        if (GameOver || cardSelectionUI == null || inventoryUI == null || cardSelectionUI.IsOpen)
             return;
 
         if (inventoryUI.IsOpen)
@@ -76,11 +86,12 @@ public class UIManager : MonoBehaviour
     private void CloseInventory()
     {
         inventoryUI.CloseInventory();
-        Time.timeScale = previousTimeScale;
+        if (!GameOver) Time.timeScale = previousTimeScale;
     }
 
     public void ShowCardSelection(List<CardInstance> cards)
     {
+        if (GameOver || cardSelectionUI == null) return;
         previousTimeScale = Time.timeScale;
         Time.timeScale = 0f;
 
@@ -90,7 +101,7 @@ public class UIManager : MonoBehaviour
     public void CloseCardSelection()
     {
         cardSelectionUI.Close();
-        Time.timeScale = previousTimeScale;
+        if (!GameOver) Time.timeScale = previousTimeScale;
     }
 
     public void RecalculatePhysicsCoefficients()

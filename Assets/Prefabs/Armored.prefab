@@ -155,14 +155,21 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ArmoredController
   rb: {fileID: -3959729378442348651}
-  moveSpeed: 1.95
+  moveSpeed: 0.9
   archetype: 2
+  poiseThresholdOverride: 5
   knockbackResistance: 0.6
   detectionRange: 7
   loseRange: 10
-  attackRange: 1.5
-  attackDamage: 12
+  attackRange: 2
+  attackDamage: 18
   attackInterval: 1.5
+  windup: 1.5
+  attackRecovery: 0.8
+  attackHeight: 1.35
+  attackKnockbackMultiplier: 1
+  attackLiftMultiplier: 1
+  basicAttackPoiseDamageMultiplier: 1
 --- !u!50 &-3959729378442348651
 Rigidbody2D:
   serializedVersion: 5

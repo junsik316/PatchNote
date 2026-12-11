@@ -49,6 +49,13 @@ public class CardManager : MonoBehaviour
             Instance = null;
     }
 
+    public void ResetForNewRun()
+    {
+        inventory.Clear();
+        selectedCards.Clear();
+        NotifyCardStateChanged();
+    }
+
     public bool ContainsCard(CardInstance card)
     {
         return card != null && inventory.Contains(card);
@@ -157,6 +164,7 @@ public class CardManager : MonoBehaviour
 
     public void ShowCardSelection(MapTree.Node node)
     {
+        if (GameManager.Instance != null && GameManager.Instance.IsGameOver) return;
         CardPool pool = GetCardPool(node);
         if (pool == null)
         {
@@ -166,6 +174,27 @@ public class CardManager : MonoBehaviour
 
         GenerateCards(pool);
         GameManager.Instance.uiManager.ShowCardSelection(selectedCards);
+    }
+
+    // Exploration rewards grant one card directly. Keep the existing
+    // three-card room-clear selection independent.
+    public bool TryGrantExplorationCard(MapTree.Node node)
+    {
+        if (node == null) return false;
+        CardPool pool = GetCardPool(node);
+        if (pool == null || pool.cards == null) return false;
+        var candidates = new List<CardPoolEntry>(pool.cards);
+        while (candidates.Count > 0)
+        {
+            CardPoolEntry entry = SelectCard(candidates);
+            if (entry == null) return false;
+            candidates.RemoveAll(candidate => candidate.cardData == entry.cardData);
+            CardInstance card = GenerateCardInstance(entry.cardData);
+            if (card == null || !AddCard(card)) continue;
+            Debug.Log("[RoomReward] Acquired: " + card.cardData.cardName, this);
+            return true;
+        }
+        return false;
     }
 
     private CardPool GetCardPool(MapTree.Node node)
@@ -321,6 +350,7 @@ public class CardManager : MonoBehaviour
 
     public void SendCard(int index)
     {
+        if (GameManager.Instance != null && GameManager.Instance.IsGameOver) return;
         if (index < 0 || index >= selectedCards.Count)
             return;
 
