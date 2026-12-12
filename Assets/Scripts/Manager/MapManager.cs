@@ -26,6 +26,21 @@ public class MapManager : MonoBehaviour
     [Header("현재 스테이지")]
     [Min(1)] public int stageNumber = 1;
 
+    [Header("World seed")]
+    public bool useFixedWorldSeed;
+    public int worldSeed;
+    public int ActiveWorldSeed { get; private set; }
+    private MapGenerationContext runMapSettings;
+
+    private void BeginRunSeed()
+    {
+        ActiveWorldSeed = useFixedWorldSeed ? worldSeed : SeedUtility.NewWorldSeed();
+        worldSeed = ActiveWorldSeed;
+        runMapSettings = mapTree != null ?
+            mapTree.CaptureGenerationContext(ActiveWorldSeed, stageNumber) : null;
+        Debug.Log($"[WorldGen] WorldSeed={ActiveWorldSeed}");
+    }
+
     [Header("플레이어 관리")]
     public GameObject playerPrefab;
 
@@ -46,6 +61,7 @@ public class MapManager : MonoBehaviour
             cardManager = CardManager.Instance;
         if (GameManager.Instance != null)
             GameManager.Instance.mapManager = this;
+        BeginRunSeed();
         InitializeMap(false);
     }
 
@@ -69,7 +85,12 @@ public class MapManager : MonoBehaviour
         }
 
         roomDataDictionary.Clear();
-        mapTree.GenerateMap();
+        if (runMapSettings == null)
+            runMapSettings = mapTree.CaptureGenerationContext(ActiveWorldSeed, stageNumber);
+        var stageSettings = runMapSettings.Snapshot();
+        stageSettings.StageNumber = stageNumber;
+        mapTree.GenerateMap(stageSettings);
+        Debug.Log($"[WorldGen] Stage={stageNumber} StageSeed={stageSettings.StageSeed}");
         mapNodes = mapTree.GetRooms();
         currentNode = mapTree.GetStartNode();
         PrepareRoomState();
@@ -119,6 +140,7 @@ public class MapManager : MonoBehaviour
         {
             if (enemySpawner != null) enemySpawner.ClearEnemies();
             stageNumber = 1;
+            BeginRunSeed();
             isStageCleared = false;
             player.GetComponentInChildren<IDamagable>().ResetForNewRun();
             SwordAttack sword = player.GetComponent<SwordAttack>();
@@ -274,7 +296,10 @@ public class MapManager : MonoBehaviour
     {
         if (!roomDataDictionary.TryGetValue(node, out RoomData data))
         {
-            data = new RoomData { node = node };
+            data = new RoomData { node = node, roomId = node.roomId, roomSeed = node.roomSeed };
+            if (node.type != MapTree.NodeType.boss && mapTree != null &&
+                mapTree.LastGenerationContext != null && node.roomId >= 0)
+                data.graphContext = mapTree.CreateRoomGraphContext(node);
             roomDataDictionary.Add(node, data);
         }
         return data;

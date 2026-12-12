@@ -1,0 +1,187 @@
+using System;
+using UnityEditor;
+using UnityEngine;
+
+// No external test packages required. Run from the Unity Editor menu.
+public static class RoomTerrainGraphSeedChecks
+{
+    [MenuItem("PatchNote/Diagnostics/Run room graph seed checks")]
+    public static void Run()
+    {
+        int cases = 0;
+        foreach (RoomTopologyType topology in Enum.GetValues(typeof(RoomTopologyType)))
+        for (int doors = 0; doors <= 7; doors++)
+        {
+            if (!RoomTerrainGraphGenerator.Supports(topology, doors)) continue;
+            for (int seed = -32; seed < 32; seed++)
+            {
+                var context = new RoomGraphGenerationContext
+                {
+                    WorldSeed = seed, RoomId = 4, AutoChooseTopology = false,
+                    Topology = topology, DoorCount = doors, TargetDifficulty = 1
+                };
+                var a = RoomTerrainGraphGenerator.Generate(context);
+                var b = RoomTerrainGraphGenerator.Generate(a.Context);
+                Require(JsonUtility.ToJson(a) == JsonUtility.ToJson(b), "replay mismatch");
+                context.TargetDifficulty = 5;
+                var hard = RoomTerrainGraphGenerator.Generate(context);
+                Require(a.Context.TargetDifficulty == 1, "context mutated");
+                Require(a.Topology == hard.Topology && a.EntryNodeId == hard.EntryNodeId &&
+                    a.CenterNodeId == hard.CenterNodeId && a.Nodes.Count == hard.Nodes.Count &&
+                    a.Edges.Count == hard.Edges.Count && a.Routes.Count == hard.Routes.Count,
+                    "difficulty changed graph structure");
+                for (int i = 0; i < a.Nodes.Count; i++)
+                    Require(a.Nodes[i].Role == hard.Nodes[i].Role &&
+                        a.Nodes[i].DoorIndex == hard.Nodes[i].DoorIndex &&
+                        a.Nodes[i].TerrainSeed == hard.Nodes[i].TerrainSeed,
+                        "difficulty changed node identity or seed");
+                for (int i = 0; i < a.Edges.Count; i++)
+                    Require(a.Edges[i].A == hard.Edges[i].A && a.Edges[i].B == hard.Edges[i].B &&
+                        a.Edges[i].RouteSeed == hard.Edges[i].RouteSeed &&
+                        a.Edges[i].RouteSeed == SeedUtility.Edge(a.Seed, a.Edges[i].B, a.Edges[i].A),
+                        "edge identity or seed changed");
+                context.DifficultyBudget = 0;
+                var free = RoomTerrainGraphGenerator.Generate(context);
+                Require(free.DifficultySpent == 0, "zero budget exceeded");
+                context.DifficultyBudget = 3;
+                var small = RoomTerrainGraphGenerator.Generate(context);
+                context.DifficultyBudget = 12;
+                var larger = RoomTerrainGraphGenerator.Generate(context);
+                Require(small.DifficultySpent <= 3 && larger.DifficultySpent <= 12, "budget exceeded");
+                for (int i = 0; i < small.Nodes.Count; i++)
+                    Require(free.Nodes[i].Difficulty == 1 &&
+                        small.Nodes[i].Difficulty <= larger.Nodes[i].Difficulty &&
+                        small.Nodes[i].TerrainSeed == larger.Nodes[i].TerrainSeed, "budget monotonicity");
+                context.MaxNodeDifficulty = 1;
+                Require(RoomTerrainGraphGenerator.Generate(context).DifficultySpent == 0, "node cap violated");
+                if (topology == RoomTopologyType.Convergence)
+                {
+                    Require(free.PreferredDifficultyShortfall == 2 &&
+                        free.Nodes[free.CenterNodeId].Difficulty == 1, "hub budget shortfall");
+                    Require(small.Nodes[small.CenterNodeId].Difficulty >= 3 &&
+                        small.PreferredDifficultyShortfall == 0, "hub preferred floor not funded");
+                }
+                foreach (var n in larger.Nodes)
+                {
+                    var p = TerrainRoleProfile.Find(larger.Context.RoleProfiles, n.Role);
+                    Require(n.Difficulty <= p.MaxDifficulty &&
+                        p.TerrainWeights[(int)n.TerrainType] > 0, "role policy violated");
+                }
+                cases++;
+            }
+        }
+        var auto = new RoomGraphGenerationContext
+        {
+            WorldSeed = int.MinValue, RoomId = 7, DoorCount = 4,
+            TopologyWeights = new[] { 0, 0, 0, 0, 1 }
+        };
+        var chosen = RoomTerrainGraphGenerator.Generate(auto);
+        auto.TopologyWeights[4] = 0;
+        Require(chosen.Topology == RoomTopologyType.ChordedRing &&
+            chosen.Context.TopologyWeights[4] == 1, "topology selection or snapshot mismatch");
+        Require(JsonUtility.ToJson(chosen) ==
+            JsonUtility.ToJson(RoomTerrainGraphGenerator.Generate(chosen.Context)), "auto replay mismatch");
+        var legacy = RoomTerrainGraphGenerator.Generate(RoomTopologyType.Ring, 2, 3, -7);
+        Require(legacy.Seed == -7 && JsonUtility.ToJson(legacy) ==
+            JsonUtility.ToJson(RoomTerrainGraphGenerator.Generate(legacy.Context)), "explicit seed replay mismatch");
+        Require(SeedUtility.Attempt(123, 0) == SeedUtility.Attempt(123, 0) &&
+            SeedUtility.Attempt(123, 0) != SeedUtility.Attempt(123, 1), "attempt seed mismatch");
+        var rng = new SeededRandom(0);
+        Require(rng.NextUInt() == 0x92CA2F0Eu, "fixed PRNG reference vector changed");
+        RunRoleChecks();
+        RunWorldChecks();
+        Debug.Log("[RoomGraphSeedChecks] Passed " + cases + " topology/door/seed cases plus replay checks.");
+    }
+
+    private static void RunRoleChecks()
+    {
+        int flatHubs = 0;
+        for (int seed = 0; seed < 512; seed++)
+        {
+            var context = new RoomGraphGenerationContext
+            {
+                WorldSeed = seed, DoorCount = 4, AutoChooseTopology = false,
+                Topology = RoomTopologyType.Convergence, TargetDifficulty = 3, DifficultyBudget = 12
+            };
+            var graph = RoomTerrainGraphGenerator.Generate(context);
+            var hub = graph.Nodes[graph.CenterNodeId];
+            Require(hub.Difficulty >= 3 && hub.Difficulty <= 5, "hub difficulty range");
+            if (hub.TerrainType == PlannedTerrainType.Flat) flatHubs++;
+        }
+        Require(flatHubs >= 256 && flatHubs <= 448, "hub flat preference distribution");
+        var custom = new RoomGraphGenerationContext
+        {
+            DoorCount = 4, AutoChooseTopology = false,
+            Topology = RoomTopologyType.Convergence, DifficultyBudget = 12
+        };
+        var profile = TerrainRoleProfile.Find(custom.RoleProfiles, TerrainNodeRole.Hub);
+        profile.TerrainWeights = new[] { 0, 0, 0, 100, 0 };
+        profile.PreferredMinDifficulty = profile.MaxDifficulty = 4;
+        var fixedHub = RoomTerrainGraphGenerator.Generate(custom);
+        Require(fixedHub.Nodes[fixedHub.CenterNodeId].TerrainType == PlannedTerrainType.Valley &&
+            fixedHub.Nodes[fixedHub.CenterNodeId].Difficulty == 4, "custom hub profile");
+        profile.TerrainWeights[3] = 0;
+        Require(TerrainRoleProfile.Find(fixedHub.Context.RoleProfiles, TerrainNodeRole.Hub)
+            .TerrainWeights[3] == 100, "role profile snapshot mutated");
+        Require(JsonUtility.ToJson(fixedHub) == JsonUtility.ToJson(
+            RoomTerrainGraphGenerator.Generate(fixedHub.Context)), "role profile replay");
+        var ring = RoomTerrainGraphGenerator.Generate(RoomTopologyType.ChordedRing, 4, 3, 12);
+        Require(ring.Nodes.Exists(n => n.Role == TerrainNodeRole.Ring) &&
+            ring.Nodes.Exists(n => n.Role == TerrainNodeRole.Shortcut), "ring role assignment");
+    }
+
+    private static void RunWorldChecks()
+    {
+        var go = new GameObject("Temporary world graph test");
+        try
+        {
+            var map = go.AddComponent<MapTree>();
+            for (int seed = -16; seed < 16; seed++)
+            for (int stage = 1; stage <= 3; stage++)
+            {
+                var context = map.CaptureGenerationContext(seed, stage);
+                map.GenerateMap(context);
+                string first = WorldSignature(map);
+                var graphs = new string[map.GetRooms().Count];
+                for (int i = graphs.Length - 1; i >= 0; i--)
+                {
+                    var n = map.GetRooms()[i];
+                    if (n.type == MapTree.NodeType.boss) continue;
+                    var input = map.CreateRoomGraphContext(n);
+                    Require(input.ResolveRoomSeed() == n.roomSeed &&
+                        input.DifficultyBudget == n.terrainDifficultyBudget, "world-room context mismatch");
+                    graphs[i] = JsonUtility.ToJson(RoomTerrainGraphGenerator.Generate(input));
+                }
+                map.GenerateMap(context);
+                Require(first == WorldSignature(map), "world graph replay mismatch");
+                for (int i = 0; i < graphs.Length; i++)
+                {
+                    var n = map.GetRooms()[i];
+                    if (n.type == MapTree.NodeType.boss) continue;
+                    Require(graphs[i] == JsonUtility.ToJson(RoomTerrainGraphGenerator.Generate(
+                        map.CreateRoomGraphContext(n))), "room visitation order changed graph");
+                }
+            }
+        }
+        finally { UnityEngine.Object.DestroyImmediate(go); }
+    }
+
+    private static string WorldSignature(MapTree map)
+    {
+        var s = new System.Text.StringBuilder(JsonUtility.ToJson(map.LastGenerationContext));
+        foreach (var n in map.GetRooms())
+        {
+            s.Append('|').Append(n.roomId).Append(':').Append(n.roomSeed)
+                .Append(':').Append(n.type).Append(':').Append(n.isMainRoute)
+                .Append(':').Append(n.branchLength).Append(':').Append(n.mainRouteLength)
+                .Append(':').Append(n.targetDifficulty).Append(':').Append(n.terrainDifficultyBudget);
+            foreach (var next in n.connections) s.Append(',').Append(next.roomId);
+        }
+        return s.ToString();
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException("[RoomGraphSeedChecks] " + message);
+    }
+}

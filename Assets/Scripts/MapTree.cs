@@ -1,6 +1,41 @@
 using System.Collections.Generic;
 using UnityEngine;
 
+[System.Serializable]
+public sealed class MapGenerationContext
+{
+    public int GenerationVersion = MapTree.GenerationVersion;
+    public int WorldSeed, StageNumber = 1;
+    public int MapDepth = 8, MinBranchLength = 1, MaxBranchLength = 6;
+    public int BranchCount = 5, ExtraConnectionCount = 5;
+    public int CommonDifficulty = 2, HardDifficulty = 3, EliteDifficulty = 4, RewardDifficulty = 1;
+    public int CommonTerrainBudget = 12, HardTerrainBudget = 20, EliteTerrainBudget = 28, RewardTerrainBudget = 6;
+    public TerrainRoleProfile[] RoleProfiles = TerrainRoleProfile.Defaults();
+    public int StageSeed => SeedUtility.Stage(WorldSeed, StageNumber);
+    public MapGenerationContext Snapshot()
+    {
+        var copy = (MapGenerationContext)MemberwiseClone();
+        copy.RoleProfiles = TerrainRoleProfile.SnapshotProfiles(RoleProfiles);
+        return copy;
+    }
+
+    public void Validate()
+    {
+        if (GenerationVersion != MapTree.GenerationVersion)
+            throw new System.NotSupportedException("Unsupported world graph version.");
+        if (StageNumber < 1 || MapDepth < 1 || MinBranchLength < 1 ||
+            MaxBranchLength < MinBranchLength || MaxBranchLength == int.MaxValue ||
+            BranchCount < 0 || ExtraConnectionCount < 0)
+            throw new System.ArgumentException("Invalid world graph settings.");
+        if (!TerrainRoleProfile.Valid(RoleProfiles))
+            throw new System.ArgumentException("Invalid terrain role profiles.");
+        foreach (int level in new[] { CommonDifficulty, HardDifficulty, EliteDifficulty, RewardDifficulty })
+            if (level < 1 || level > 5) throw new System.ArgumentException("Difficulty must be 1..5.");
+        foreach (int budget in new[] { CommonTerrainBudget, HardTerrainBudget, EliteTerrainBudget, RewardTerrainBudget })
+            if (budget < 0) throw new System.ArgumentException("Terrain budget must be nonnegative.");
+    }
+}
+
 
 //맵 그래프 구조를 생성하는 클래스
 public class MapTree : MonoBehaviour
@@ -25,11 +60,31 @@ public class MapTree : MonoBehaviour
     [Header("Extra Connection")]
     public int ExtraConnectionCount = 5;
 
+    [Header("Room terrain difficulty / budget")]
+    [Range(1, 5)] public int CommonDifficulty = 2;
+    [Range(1, 5)] public int HardDifficulty = 3;
+    [Range(1, 5)] public int EliteDifficulty = 4;
+    [Range(1, 5)] public int RewardDifficulty = 1;
+    [Min(0)] public int CommonTerrainBudget = 12;
+    [Min(0)] public int HardTerrainBudget = 20;
+    [Min(0)] public int EliteTerrainBudget = 28;
+    [Min(0)] public int RewardTerrainBudget = 6;
+    [Header("Terrain role profiles")]
+    public TerrainRoleProfile[] RoleProfiles = TerrainRoleProfile.Defaults();
+    public const int GenerationVersion = 2;
+    private MapGenerationContext generation;
+    public MapGenerationContext LastGenerationContext => generation?.Snapshot();
+    private SeededRandom branchRandom, roomTypeRandom, connectionRandom;
+
     public class Node
     {
 
 
         public NodeType type;
+        public int roomId = -1;
+        public int roomSeed;
+        public int targetDifficulty = 1;
+        public int terrainDifficultyBudget;
 
         // 이제 트리가 아니라 그래프이므로
         // children보다는 connections라는 이름이 더 적절함
@@ -124,10 +179,7 @@ public class MapTree : MonoBehaviour
         Node endNode = mainRoute[endIndex];
 
         // 곁가지 길이는 메인 루트와 독립적으로 결정
-        int branchLength = Random.Range(
-            MinBranchLength,
-            MaxBranchLength + 1
-        );
+        int branchLength = branchRandom.Next(generation.MinBranchLength, generation.MaxBranchLength + 1);
 
         int mainRouteLength = endIndex - startIndex;
 
@@ -198,7 +250,7 @@ public class MapTree : MonoBehaviour
 
             if (difference < 0)
             {
-                random = Random.Range(0, 100);
+                random = roomTypeRandom.Next(0, 100);
 
                 if (random < 40)
                 {
@@ -224,7 +276,7 @@ public class MapTree : MonoBehaviour
 
             else if (difference == 0)
             {
-                random = Random.Range(0, 100);
+                random = roomTypeRandom.Next(0, 100);
 
                 if (random < 45)
                 {
@@ -251,7 +303,7 @@ public class MapTree : MonoBehaviour
 
             else
             {
-                random = Random.Range(0, 100);
+                random = roomTypeRandom.Next(0, 100);
 
                 if (random < 40)
                 {
@@ -424,7 +476,7 @@ public class MapTree : MonoBehaviour
         if (candidates.Count == 0)
             return null;
 
-        int randomValue = Random.Range(0, totalWeight);
+        int randomValue = connectionRandom.Next(0, totalWeight);
 
         for (int i = 0; i < candidates.Count; i++)
         {
@@ -447,13 +499,13 @@ public class MapTree : MonoBehaviour
 
     private void MakeExtraConnections()
     {
-        for (int i = 0; i < ExtraConnectionCount; i++)
+        for (int i = 0; i < generation.ExtraConnectionCount; i++)
         {
             if (rooms.Count < 2)
                 return;
 
             Node startNode =
-                rooms[Random.Range(0, rooms.Count)];
+                rooms[connectionRandom.Next(0, rooms.Count)];
 
             Node endNode =
                 GetWeightedRandomNode(startNode);
@@ -474,8 +526,33 @@ public class MapTree : MonoBehaviour
     // Start
     // =========================================================
 
-    public void GenerateMap()
+    public MapGenerationContext CaptureGenerationContext(int worldSeed, int stageNumber)
     {
+        return new MapGenerationContext
+        {
+            WorldSeed = worldSeed, StageNumber = stageNumber,
+            MapDepth = MapDepth, MinBranchLength = MinBranchLength, MaxBranchLength = MaxBranchLength,
+            BranchCount = BranchCount, ExtraConnectionCount = ExtraConnectionCount,
+            CommonDifficulty = CommonDifficulty, HardDifficulty = HardDifficulty,
+            EliteDifficulty = EliteDifficulty, RewardDifficulty = RewardDifficulty,
+            CommonTerrainBudget = CommonTerrainBudget, HardTerrainBudget = HardTerrainBudget,
+            EliteTerrainBudget = EliteTerrainBudget, RewardTerrainBudget = RewardTerrainBudget,
+            RoleProfiles = TerrainRoleProfile.SnapshotProfiles(RoleProfiles)
+        };
+    }
+
+    public void GenerateMap() => GenerateMap(CaptureGenerationContext(SeedUtility.NewWorldSeed(), 1));
+
+    public void GenerateMap(MapGenerationContext context)
+    {
+        if (context == null) throw new System.ArgumentNullException(nameof(context));
+        var input = context.Snapshot();
+        input.Validate();
+        generation = input;
+        int stageSeed = input.StageSeed;
+        branchRandom = new SeededRandom(SeedUtility.Derive(stageSeed, SeedDomain.MapBranches));
+        roomTypeRandom = new SeededRandom(SeedUtility.Derive(stageSeed, SeedDomain.MapRoomTypes));
+        connectionRandom = new SeededRandom(SeedUtility.Derive(stageSeed, SeedDomain.MapExtraConnections));
         // 새 스테이지를 생성할 때 이전 스테이지 노드 참조를 폐기한다.
         rooms.Clear();
         mainRoute.Clear();
@@ -498,7 +575,7 @@ public class MapTree : MonoBehaviour
         // 2. Start → Boss 메인 루트 생성
         // -----------------------------------------------------
 
-        MakeBoss(root, MapDepth);
+        MakeBoss(root, generation.MapDepth);
 
 
         // -----------------------------------------------------
@@ -508,10 +585,10 @@ public class MapTree : MonoBehaviour
         // MapDepth가 작더라도 유효하지 않은 Random.Range 범위를 만들지 않는다.
         if (mainRoute.Count >= 5)
         {
-            for (int i = 0; i < BranchCount; i++)
+            for (int i = 0; i < generation.BranchCount; i++)
             {
-                int startIndex = Random.Range(1, mainRoute.Count - 2);
-                int endIndex = Random.Range(startIndex + 1, mainRoute.Count - 1);
+                int startIndex = branchRandom.Next(1, mainRoute.Count - 2);
+                int endIndex = branchRandom.Next(startIndex + 1, mainRoute.Count - 1);
                 MakeBranch(startIndex, endIndex);
             }
         }
@@ -522,6 +599,44 @@ public class MapTree : MonoBehaviour
         // -----------------------------------------------------
 
         MakeExtraConnections();
+        for (int i = 0; i < rooms.Count; i++)
+        {
+            Node node = rooms[i];
+            node.roomId = i;
+            node.roomSeed = SeedUtility.Room(stageSeed, i);
+            if (i == 0 || node.type == NodeType.boss) continue;
+            switch (node.type)
+            {
+                case NodeType.hard:
+                    node.targetDifficulty = generation.HardDifficulty;
+                    node.terrainDifficultyBudget = generation.HardTerrainBudget; break;
+                case NodeType.elite:
+                    node.targetDifficulty = generation.EliteDifficulty;
+                    node.terrainDifficultyBudget = generation.EliteTerrainBudget; break;
+                case NodeType.reward:
+                    node.targetDifficulty = generation.RewardDifficulty;
+                    node.terrainDifficultyBudget = generation.RewardTerrainBudget; break;
+                default:
+                    node.targetDifficulty = generation.CommonDifficulty;
+                    node.terrainDifficultyBudget = generation.CommonTerrainBudget; break;
+            }
+        }
+    }
+
+    public RoomGraphGenerationContext CreateRoomGraphContext(Node node)
+    {
+        if (generation == null || node == null || node.type == NodeType.boss ||
+            node.roomId < 0 || node.roomId >= rooms.Count || rooms[node.roomId] != node)
+            throw new System.ArgumentException("Node is not a generated non-boss room.");
+        return new RoomGraphGenerationContext
+        {
+            WorldSeed = generation.WorldSeed, StageNumber = generation.StageNumber,
+            RoomId = node.roomId, DoorCount = node.connections.Count,
+            TargetDifficulty = node.targetDifficulty,
+            DifficultyBudget = node.terrainDifficultyBudget,
+            MaxNodeDifficulty = node == rooms[0] ? 1 : 5,
+            RoleProfiles = TerrainRoleProfile.SnapshotProfiles(generation.RoleProfiles)
+        };
     }
 
 
