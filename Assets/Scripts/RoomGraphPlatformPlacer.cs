@@ -163,7 +163,7 @@ public static class RoomGraphPlatformPlacer
             int root=g.EntryNodeId;
             foreach(int id in anchors)
                 if(IsPad(id)&&hints[id].y<hints[root].y)root=id;
-            Vector2 origin=new Vector2(rootX,floor)-hints[root];
+            Vector2 rootHint=hints[root];
             // The floor recovery pad must be a start/door; never thicken it.
             shapes[root].thickness=1;shapes[root].bottomTrim=null;
             // All anchors keep fixed positions during route search. Expand the
@@ -172,7 +172,7 @@ public static class RoomGraphPlatformPlacer
             foreach(int id in anchors)
             {
                 var p=shapes[id];
-                Vector2 pos=(hints[id]-hints[root])*spread+new Vector2(rootX,floor);
+                Vector2 pos=(hints[id]-rootHint)*spread+new Vector2(rootX,floor);
                 int y=id==root?floor:Mathf.Max(minBottom+p.thickness-1,Mathf.RoundToInt(pos.y));
                 p.position=new Vector2Int(Mathf.RoundToInt(pos.x),y);
                 hints[id]=p.position;
@@ -266,7 +266,7 @@ public static class RoomGraphPlatformPlacer
                 if(Mathf.Abs(dy)>rise)continue;
                 int amin=a.position.x+sa.MinX,amax=a.position.x+sa.MaxX;
                 int bmin=b.position.x+sb.MinX,bmax=b.position.x+sb.MaxX;
-                float d=Mathf.Max(0,Mathf.Max(amin-bmax,bmin-amax))+body;
+                float d=Mathf.Max(0,Mathf.Max(amin-bmax+body,bmin-amax+body));
                 if(d<=reach[dy+rise]+.001f)return true;
             }
             return false;
@@ -363,6 +363,8 @@ public static class RoomGraphPlatformPlacer
                 if(Grow(candidate,goals,1,candidate.Count-2,v%2==0,index,v))
                 {path=candidate;routeDeadline=budget;return true;}
                 Rollback(mark);
+                foreach(var p in candidate)
+                    if(p.graphNodeId<0)surfaces.Remove(p);
             }
             routeDeadline=budget;
             return false;
@@ -394,7 +396,7 @@ public static class RoomGraphPlatformPlacer
         {
             var result=new List<Candidate>();
             int minY=Mathf.Max(minBottom+p.thickness-1,
-                near.position.y-rise-MaxSurface(p));
+                near.position.y-rise+MinSurface(near)-MaxSurface(p));
             // The local top offsets are nonpositive; account for their relief.
             int maxY=near.position.y+rise-MinSurface(p);
             int horizontal=Mathf.CeilToInt(reach[rise]+(near.width+p.width)*.5f+2);
