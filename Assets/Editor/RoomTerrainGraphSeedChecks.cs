@@ -40,6 +40,20 @@ public static class RoomTerrainGraphSeedChecks
                         a.Edges[i].RouteSeed == hard.Edges[i].RouteSeed &&
                         a.Edges[i].RouteSeed == SeedUtility.Edge(a.Seed, a.Edges[i].B, a.Edges[i].A),
                         "edge identity or seed changed");
+                context.DifficultyBudget = 0;
+                var free = RoomTerrainGraphGenerator.Generate(context);
+                Require(free.DifficultySpent == 0, "zero budget exceeded");
+                context.DifficultyBudget = 3;
+                var small = RoomTerrainGraphGenerator.Generate(context);
+                context.DifficultyBudget = 12;
+                var larger = RoomTerrainGraphGenerator.Generate(context);
+                Require(small.DifficultySpent <= 3 && larger.DifficultySpent <= 12, "budget exceeded");
+                for (int i = 0; i < small.Nodes.Count; i++)
+                    Require(free.Nodes[i].Difficulty == 1 &&
+                        small.Nodes[i].Difficulty <= larger.Nodes[i].Difficulty &&
+                        small.Nodes[i].TerrainSeed == larger.Nodes[i].TerrainSeed, "budget monotonicity");
+                context.MaxNodeDifficulty = 1;
+                Require(RoomTerrainGraphGenerator.Generate(context).DifficultySpent == 0, "node cap violated");
                 cases++;
             }
         }
@@ -61,7 +75,58 @@ public static class RoomTerrainGraphSeedChecks
             SeedUtility.Attempt(123, 0) != SeedUtility.Attempt(123, 1), "attempt seed mismatch");
         var rng = new SeededRandom(0);
         Require(rng.NextUInt() == 0x92CA2F0Eu, "fixed PRNG reference vector changed");
+        RunWorldChecks();
         Debug.Log("[RoomGraphSeedChecks] Passed " + cases + " topology/door/seed cases plus replay checks.");
+    }
+
+    private static void RunWorldChecks()
+    {
+        var go = new GameObject("Temporary world graph test");
+        try
+        {
+            var map = go.AddComponent<MapTree>();
+            for (int seed = -16; seed < 16; seed++)
+            for (int stage = 1; stage <= 3; stage++)
+            {
+                var context = map.CaptureGenerationContext(seed, stage);
+                map.GenerateMap(context);
+                string first = WorldSignature(map);
+                var graphs = new string[map.GetRooms().Count];
+                for (int i = graphs.Length - 1; i >= 0; i--)
+                {
+                    var n = map.GetRooms()[i];
+                    if (n.type == MapTree.NodeType.boss) continue;
+                    var input = map.CreateRoomGraphContext(n);
+                    Require(input.ResolveRoomSeed() == n.roomSeed &&
+                        input.DifficultyBudget == n.terrainDifficultyBudget, "world-room context mismatch");
+                    graphs[i] = JsonUtility.ToJson(RoomTerrainGraphGenerator.Generate(input));
+                }
+                map.GenerateMap(context);
+                Require(first == WorldSignature(map), "world graph replay mismatch");
+                for (int i = 0; i < graphs.Length; i++)
+                {
+                    var n = map.GetRooms()[i];
+                    if (n.type == MapTree.NodeType.boss) continue;
+                    Require(graphs[i] == JsonUtility.ToJson(RoomTerrainGraphGenerator.Generate(
+                        map.CreateRoomGraphContext(n))), "room visitation order changed graph");
+                }
+            }
+        }
+        finally { UnityEngine.Object.DestroyImmediate(go); }
+    }
+
+    private static string WorldSignature(MapTree map)
+    {
+        var s = new System.Text.StringBuilder(JsonUtility.ToJson(map.LastGenerationContext));
+        foreach (var n in map.GetRooms())
+        {
+            s.Append('|').Append(n.roomId).Append(':').Append(n.roomSeed)
+                .Append(':').Append(n.type).Append(':').Append(n.isMainRoute)
+                .Append(':').Append(n.branchLength).Append(':').Append(n.mainRouteLength)
+                .Append(':').Append(n.targetDifficulty).Append(':').Append(n.terrainDifficultyBudget);
+            foreach (var next in n.connections) s.Append(',').Append(next.roomId);
+        }
+        return s.ToString();
     }
 
     private static void Require(bool condition, string message)

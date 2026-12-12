@@ -3,8 +3,8 @@ using System;
 // Numeric domains are part of the generation format. Never renumber them.
 public enum SeedDomain
 {
-    Map = 100, Room = 200, Topology = 300, GraphStructure = 310,
-    NodeAttributes = 320, NodeDifficulty = 321, NodeTerrainType = 322,
+    Map = 100, MapBranches = 110, MapRoomTypes = 120, MapExtraConnections = 130, Room = 200, Topology = 300, GraphStructure = 310,
+    NodeAttributes = 320, NodeDifficulty = 321, NodeTerrainType = 322, DifficultyBudget = 330,
     Layout = 400, Terrain = 500, Route = 600, Encounter = 700,
     Reward = 800, Attempt = 900
 }
@@ -26,6 +26,14 @@ public static class SeedUtility
     {
         return Derive(parent, (int)domain);
     }
+
+    public static int Stage(int worldSeed, int stageNumber)
+    {
+        if (stageNumber < 1) throw new ArgumentOutOfRangeException(nameof(stageNumber));
+        return Derive(Derive(worldSeed, SeedDomain.Map), stageNumber);
+    }
+
+    public static int NewWorldSeed() => BitConverter.ToInt32(Guid.NewGuid().ToByteArray(), 0);
 
     public static int Room(int worldSeed, int roomId)
     {

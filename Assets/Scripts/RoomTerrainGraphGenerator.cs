@@ -14,6 +14,7 @@ public sealed class RoomGraphGenerationContext
 {
     public int GenerationVersion = RoomTerrainGraphGenerator.GenerationVersion;
     public int WorldSeed;
+    public int StageNumber = 1;
     public int RoomId;
     public bool UseExplicitRoomSeed;
     public int ExplicitRoomSeed;
@@ -21,6 +22,8 @@ public sealed class RoomGraphGenerationContext
     public RoomTopologyType Topology = RoomTopologyType.Separate;
     public int DoorCount;
     public int TargetDifficulty = 3;
+    public int DifficultyBudget = -1; // -1: automatic, otherwise hard cap
+    public int MaxNodeDifficulty = 5;
     public int MinInterior = 1;
     public int MaxInterior = 3;
     // Order: Separate, Convergence, Branching, Ring, ChordedRing.
@@ -28,7 +31,7 @@ public sealed class RoomGraphGenerationContext
 
     public int ResolveRoomSeed()
     {
-        return UseExplicitRoomSeed ? ExplicitRoomSeed : SeedUtility.Room(WorldSeed, RoomId);
+        return UseExplicitRoomSeed ? ExplicitRoomSeed : SeedUtility.Room(SeedUtility.Stage(WorldSeed, StageNumber), RoomId);
     }
 
     public RoomGraphGenerationContext Snapshot()
@@ -74,6 +77,7 @@ public sealed class RoomTerrainGraph
     public int TopologySeed, GraphStructureSeed, LayoutSeed, TerrainSeed;
     public int RouteSeed, EncounterSeed, RewardSeed;
     public RoomGraphGenerationContext Context;
+    public int DifficultyBudget, DifficultySpent;
     // Separate: optional central door. Hub/branch: a non-door anchor.
     public int CenterNodeId = -1;
     public List<TerrainGraphNode> Nodes = new List<TerrainGraphNode>();
@@ -83,7 +87,7 @@ public sealed class RoomTerrainGraph
 
 public static class RoomTerrainGraphGenerator
 {
-    public const int GenerationVersion = 2;
+    public const int GenerationVersion = 3;
     public static bool Supports(RoomTopologyType type, int doors)
     {
         switch (type)
@@ -140,6 +144,9 @@ public static class RoomTerrainGraphGenerator
         var input = context.Snapshot();
         if (input.GenerationVersion != GenerationVersion)
             throw new NotSupportedException("Unsupported room graph generation version.");
+        if (input.StageNumber < 1 || input.DifficultyBudget < -1 ||
+            input.MaxNodeDifficulty < 1 || input.MaxNodeDifficulty > 5)
+            throw new ArgumentException("Invalid stage or difficulty budget.");
         if (input.DoorCount < 0) throw new ArgumentOutOfRangeException(nameof(input.DoorCount));
         if (!input.UseExplicitRoomSeed && input.RoomId < 0)
             throw new ArgumentOutOfRangeException(nameof(input.RoomId));
@@ -251,35 +258,10 @@ public static class RoomTerrainGraphGenerator
         int id = g.Nodes.Count;
         int attributes = SeedUtility.Derive(
             SeedUtility.Derive(g.Seed, SeedDomain.NodeAttributes), id);
-        var difficultyRandom = new SeededRandom(SeedUtility.Derive(attributes, SeedDomain.NodeDifficulty));
-        var typeRandom = new SeededRandom(SeedUtility.Derive(attributes, SeedDomain.NodeTerrainType));
-        int difficulty = 1;
-        if (role != TerrainNodeRole.Door && role != TerrainNodeRole.Start)
-        {
-            difficulty = Math.Max(1, Math.Min(5, g.TargetDifficulty + difficultyRandom.Next(-1, 2)));
-            if (role == TerrainNodeRole.Branch) difficulty = Math.Min(difficulty, 2);
-        }
-        var type = PlannedTerrainType.Flat;
-        if (role != TerrainNodeRole.Door && role != TerrainNodeRole.Start)
-        {
-            // Soft preference, not a fixed difficulty ranking. A difficult
-            // flat or easy valley remains possible; geometry will calibrate it.
-            int[][] weights = {
-                new[] {45, 25, 15, 10, 5}, new[] {32, 26, 20, 14, 8},
-                new[] {20, 22, 23, 20, 15}, new[] {12, 18, 25, 24, 21},
-                new[] {8, 12, 25, 28, 27}
-            };
-            int roll = typeRandom.Next(100);
-            for (int i = 0; i < 5; i++)
-            {
-                roll -= weights[difficulty - 1][i];
-                if (roll < 0) { type = (PlannedTerrainType)i; break; }
-            }
-        }
         g.Nodes.Add(new TerrainGraphNode
         {
             Id = id, Role = role, DoorIndex = doorIndex,
-            TerrainType = type, Difficulty = difficulty,
+            TerrainType = PlannedTerrainType.Flat, Difficulty = 1,
             AttributeSeed = attributes,
             TerrainSeed = SeedUtility.Derive(g.TerrainSeed, id)
         });
@@ -311,8 +293,82 @@ public static class RoomTerrainGraphGenerator
             RouteSeed = SeedUtility.Edge(g.Seed, a, b) });
     }
 
+    private sealed class DifficultyIncrement
+    {
+        public int NodeId, Level, Score;
+    }
+
+    private static int NodeMax(RoomTerrainGraph g, TerrainGraphNode n)
+    {
+        if (n.Role == TerrainNodeRole.Door || n.Role == TerrainNodeRole.Start) return 1;
+        return n.Role == TerrainNodeRole.Branch ?
+            Math.Min(2, g.Context.MaxNodeDifficulty) : g.Context.MaxNodeDifficulty;
+    }
+
+    private static int ResolveBudget(RoomTerrainGraph g)
+    {
+        if (g.Context.DifficultyBudget >= 0) return g.Context.DifficultyBudget;
+        long count = 0;
+        foreach (var n in g.Nodes)
+            if (n.Role != TerrainNodeRole.Door && n.Role != TerrainNodeRole.Start) count++;
+        return (int)Math.Min(int.MaxValue, count * (g.TargetDifficulty - 1));
+    }
+
+    private static void AssignDifficultyBudget(RoomTerrainGraph g)
+    {
+        // Lv.1 costs zero, each level increment costs one. Priorities for
+        // each node strictly decrease with level, preserving prerequisites.
+        g.DifficultyBudget = ResolveBudget(g);
+        var increments = new List<DifficultyIncrement>();
+        foreach (var n in g.Nodes)
+        {
+            n.Difficulty = 1;
+            var random = new SeededRandom(SeedUtility.Derive(n.AttributeSeed, SeedDomain.NodeDifficulty));
+            var priority = new SeededRandom(SeedUtility.Derive(n.AttributeSeed, SeedDomain.DifficultyBudget));
+            int preferred = Math.Max(1, Math.Min(5, g.TargetDifficulty + random.Next(-1, 2)));
+            int jitter = priority.Next(100);
+            for (int level = 2; level <= NodeMax(g, n); level++)
+                increments.Add(new DifficultyIncrement
+                {
+                    NodeId = n.Id, Level = level, Score = (preferred - level) * 100 + jitter
+                });
+        }
+        increments.Sort((a, b) =>
+        {
+            int cmp = b.Score.CompareTo(a.Score);
+            if (cmp != 0) return cmp;
+            cmp = a.NodeId.CompareTo(b.NodeId);
+            return cmp != 0 ? cmp : a.Level.CompareTo(b.Level);
+        });
+        g.DifficultySpent = Math.Min(g.DifficultyBudget, increments.Count);
+        for (int i = 0; i < g.DifficultySpent; i++)
+        {
+            var item = increments[i];
+            g.Nodes[item.NodeId].Difficulty = item.Level;
+        }
+        int[][] weights = {
+            new[] {45, 25, 15, 10, 5}, new[] {32, 26, 20, 14, 8},
+            new[] {20, 22, 23, 20, 15}, new[] {12, 18, 25, 24, 21},
+            new[] {8, 12, 25, 28, 27}
+        };
+        foreach (var n in g.Nodes)
+        {
+            n.TerrainType = PlannedTerrainType.Flat;
+            if (n.Role == TerrainNodeRole.Door || n.Role == TerrainNodeRole.Start ||
+                g.Context.MaxNodeDifficulty == 1) continue;
+            var random = new SeededRandom(SeedUtility.Derive(n.AttributeSeed, SeedDomain.NodeTerrainType));
+            int roll = random.Next(100);
+            for (int i = 0; i < 5; i++)
+            {
+                roll -= weights[n.Difficulty - 1][i];
+                if (roll < 0) { n.TerrainType = (PlannedTerrainType)i; break; }
+            }
+        }
+    }
+
     private static RoomTerrainGraph Checked(RoomTerrainGraph g, int doors)
     {
+        AssignDifficultyBudget(g);
         if (!Validate(g, doors, out string reason))
             throw new InvalidOperationException("Invalid logical terrain graph: " + reason);
         return g;
@@ -326,6 +382,8 @@ public static class RoomTerrainGraphGenerator
             g.EntryNodeId >= g.Nodes.Count)
         { reason = "invalid graph header"; return false; }
         if (g.Context == null || g.Context.GenerationVersion != GenerationVersion ||
+            g.Context.StageNumber < 1 || g.Context.DifficultyBudget < -1 ||
+            g.Context.MaxNodeDifficulty < 1 || g.Context.MaxNodeDifficulty > 5 ||
             g.Context.DoorCount != expectedDoors || g.Context.ResolveRoomSeed() != g.Seed ||
             g.Context.TargetDifficulty != g.TargetDifficulty ||
             (!g.Context.AutoChooseTopology && g.Context.Topology != g.Topology) ||
@@ -337,6 +395,7 @@ public static class RoomTerrainGraphGenerator
             g.EncounterSeed != SeedUtility.Derive(g.Seed, SeedDomain.Encounter) ||
             g.RewardSeed != SeedUtility.Derive(g.Seed, SeedDomain.Reward))
         { reason = "invalid generation context or seed"; return false; }
+        long spent = 0, capacity = 0;
         var doorIds = new HashSet<int>();
         var adjacency = new List<int>[g.Nodes.Count];
         for (int i = 0; i < g.Nodes.Count; i++)
@@ -348,6 +407,10 @@ public static class RoomTerrainGraphGenerator
                 n.AttributeSeed != SeedUtility.Derive(
                     SeedUtility.Derive(g.Seed, SeedDomain.NodeAttributes), n.Id))
             { reason = "invalid node seed"; return false; }
+            if (n.Difficulty > NodeMax(g, n))
+            { reason = "node exceeds difficulty cap"; return false; }
+            spent += n.Difficulty - 1;
+            capacity += NodeMax(g, n) - 1;
             adjacency[i] = new List<int>();
             if (n.Role == TerrainNodeRole.Door)
             {
@@ -359,6 +422,9 @@ public static class RoomTerrainGraphGenerator
             else if (n.DoorIndex != -1)
             { reason = "non-door owns door index"; return false; }
         }
+        if (g.DifficultyBudget != ResolveBudget(g) || g.DifficultySpent != spent ||
+            spent != Math.Min((long)g.DifficultyBudget, capacity))
+        { reason = "difficulty budget mismatch"; return false; }
         if (doorIds.Count != expectedDoors)
         { reason = "missing door"; return false; }
         foreach (var e in g.Edges)

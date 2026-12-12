@@ -278,3 +278,10 @@ flowchart TD
 - 기존 Generate(topology,doorCount,difficulty,seed,...) 호출은 유지하며 seed를 명시적 방 시드로 해석한다. PRNG/시드 분리 변경으로 v1 그래프의 생성 결과를 그대로 재현하지는 않는다. 지원하지 않는 생성기 버전은 오류로 처리한다.
 - Unity Editor 메뉴 PatchNote > Diagnostics > Run room graph seed checks: 지원 유형별 문 0~7개/시드 -32~31, 동일 Context 재현, 난이도에 따른 구조 보존, seed 및 snapshot 검사. 테스트 코드는 추가했으나 Unity/C# 실행 환경이 없어 실행하지 못했다.
 - 기존 MapTree/MapManager/RoomData/RoomMaker에는 아직 연결하지 않는다. 안정적인 RoomId 부여 및 WorldSeed의 게임 전체 저장은 후속 작업이며 기존 door 0 로딩 오류와 별개다.
+
+
+### 16.2 월드 그래프 시드와 난이도 예산 (2026-12-12)
+- MapManager: 런 시작/재시작 시 useFixedWorldSeed에 따라 고정 또는 새 시드를 사용한다. 런 시작 Inspector 설정을 MapGenerationContext(version 1)로 복사하여 스테이지별 seed를 파생한다. MapTree의 곁가지 위치/길이, 방 종류, 추가 연결은 독립 SeededRandom 스트림. 방 ID는 생성 순서, 방 시드는 stage seed와 방 ID 기반이다. RoomData에 방 ID/시드/새 논리 그래프 입력을 저장한다. 기존 물리 RoomMaker는 아직 소비하지 않는다.
+- 그래프 v3: 목표 난이도와 절대 예산 독립 입력. Lv1 비용 0, Lv.n 비용 n-1. 문/시작 Lv1, 분기 최대 Lv2, 전 노드 MaxNodeDifficulty 제한. 구조 생성 후 시드 기반 우선순위로 난이도 증가분을 선택, 총 예산 이하로 배분하고 수용량 초과분은 미사용. 동일 시드/목표에서 예산 증가 시 구조/시드는 유지되고 각 노드 레벨은 감소하지 않는다. 지형 유형은 배정 레벨별 가중치로 후선택. -1은 내부 노드 수와 목표 난이도에 따른 자동 예산.
+- Inspector 초기 가안: common Lv2/12점, hard Lv3/20점, elite Lv4/28점, reward Lv1/6점. 시작방 Lv1/0점 및 평지, 보스 별도. 실제 지형 이동 비용/전투 예산과 구분하며 향후 물리 검증에서 재배분 필요.
+- 기존 Editor 진단에 1,920 그래프 조합의 예산 검사 및 96 월드-스테이지 조합 재현·방 방문 순서 독립성 검사 추가. Unity 컴파일/실행 미실시. v2 그래프 재현 호환성 없음. 전체 런 디스크 저장 및 실제 타일/적 재현은 후속.
