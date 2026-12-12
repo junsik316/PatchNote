@@ -160,9 +160,15 @@ MonoBehaviour:
   knockbackResistance: 0
   detectionRange: 7
   loseRange: 10
-  attackRange: 1.5
+  attackRange: 4.8
   attackDamage: 12
-  attackInterval: 1.5
+  attackInterval: 1.8
+  chargeWindup: 0.85
+  chargeSpeed: 9
+  maxChargeDistance: 5.2
+  chargeRecovery: 0.7
+  chargePoiseDamageMultiplier: 1
+  chargeHitHorizontalMultiplier: 1.25
 --- !u!50 &-3959729378442348651
 Rigidbody2D:
   serializedVersion: 5
@@ -188,7 +194,7 @@ Rigidbody2D:
     m_Bits: 0
   m_Interpolate: 0
   m_SleepingMode: 1
-  m_CollisionDetection: 0
+  m_CollisionDetection: 1
   m_Constraints: 4
 --- !u!114 &-3433113537484261037
 MonoBehaviour:
