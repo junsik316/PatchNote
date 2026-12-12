@@ -5,8 +5,96 @@ using System.Collections.Generic;
 // This module intentionally does not depend on Unity, tilemaps, or enemy AI.
 public enum RoomTopologyType { Separate, Convergence, Branching, Ring, ChordedRing }
 public enum PlannedTerrainType { Flat, Hill, Terrace, Valley, Uneven }
-public enum TerrainNodeRole { Normal, Start, Door, Hub, Branch }
+public enum TerrainNodeRole { Normal, Start, Door, Hub, Branch, Ring, Shortcut }
 public enum TerrainRouteKind { Main, Trunk, Ring, Chord }
+
+// Role policy is separate from terrain shape and from the room budget.
+[Serializable]
+public sealed class TerrainRoleProfile
+{
+    public TerrainNodeRole Role;
+    // Preferred floor is funded before optional upgrades; a hard room budget
+    // or global cap can still reduce it. MaxDifficulty is a hard cap.
+    public int PreferredMinDifficulty = 1;
+    public int MaxDifficulty = 5;
+    public int DifficultyBias;
+    public bool UseDifficultyWeights;
+    // Flat, Hill, Terrace, Valley, Uneven. Zero forbids that shape.
+    public int[] TerrainWeights = { 1, 1, 1, 1, 1 };
+
+    private static TerrainRoleProfile Make(TerrainNodeRole role, int min, int max,
+        int bias, bool byDifficulty, params int[] weights)
+    {
+        return new TerrainRoleProfile { Role = role, PreferredMinDifficulty = min,
+            MaxDifficulty = max, DifficultyBias = bias, UseDifficultyWeights = byDifficulty,
+            TerrainWeights = weights };
+    }
+
+    public static TerrainRoleProfile[] Defaults()
+    {
+        return new[]
+        {
+            Make(TerrainNodeRole.Normal,   1, 5,  0, true,   1,  1,  1,  1,  1),
+            Make(TerrainNodeRole.Start,    1, 1,  0, false,100,  0,  0,  0,  0),
+            Make(TerrainNodeRole.Door,     1, 1,  0, false,100,  0,  0,  0,  0),
+            Make(TerrainNodeRole.Hub,      3, 5,  2, false, 70, 15,  5, 10,  0),
+            Make(TerrainNodeRole.Branch,   1, 2, -1, false, 65, 20, 15,  0,  0),
+            Make(TerrainNodeRole.Ring,     1, 3, -1, false, 40, 25, 25,  5,  5),
+            Make(TerrainNodeRole.Shortcut, 2, 5,  1, false, 10, 20, 35, 15, 20)
+        };
+    }
+
+    public static TerrainRoleProfile[] SnapshotProfiles(TerrainRoleProfile[] profiles)
+    {
+        if (profiles == null || profiles.Length == 0) return Defaults();
+        var copy = new TerrainRoleProfile[profiles.Length];
+        for (int i = 0; i < profiles.Length; i++)
+        {
+            if (profiles[i] == null) continue;
+            copy[i] = (TerrainRoleProfile)profiles[i].MemberwiseClone();
+            copy[i].TerrainWeights = profiles[i].TerrainWeights == null ? null :
+                (int[])profiles[i].TerrainWeights.Clone();
+        }
+        return copy;
+    }
+
+    public static bool Valid(TerrainRoleProfile[] profiles)
+    {
+        int roleCount = Enum.GetValues(typeof(TerrainNodeRole)).Length;
+        if (profiles == null || profiles.Length != roleCount) return false;
+        var seen = new bool[roleCount];
+        foreach (var p in profiles)
+        {
+            if (p == null || (int)p.Role < 0 || (int)p.Role >= roleCount ||
+                seen[(int)p.Role] || p.PreferredMinDifficulty < 1 ||
+                p.MaxDifficulty > 5 || p.MaxDifficulty < p.PreferredMinDifficulty ||
+                p.DifficultyBias < -4 || p.DifficultyBias > 4 ||
+                p.TerrainWeights == null || p.TerrainWeights.Length != 5) return false;
+            seen[(int)p.Role] = true;
+            int sum = 0;
+            foreach (int w in p.TerrainWeights)
+            {
+                if (w < 0 || w > 10000) return false;
+                sum += w;
+            }
+            if (sum == 0) return false;
+            // Arrival platforms always remain safe.
+            if (p.Role == TerrainNodeRole.Start || p.Role == TerrainNodeRole.Door)
+            {
+                if (p.PreferredMinDifficulty != 1 || p.MaxDifficulty != 1 ||
+                    p.TerrainWeights[0] == 0 || sum != p.TerrainWeights[0]) return false;
+            }
+        }
+        return true;
+    }
+
+    public static TerrainRoleProfile Find(TerrainRoleProfile[] profiles, TerrainNodeRole role)
+    {
+        foreach (var p in profiles)
+            if (p.Role == role) return p;
+        throw new ArgumentException("Missing terrain role profile: " + role);
+    }
+}
 
 // Complete input snapshot for the logical graph stage (not physical terrain).
 [Serializable]
@@ -28,6 +116,7 @@ public sealed class RoomGraphGenerationContext
     public int MaxInterior = 3;
     // Order: Separate, Convergence, Branching, Ring, ChordedRing.
     public int[] TopologyWeights = { 25, 15, 25, 25, 10 };
+    public TerrainRoleProfile[] RoleProfiles = TerrainRoleProfile.Defaults();
 
     public int ResolveRoomSeed()
     {
@@ -39,6 +128,7 @@ public sealed class RoomGraphGenerationContext
         var copy = (RoomGraphGenerationContext)MemberwiseClone();
         copy.TopologyWeights = TopologyWeights == null ?
             new[] { 25, 15, 25, 25, 10 } : (int[])TopologyWeights.Clone();
+        copy.RoleProfiles = TerrainRoleProfile.SnapshotProfiles(RoleProfiles);
         return copy;
     }
 }
@@ -78,6 +168,7 @@ public sealed class RoomTerrainGraph
     public int RouteSeed, EncounterSeed, RewardSeed;
     public RoomGraphGenerationContext Context;
     public int DifficultyBudget, DifficultySpent;
+    public int PreferredDifficultyShortfall; // unmet role floors, after global cap
     // Separate: optional central door. Hub/branch: a non-door anchor.
     public int CenterNodeId = -1;
     public List<TerrainGraphNode> Nodes = new List<TerrainGraphNode>();
@@ -87,7 +178,7 @@ public sealed class RoomTerrainGraph
 
 public static class RoomTerrainGraphGenerator
 {
-    public const int GenerationVersion = 3;
+    public const int GenerationVersion = 4;
     public static bool Supports(RoomTopologyType type, int doors)
     {
         switch (type)
@@ -151,6 +242,8 @@ public static class RoomTerrainGraphGenerator
         if (!input.UseExplicitRoomSeed && input.RoomId < 0)
             throw new ArgumentOutOfRangeException(nameof(input.RoomId));
 
+        if (!TerrainRoleProfile.Valid(input.RoleProfiles))
+            throw new ArgumentException("Invalid terrain role profiles.");
         int seed = input.ResolveRoomSeed();
         int topologySeed = SeedUtility.Derive(seed, SeedDomain.Topology);
         var topology = input.AutoChooseTopology ?
@@ -277,7 +370,9 @@ public static class RoomTerrainGraphGenerator
         int count = random.Next(minInterior, maxInterior + 1);
         for (int i = 0; i < count; i++)
         {
-            int next = AddNode(g, TerrainNodeRole.Normal);
+            TerrainNodeRole role = kind == TerrainRouteKind.Ring ? TerrainNodeRole.Ring :
+                kind == TerrainRouteKind.Chord ? TerrainNodeRole.Shortcut : TerrainNodeRole.Normal;
+            int next = AddNode(g, role);
             AddEdge(g, previous, next);
             route.NodeIds.Add(next);
             previous = next;
@@ -300,18 +395,29 @@ public static class RoomTerrainGraphGenerator
 
     private static int NodeMax(RoomTerrainGraph g, TerrainGraphNode n)
     {
-        if (n.Role == TerrainNodeRole.Door || n.Role == TerrainNodeRole.Start) return 1;
-        return n.Role == TerrainNodeRole.Branch ?
-            Math.Min(2, g.Context.MaxNodeDifficulty) : g.Context.MaxNodeDifficulty;
+        return Math.Min(Profile(g, n).MaxDifficulty, g.Context.MaxNodeDifficulty);
+    }
+
+    private static TerrainRoleProfile Profile(RoomTerrainGraph g, TerrainGraphNode n)
+    {
+        return TerrainRoleProfile.Find(g.Context.RoleProfiles, n.Role);
+    }
+
+    private static int PreferredMin(RoomTerrainGraph g, TerrainGraphNode n)
+    {
+        return Math.Min(Profile(g, n).PreferredMinDifficulty, NodeMax(g, n));
     }
 
     private static int ResolveBudget(RoomTerrainGraph g)
     {
         if (g.Context.DifficultyBudget >= 0) return g.Context.DifficultyBudget;
-        long count = 0;
+        long count = 0, minimum = 0;
         foreach (var n in g.Nodes)
+        {
             if (n.Role != TerrainNodeRole.Door && n.Role != TerrainNodeRole.Start) count++;
-        return (int)Math.Min(int.MaxValue, count * (g.TargetDifficulty - 1));
+            minimum += PreferredMin(g, n) - 1;
+        }
+        return (int)Math.Min(int.MaxValue, Math.Max(minimum, count * (g.TargetDifficulty - 1)));
     }
 
     private static void AssignDifficultyBudget(RoomTerrainGraph g)
@@ -325,12 +431,16 @@ public static class RoomTerrainGraphGenerator
             n.Difficulty = 1;
             var random = new SeededRandom(SeedUtility.Derive(n.AttributeSeed, SeedDomain.NodeDifficulty));
             var priority = new SeededRandom(SeedUtility.Derive(n.AttributeSeed, SeedDomain.DifficultyBudget));
-            int preferred = Math.Max(1, Math.Min(5, g.TargetDifficulty + random.Next(-1, 2)));
+            var profile = Profile(g, n);
+            int preferred = Math.Max(PreferredMin(g, n), Math.Min(NodeMax(g, n),
+                g.TargetDifficulty + profile.DifficultyBias + random.Next(-1, 2)));
             int jitter = priority.Next(100);
             for (int level = 2; level <= NodeMax(g, n); level++)
                 increments.Add(new DifficultyIncrement
                 {
-                    NodeId = n.Id, Level = level, Score = (preferred - level) * 100 + jitter
+                    NodeId = n.Id, Level = level,
+                    Score = (level <= PreferredMin(g, n) ? 10000 : 0) +
+                        (preferred - level) * 100 + jitter
                 });
         }
         increments.Sort((a, b) =>
@@ -346,6 +456,9 @@ public static class RoomTerrainGraphGenerator
             var item = increments[i];
             g.Nodes[item.NodeId].Difficulty = item.Level;
         }
+        g.PreferredDifficultyShortfall = 0;
+        foreach (var n in g.Nodes)
+            g.PreferredDifficultyShortfall += Math.Max(0, PreferredMin(g, n) - n.Difficulty);
         int[][] weights = {
             new[] {45, 25, 15, 10, 5}, new[] {32, 26, 20, 14, 8},
             new[] {20, 22, 23, 20, 15}, new[] {12, 18, 25, 24, 21},
@@ -356,11 +469,20 @@ public static class RoomTerrainGraphGenerator
             n.TerrainType = PlannedTerrainType.Flat;
             if (n.Role == TerrainNodeRole.Door || n.Role == TerrainNodeRole.Start ||
                 g.Context.MaxNodeDifficulty == 1) continue;
+            var profile = Profile(g, n);
             var random = new SeededRandom(SeedUtility.Derive(n.AttributeSeed, SeedDomain.NodeTerrainType));
-            int roll = random.Next(100);
+            int[] choices = new int[5];
+            int total = 0;
             for (int i = 0; i < 5; i++)
             {
-                roll -= weights[n.Difficulty - 1][i];
+                choices[i] = profile.TerrainWeights[i] *
+                    (profile.UseDifficultyWeights ? weights[n.Difficulty - 1][i] : 1);
+                total += choices[i];
+            }
+            int roll = random.Next(total);
+            for (int i = 0; i < 5; i++)
+            {
+                roll -= choices[i];
                 if (roll < 0) { n.TerrainType = (PlannedTerrainType)i; break; }
             }
         }
@@ -395,13 +517,17 @@ public static class RoomTerrainGraphGenerator
             g.EncounterSeed != SeedUtility.Derive(g.Seed, SeedDomain.Encounter) ||
             g.RewardSeed != SeedUtility.Derive(g.Seed, SeedDomain.Reward))
         { reason = "invalid generation context or seed"; return false; }
-        long spent = 0, capacity = 0;
+        if (!TerrainRoleProfile.Valid(g.Context.RoleProfiles))
+        { reason = "invalid role profiles"; return false; }
+        long spent = 0, capacity = 0, minimum = 0, shortfall = 0;
         var doorIds = new HashSet<int>();
         var adjacency = new List<int>[g.Nodes.Count];
         for (int i = 0; i < g.Nodes.Count; i++)
         {
             var n = g.Nodes[i];
-            if (n == null || n.Id != i || n.Difficulty < 1 || n.Difficulty > 5)
+            if (n == null || n.Id != i || n.Difficulty < 1 || n.Difficulty > 5 ||
+                !Enum.IsDefined(typeof(TerrainNodeRole), n.Role) ||
+                !Enum.IsDefined(typeof(PlannedTerrainType), n.TerrainType))
             { reason = "invalid node"; return false; }
             if (n.TerrainSeed != SeedUtility.Derive(g.TerrainSeed, n.Id) ||
                 n.AttributeSeed != SeedUtility.Derive(
@@ -409,6 +535,12 @@ public static class RoomTerrainGraphGenerator
             { reason = "invalid node seed"; return false; }
             if (n.Difficulty > NodeMax(g, n))
             { reason = "node exceeds difficulty cap"; return false; }
+            if (g.Context.MaxNodeDifficulty == 1 ?
+                n.TerrainType != PlannedTerrainType.Flat :
+                Profile(g, n).TerrainWeights[(int)n.TerrainType] <= 0)
+            { reason = "terrain type forbidden by role"; return false; }
+            minimum += PreferredMin(g, n) - 1;
+            shortfall += Math.Max(0, PreferredMin(g, n) - n.Difficulty);
             spent += n.Difficulty - 1;
             capacity += NodeMax(g, n) - 1;
             adjacency[i] = new List<int>();
@@ -423,7 +555,9 @@ public static class RoomTerrainGraphGenerator
             { reason = "non-door owns door index"; return false; }
         }
         if (g.DifficultyBudget != ResolveBudget(g) || g.DifficultySpent != spent ||
-            spent != Math.Min((long)g.DifficultyBudget, capacity))
+            spent != Math.Min((long)g.DifficultyBudget, capacity) ||
+            g.PreferredDifficultyShortfall != shortfall ||
+            shortfall != Math.Max(0L, minimum - g.DifficultyBudget))
         { reason = "difficulty budget mismatch"; return false; }
         if (doorIds.Count != expectedDoors)
         { reason = "missing door"; return false; }

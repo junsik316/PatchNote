@@ -10,8 +10,14 @@ public sealed class MapGenerationContext
     public int BranchCount = 5, ExtraConnectionCount = 5;
     public int CommonDifficulty = 2, HardDifficulty = 3, EliteDifficulty = 4, RewardDifficulty = 1;
     public int CommonTerrainBudget = 12, HardTerrainBudget = 20, EliteTerrainBudget = 28, RewardTerrainBudget = 6;
+    public TerrainRoleProfile[] RoleProfiles = TerrainRoleProfile.Defaults();
     public int StageSeed => SeedUtility.Stage(WorldSeed, StageNumber);
-    public MapGenerationContext Snapshot() => (MapGenerationContext)MemberwiseClone();
+    public MapGenerationContext Snapshot()
+    {
+        var copy = (MapGenerationContext)MemberwiseClone();
+        copy.RoleProfiles = TerrainRoleProfile.SnapshotProfiles(RoleProfiles);
+        return copy;
+    }
 
     public void Validate()
     {
@@ -21,6 +27,8 @@ public sealed class MapGenerationContext
             MaxBranchLength < MinBranchLength || MaxBranchLength == int.MaxValue ||
             BranchCount < 0 || ExtraConnectionCount < 0)
             throw new System.ArgumentException("Invalid world graph settings.");
+        if (!TerrainRoleProfile.Valid(RoleProfiles))
+            throw new System.ArgumentException("Invalid terrain role profiles.");
         foreach (int level in new[] { CommonDifficulty, HardDifficulty, EliteDifficulty, RewardDifficulty })
             if (level < 1 || level > 5) throw new System.ArgumentException("Difficulty must be 1..5.");
         foreach (int budget in new[] { CommonTerrainBudget, HardTerrainBudget, EliteTerrainBudget, RewardTerrainBudget })
@@ -61,7 +69,9 @@ public class MapTree : MonoBehaviour
     [Min(0)] public int HardTerrainBudget = 20;
     [Min(0)] public int EliteTerrainBudget = 28;
     [Min(0)] public int RewardTerrainBudget = 6;
-    public const int GenerationVersion = 1;
+    [Header("Terrain role profiles")]
+    public TerrainRoleProfile[] RoleProfiles = TerrainRoleProfile.Defaults();
+    public const int GenerationVersion = 2;
     private MapGenerationContext generation;
     public MapGenerationContext LastGenerationContext => generation?.Snapshot();
     private SeededRandom branchRandom, roomTypeRandom, connectionRandom;
@@ -526,7 +536,8 @@ public class MapTree : MonoBehaviour
             CommonDifficulty = CommonDifficulty, HardDifficulty = HardDifficulty,
             EliteDifficulty = EliteDifficulty, RewardDifficulty = RewardDifficulty,
             CommonTerrainBudget = CommonTerrainBudget, HardTerrainBudget = HardTerrainBudget,
-            EliteTerrainBudget = EliteTerrainBudget, RewardTerrainBudget = RewardTerrainBudget
+            EliteTerrainBudget = EliteTerrainBudget, RewardTerrainBudget = RewardTerrainBudget,
+            RoleProfiles = TerrainRoleProfile.SnapshotProfiles(RoleProfiles)
         };
     }
 
@@ -623,7 +634,8 @@ public class MapTree : MonoBehaviour
             RoomId = node.roomId, DoorCount = node.connections.Count,
             TargetDifficulty = node.targetDifficulty,
             DifficultyBudget = node.terrainDifficultyBudget,
-            MaxNodeDifficulty = node == rooms[0] ? 1 : 5
+            MaxNodeDifficulty = node == rooms[0] ? 1 : 5,
+            RoleProfiles = TerrainRoleProfile.SnapshotProfiles(generation.RoleProfiles)
         };
     }
 

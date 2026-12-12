@@ -285,3 +285,11 @@ flowchart TD
 - 그래프 v3: 목표 난이도와 절대 예산 독립 입력. Lv1 비용 0, Lv.n 비용 n-1. 문/시작 Lv1, 분기 최대 Lv2, 전 노드 MaxNodeDifficulty 제한. 구조 생성 후 시드 기반 우선순위로 난이도 증가분을 선택, 총 예산 이하로 배분하고 수용량 초과분은 미사용. 동일 시드/목표에서 예산 증가 시 구조/시드는 유지되고 각 노드 레벨은 감소하지 않는다. 지형 유형은 배정 레벨별 가중치로 후선택. -1은 내부 노드 수와 목표 난이도에 따른 자동 예산.
 - Inspector 초기 가안: common Lv2/12점, hard Lv3/20점, elite Lv4/28점, reward Lv1/6점. 시작방 Lv1/0점 및 평지, 보스 별도. 실제 지형 이동 비용/전투 예산과 구분하며 향후 물리 검증에서 재배분 필요.
 - 기존 Editor 진단에 1,920 그래프 조합의 예산 검사 및 96 월드-스테이지 조합 재현·방 방문 순서 독립성 검사 추가. Unity 컴파일/실행 미실시. v2 그래프 재현 호환성 없음. 전체 런 디스크 저장 및 실제 타일/적 재현은 후속.
+
+
+### 16.3 발판 역할별 지형 및 난이도 프로필
+- Room graph v4, world context v2. TerrainRoleProfile은 Role, PreferredMinDifficulty, MaxDifficulty, DifficultyBias, UseDifficultyWeights 및 Flat/Hill/Terrace/Valley/Uneven 가중치를 갖는다. 0 가중치는 금지. Normal은 기존 난이도별 가중치에 프로필 배수를 적용, 다른 기본 역할은 난이도와 독립적인 가중치 사용.
+- Hub: 선호 Lv3~5, 편향 +2, 평지70/언덕15/계단5/골짜기10/불규칙0. Branch: Lv1~2, -1, 65/20/15/0/0. Ring: Lv1~3, -1, 40/25/25/5/5. Shortcut: 선호 Lv2~5, +1, 10/20/35/15/20. Normal Lv1~5. Start/Door 평지 Lv1 고정. 순환 및 대각선 내부 노드에 Ring/Shortcut 역할 부여; 기존 경유/문 노드 역할은 유지한다.
+- 예산은 최우선 하드 제약. 선호 하한까지의 증가분을 모든 선택적 증가분보다 우선하고, 충분하지 않으면 PreferredDifficultyShortfall에 부족분을 기록한다. 자동 예산은 최소 선호 증가분을 확보하며 명시적 예산은 늘리지 않는다. 전역 MaxNodeDifficulty=1은 모든 지형을 평지 Lv1로 강제한다(시작방). 하한은 전역 상한으로 제한한다.
+- MapTree Inspector의 RoleProfiles에서 수정 가능. MapGenerationContext 및 RoomGraphGenerationContext가 가중치 배열까지 깊은 복사하여 시드 재현 입력으로 저장한다. 기본 수치 가안. 실제 지형 면적이나 평지 고난도 전투 구성은 아직 미구현이다.
+- Editor 진단에 역할 가중치/상한/예산 우선순위/부족분/커스텀 프로필 및 512개 집결지 시드 분포 검사 추가. Unity 컴파일/실행 미실시.

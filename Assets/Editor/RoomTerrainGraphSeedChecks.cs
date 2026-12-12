@@ -54,6 +54,19 @@ public static class RoomTerrainGraphSeedChecks
                         small.Nodes[i].TerrainSeed == larger.Nodes[i].TerrainSeed, "budget monotonicity");
                 context.MaxNodeDifficulty = 1;
                 Require(RoomTerrainGraphGenerator.Generate(context).DifficultySpent == 0, "node cap violated");
+                if (topology == RoomTopologyType.Convergence)
+                {
+                    Require(free.PreferredDifficultyShortfall == 2 &&
+                        free.Nodes[free.CenterNodeId].Difficulty == 1, "hub budget shortfall");
+                    Require(small.Nodes[small.CenterNodeId].Difficulty >= 3 &&
+                        small.PreferredDifficultyShortfall == 0, "hub preferred floor not funded");
+                }
+                foreach (var n in larger.Nodes)
+                {
+                    var p = TerrainRoleProfile.Find(larger.Context.RoleProfiles, n.Role);
+                    Require(n.Difficulty <= p.MaxDifficulty &&
+                        p.TerrainWeights[(int)n.TerrainType] > 0, "role policy violated");
+                }
                 cases++;
             }
         }
@@ -75,8 +88,46 @@ public static class RoomTerrainGraphSeedChecks
             SeedUtility.Attempt(123, 0) != SeedUtility.Attempt(123, 1), "attempt seed mismatch");
         var rng = new SeededRandom(0);
         Require(rng.NextUInt() == 0x92CA2F0Eu, "fixed PRNG reference vector changed");
+        RunRoleChecks();
         RunWorldChecks();
         Debug.Log("[RoomGraphSeedChecks] Passed " + cases + " topology/door/seed cases plus replay checks.");
+    }
+
+    private static void RunRoleChecks()
+    {
+        int flatHubs = 0;
+        for (int seed = 0; seed < 512; seed++)
+        {
+            var context = new RoomGraphGenerationContext
+            {
+                WorldSeed = seed, DoorCount = 4, AutoChooseTopology = false,
+                Topology = RoomTopologyType.Convergence, TargetDifficulty = 3, DifficultyBudget = 12
+            };
+            var graph = RoomTerrainGraphGenerator.Generate(context);
+            var hub = graph.Nodes[graph.CenterNodeId];
+            Require(hub.Difficulty >= 3 && hub.Difficulty <= 5, "hub difficulty range");
+            if (hub.TerrainType == PlannedTerrainType.Flat) flatHubs++;
+        }
+        Require(flatHubs >= 256 && flatHubs <= 448, "hub flat preference distribution");
+        var custom = new RoomGraphGenerationContext
+        {
+            DoorCount = 4, AutoChooseTopology = false,
+            Topology = RoomTopologyType.Convergence, DifficultyBudget = 12
+        };
+        var profile = TerrainRoleProfile.Find(custom.RoleProfiles, TerrainNodeRole.Hub);
+        profile.TerrainWeights = new[] { 0, 0, 0, 100, 0 };
+        profile.PreferredMinDifficulty = profile.MaxDifficulty = 4;
+        var fixedHub = RoomTerrainGraphGenerator.Generate(custom);
+        Require(fixedHub.Nodes[fixedHub.CenterNodeId].TerrainType == PlannedTerrainType.Valley &&
+            fixedHub.Nodes[fixedHub.CenterNodeId].Difficulty == 4, "custom hub profile");
+        profile.TerrainWeights[3] = 0;
+        Require(TerrainRoleProfile.Find(fixedHub.Context.RoleProfiles, TerrainNodeRole.Hub)
+            .TerrainWeights[3] == 100, "role profile snapshot mutated");
+        Require(JsonUtility.ToJson(fixedHub) == JsonUtility.ToJson(
+            RoomTerrainGraphGenerator.Generate(fixedHub.Context)), "role profile replay");
+        var ring = RoomTerrainGraphGenerator.Generate(RoomTopologyType.ChordedRing, 4, 3, 12);
+        Require(ring.Nodes.Exists(n => n.Role == TerrainNodeRole.Ring) &&
+            ring.Nodes.Exists(n => n.Role == TerrainNodeRole.Shortcut), "ring role assignment");
     }
 
     private static void RunWorldChecks()
