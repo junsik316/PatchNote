@@ -269,3 +269,12 @@ flowchart TD
 - 그래프 자체 검증: 문 인덱스/수, 연결성, 중복 간선, 경로 기록, 독립 순환 수, 집결/분기 역할. 실제 점프/충돌/문 거리 검증은 아니다.
 - 기존 RoomMaker, RoomData, 씬, 적 배치 및 진형에는 연결하지 않는다. 다음 단계에서 유형별 문 배치식과 실제 표면 기반 도달 영역을 구현하고, 그래프를 물리 지형으로 실현한다. 중간 노드 수는 실제 거리에 따라 조절할 수 있어야 한다.
 - Unity 컴파일 및 시드별 실행 검증 미실시. 기존 door 0 실패 복구와는 별도 변경이며 기존 로딩 오류를 고치지 않는다.
+
+
+### 16.1 방 그래프 시드 및 재현성 (2026-12-12)
+- RoomGraphGenerationContext: WorldSeed/RoomId 또는 명시적 RoomSeed, 자동/수동 topology, 문 수, 목표 난이도, 중간 노드 수 범위, topology 가중치 사본, GenerationVersion=2를 저장한다. 실제 방 좌표, 플레이어 물리, 적 구성은 아직 그래프 입력이 아니므로 후속 Context 확장 대상이다.
+- SeedUtility의 고정 32비트 혼합과 SeededRandom으로 Unity/System.Random 전역 상태에 의존하지 않는다. Topology 선택, 그래프 구조, 노드 난이도/유형 선택, 노드 지형 시드를 분리한다. 난이도 변경은 동일 설정에서 노드/간선 구조와 시드를 바꾸지 않지만 노드 속성을 바꿀 수 있다.
+- Layout/Terrain/Route/Encounter/Reward 하위 시드와 노드별 TerrainSeed, 간선별 RouteSeed를 그래프에 저장한다. 간선 시드는 무방향 A/B 순서에 독립적이다. Attempt(parent, index)는 재시도용 파생 함수이며 아직 물리 재시도 로직을 구현하지 않는다. ID가 동일한 동안만 노드 시드 안정성이 유지된다.
+- 기존 Generate(topology,doorCount,difficulty,seed,...) 호출은 유지하며 seed를 명시적 방 시드로 해석한다. PRNG/시드 분리 변경으로 v1 그래프의 생성 결과를 그대로 재현하지는 않는다. 지원하지 않는 생성기 버전은 오류로 처리한다.
+- Unity Editor 메뉴 PatchNote > Diagnostics > Run room graph seed checks: 지원 유형별 문 0~7개/시드 -32~31, 동일 Context 재현, 난이도에 따른 구조 보존, seed 및 snapshot 검사. 테스트 코드는 추가했으나 Unity/C# 실행 환경이 없어 실행하지 못했다.
+- 기존 MapTree/MapManager/RoomData/RoomMaker에는 아직 연결하지 않는다. 안정적인 RoomId 부여 및 WorldSeed의 게임 전체 저장은 후속 작업이며 기존 door 0 로딩 오류와 별개다.
