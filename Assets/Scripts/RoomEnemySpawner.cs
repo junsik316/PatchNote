@@ -109,8 +109,10 @@ public class RoomEnemySpawner : MonoBehaviour
                         continue;
                     }
                     EnemySpawnEntry rule = spawnRules[index];
-                    int min = p.Bounds.xMin + edgePadding;
-                    int max = Mathf.Max(min, p.Bounds.xMax - 1 - edgePadding);
+                    var surface = RoomTerrainGeometry.EncounterSurface(p);
+                    int min = surface.MinX + edgePadding;
+                    int max = surface.MaxX - 1 - edgePadding;
+                    if (min > max) min = max = (surface.MinX + surface.MaxX - 1) / 2;
                     int x = Mathf.RoundToInt(Mathf.Lerp(min, max,
                         (i + 0.5f) / n));
                     SpawnEnemy(rule.enemyPrefab, rule.archetype, p, tilemap, player, x);
@@ -260,7 +262,7 @@ public class RoomEnemySpawner : MonoBehaviour
             tilemap.GetCellCenterWorld(
                 new Vector3Int(
                     spawnX,
-                    platform.position.y,
+                    RoomTerrainGeometry.TopAt(platform, spawnX),
                     0
                 )
             );
@@ -292,9 +294,9 @@ public class RoomEnemySpawner : MonoBehaviour
         RegisterSpawnedEnemy(enemy);
         if (!formations.TryGetValue(platform, out EnemyFormation group))
         {
-            RectInt b = platform.Bounds;
-            Vector3 a = tilemap.CellToWorld(new Vector3Int(b.xMin, b.yMax, 0));
-            Vector3 z = tilemap.CellToWorld(new Vector3Int(b.xMax, b.yMax, 0));
+            var surface = RoomTerrainGeometry.EncounterSurface(platform);
+            Vector3 a = tilemap.CellToWorld(new Vector3Int(surface.MinX, surface.TopY + 1, 0));
+            Vector3 z = tilemap.CellToWorld(new Vector3Int(surface.MaxX, surface.TopY + 1, 0));
             group = new EnemyFormation(++nextFormationId, a.x, z.x, a.y,
                 formationGap, formationCloseSpeed, formationGrace);
             formations.Add(platform, group);

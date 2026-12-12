@@ -3,11 +3,11 @@ using UnityEngine;
 using UnityEngine.Tilemaps;
 
 // Generates only traversable terrain. Stage changes remain MapManager's job.
-public class RoomMaker : MonoBehaviour
+public partial class RoomMaker : MonoBehaviour
 {
     // Legacy values retained for saved snapshots. New rooms select connectivity, not shape.
     public enum RoomLayoutType { Staircase, Zigzag, Branch, BossArena, SafeFallback,
-        SingleRoute, SeparateRoutes, IntersectingRoutes }
+        SingleRoute, SeparateRoutes, IntersectingRoutes, GraphTerrain }
 
     // Existing enum values stay in order for already serialized rooms.
     public enum PlatformShape
@@ -32,6 +32,10 @@ public class RoomMaker : MonoBehaviour
         public PlatformShape shape;
         // Saved with the platform so re-entering a room draws identical noise-carved tiles.
         public int noiseSeed;
+        // Logical node identity and local top offsets (zero or negative).
+        // Legacy platforms have no profile and keep their original geometry.
+        public int graphNodeId = -1;
+        public int[] surfaceOffsets;
         public MapTree.Node targetNode;
         public List<int> enemyRuleSlots = new List<int>();
         public string structureKind;
@@ -313,17 +317,38 @@ public class RoomMaker : MonoBehaviour
         }
         else
         {
-            Mapsize = ChooseRoomSize(node.type);
-            RoomLayoutType layout = node.type == MapTree.NodeType.boss
-                ? RoomLayoutType.BossArena : ChooseLayout(node.type);
-
-            if (layout != RoomLayoutType.BossArena)
+            RoomLayoutType layout;
+            if (node.type == MapTree.NodeType.boss)
             {
-                // The entry route and every exit are valid BY CONSTRUCTION.
-                // Random platforms are added only after a safe link is found.
+                layout = RoomLayoutType.BossArena;
+                if (UseGraphTerrainGeneration)
+                {
+                    var random = new SeededRandom(SeedUtility.Derive(node.roomSeed, SeedDomain.Layout));
+                    Mapsize = new Vector2Int(random.Next(100, 141), random.Next(45, 71));
+                }
+                else Mapsize = ChooseRoomSize(node.type);
+            }
+            else
+            {
                 PlanEnemyRules();
-                GenerateNormalPlatforms(layout);
-                // Each door is assigned at its own route endpoint.
+                if (UseGraphTerrainGeneration && data.graphContext != null)
+                {
+                    layout = TryGenerateGraphTerrain(data) ?
+                        RoomLayoutType.GraphTerrain : RoomLayoutType.SafeFallback;
+                    if (layout == RoomLayoutType.SafeFallback) GenerateSafeGraphFallback();
+                }
+                else
+                {
+                    Mapsize = ChooseRoomSize(node.type);
+                    layout = ChooseLayout(node.type);
+                    try { GenerateNormalPlatforms(layout); }
+                    catch (System.InvalidOperationException ex)
+                    {
+                        Debug.LogWarning("[RoomGen] Legacy placement failed: " + ex.Message, this);
+                        layout = RoomLayoutType.SafeFallback;
+                        GenerateSafeGraphFallback();
+                    }
+                }
                 PlacePlatformElements();
                 CompactGeneratedBounds();
             }
@@ -1704,84 +1729,52 @@ public class RoomMaker : MonoBehaviour
     private bool TryFindJump(Platform from, Platform to, out JumpArc arc)
     {
         arc = default(JumpArc);
-        if (from == to || movement.walkSpeed <= 0f ||
-            movement.jumpVelocity <= 0f || movement.gravity <= 0f)
+        if (from == to) return false;
+        foreach (var a in RoomTerrainGeometry.Surfaces(from))
+            foreach (var b in RoomTerrainGeometry.Surfaces(to))
+                if (TrySurfaceJump(from, a, to, b, out arc)) return true;
+        return false;
+    }
+
+    // Same-platform jumps are allowed for adjacent terrain surface segments.
+    private bool TrySurfaceJump(Platform from, RoomTerrainGeometry.Surface a,
+        Platform to, RoomTerrainGeometry.Surface b, out JumpArc arc)
+    {
+        arc = default(JumpArc);
+        if (movement.walkSpeed <= 0f || movement.jumpVelocity <= 0f || movement.gravity <= 0f)
             return false;
-
-        float rise = to.position.y - from.position.y;
-        if (rise > MaximumSafeRise())
-            return false;
-
-        RectInt a = from.Bounds;
-        RectInt b = to.Bounds;
-        float half = PlayerWidth * 0.5f + CollisionMargin;
-        float aMin = a.xMin + half;
-        float aMax = a.xMax - half;
-        float bMin = b.xMin + half;
-        float bMax = b.xMax - half;
-        if (aMin >= aMax || bMin >= bMax)
-            return false;
-
-        float gap = Mathf.Max(0f, Mathf.Max(a.xMin - b.xMax,
-            b.xMin - a.xMax));
-        if (gap > SafeHorizontalReach(rise))
-            return false;
-
-        float nearA = Mathf.Clamp(to.position.x, aMin, aMax);
-        float nearB = Mathf.Clamp(from.position.x, bMin, bMax);
-        float[] takeoffs = {
-            nearA, Mathf.Clamp(from.position.x, aMin, aMax),
-            (nearA + Mathf.Clamp(from.position.x, aMin, aMax)) * 0.5f
-        };
-        float[] landings = {
-            nearB, Mathf.Clamp(to.position.x, bMin, bMax),
-            (nearB + Mathf.Clamp(to.position.x, bMin, bMax)) * 0.5f
-        };
-
-        // Negative trigger = one jump. The other candidates use the second
-        // jump around the first apex, including slightly earlier/later taps.
-
+        float rise = b.TopY - a.TopY;
+        if (rise > MaximumSafeRise()) return false;
+        float half = PlayerWidth * .5f + CollisionMargin;
+        float aMin = a.MinX + half, aMax = a.MaxX - half;
+        float bMin = b.MinX + half, bMax = b.MaxX - half;
+        if (aMin >= aMax || bMin >= bMax) return false;
+        float gap = Mathf.Max(0f, Mathf.Max(a.MinX - b.MaxX, b.MinX - a.MaxX));
+        if (gap > SafeHorizontalReach(rise)) return false;
+        float ac = (aMin + aMax) * .5f, bc = (bMin + bMax) * .5f;
+        float nearA = Mathf.Clamp(bc, aMin, aMax), nearB = Mathf.Clamp(ac, bMin, bMax);
+        float[] takeoffs = { nearA, ac, (nearA + ac) * .5f, aMin, aMax };
+        float[] landings = { nearB, bc, (nearB + bc) * .5f, bMin, bMax };
         float apex = movement.jumpVelocity / movement.gravity;
         int modes = movement.maxJumpCount >= 2 ? 6 : 1;
-
         for (int mode = 0; mode < modes; mode++)
         {
-            float secondAt = mode == 0 ? -1f :
-                apex * (0.55f + (mode - 1) * 0.23f);
-            // An unreachable first-jump height returns zero from
-            // SolveLandingTime(rise, -1). That must NOT reject all valid
-            // second jumps to higher ledges.
-            if (secondAt >= 2f * apex)
-                continue;
-
+            float secondAt = mode == 0 ? -1f : apex * (.55f + (mode - 1) * .23f);
+            if (secondAt >= 2f * apex) continue;
             float duration = SolveLandingTime(rise, secondAt);
-
-            if (duration <= 0.1f)
-                continue;
-
-            // 아래 기존 takeoffs / landings 반복문 유지
-        
-
-
-        for (int i = 0; i < takeoffs.Length; i++)
-            {
-                for (int j = 0; j < landings.Length; j++)
+            if (duration <= .1f) continue;
+            foreach (float x in takeoffs)
+                foreach (float y in landings)
                 {
-                    float vx = (landings[j] - takeoffs[i]) / duration;
-                    if (Mathf.Abs(vx) >
-                        movement.RunSpeed * JumpSafetyFactor)
-                        continue;
-
-                    JumpArc proposed = new JumpArc(
-                        takeoffs[i], vx, duration, from.position.y + 1f,
+                    float vx = (y - x) / duration;
+                    if (Mathf.Abs(vx) > movement.RunSpeed * JumpSafetyFactor ||
+                        Mathf.Abs(y - x) > SafeHorizontalReach(rise)) continue;
+                    var proposed = new JumpArc(x, vx, duration, a.TopY + 1f,
                         secondAt, movement.jumpVelocity, movement.gravity);
-                    if (!JumpIsClear(proposed, from, to))
-                        continue;
-
+                    if (!JumpIsClear(proposed, from, to)) continue;
                     arc = proposed;
                     return true;
                 }
-            }
         }
         return false;
     }
@@ -1873,6 +1866,9 @@ public class RoomMaker : MonoBehaviour
         RectInt b = p.Bounds;
         if (x < b.xMin || x >= b.xMax || y < b.yMin || y >= b.yMax)
             return false;
+
+        if (p.surfaceOffsets != null && p.surfaceOffsets.Length == p.width)
+            return y <= RoomTerrainGeometry.TopAt(p, x);
 
         int depth = p.position.y - y;
         if (p.shape == PlatformShape.NoiseCarved)
@@ -2188,6 +2184,8 @@ public class RoomMaker : MonoBehaviour
         {
             Platform copy = new Platform(p.position, p.width, p.type,
                 p.thickness, p.shape, p.noiseSeed);
+            copy.graphNodeId = p.graphNodeId;
+            copy.surfaceOffsets = p.surfaceOffsets == null ? null : (int[])p.surfaceOffsets.Clone();
             copy.elements = new List<Platform.PlatformElement>(p.elements);
             copy.targetNode = p.targetNode;
             copy.enemyRuleSlots = new List<int>(p.enemyRuleSlots);
@@ -2210,6 +2208,8 @@ public class RoomMaker : MonoBehaviour
         {
             Platform copy = new Platform(saved.position, saved.width,
                 saved.type, saved.thickness, saved.shape, saved.noiseSeed);
+            copy.graphNodeId = saved.graphNodeId;
+            copy.surfaceOffsets = saved.surfaceOffsets == null ? null : (int[])saved.surfaceOffsets.Clone();
             copy.elements = new List<Platform.PlatformElement>(saved.elements);
             copy.targetNode = saved.targetNode;
             copy.enemyRuleSlots = new List<int>(saved.enemyRuleSlots ?? new List<int>());
@@ -2242,7 +2242,9 @@ public class RoomMaker : MonoBehaviour
         for (int i = 0; i < doorList.Count; i++)
             for (int j = i + 1; j < doorList.Count; j++)
                 separation = Mathf.Min(separation, Vector2Int.Distance(doorList[i].position, doorList[j].position));
-        string topology = data.layoutType == RoomLayoutType.BossArena ? "BossArena" :
+        string topology = data.layoutType == RoomLayoutType.GraphTerrain && data.terrainGraph != null ?
+            data.terrainGraph.Topology.ToString() :
+            data.layoutType == RoomLayoutType.BossArena ? "BossArena" :
             routeLengths.Count == 0 ? "UnknownLegacy" :
             doors <= 1 ? "SingleRoute" : shared > 0 ? "IntersectingRoutes" : "SeparateRoutes";
         int reconnections = CountRouteReconnections();
