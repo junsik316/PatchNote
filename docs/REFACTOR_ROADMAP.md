@@ -458,3 +458,9 @@
 - [x] ChordedRing 보호 arc 소유 Job 추적/다중 소유 집계/롤백 동기화 및 기존 순차 복구 실패 시 소유자 기반 suffix 재탐색.
 - [ ] Replay latest failed rooms 또는 Capture/Replay v8 failure baseline으로 20개 실패 개선 확인. Run room placement checks (1000) 전체 회귀 및 시간 측정.
 - [ ] 대체 보호 궤적 재탐색, 일반 연결 유형 복구, 공유 앵커 진입점 분배는 후속 필요성 판단. 최종 정상 1000/1000 목표 유지.
+
+### v8.2 연결 가능성 보호 (코드 반영, 검증 대기)
+- [x] 사용자 v8.1 replay 2/20 추가 복구, 18 fallback, 0 error. 전체 기준 미확인.
+- [x] 원래 v8.1 시도 이후 추가 복구에서 방향별 arc binding, 검증된 대안 pool, 실제 고체와 임시 후보 검사, arc 교체/undo, 앵커 내부 대안, 높은 궤적 우선, soft 난이도, 제한된 예산 차용 및 앵커 새 배치.
+- [ ] Replay v8 failure baseline 또는 Capture/Replay v8.1 failure baseline, 전체 1000방 회귀. 복구 횟수/비용/인덱스 및 실제 플레이 검증.
+- [ ] 독립적 Hub 포트 할당, 고정 앵커 국소 이동, 전방 검사, 모든 필수 연결의 100% 생성. 추가 지형 및 런타임 카드 물리에서 연결 대안 보호 적용 여부 검토.

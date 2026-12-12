@@ -1815,7 +1815,8 @@ public partial class RoomMaker : MonoBehaviour
     }
 
     private bool TrySurfaceJumpUncached(Platform from, RoomTerrainGeometry.Surface a,
-        Platform to, RoomTerrainGeometry.Surface b, out JumpArc arc)
+        Platform to, RoomTerrainGeometry.Surface b, out JumpArc arc,bool preferHigh=false,
+        List<JumpArc> alternatives=null,int alternativeLimit=1)
     {
         arc = default(JumpArc);
         if (movement.walkSpeed <= 0f || movement.jumpVelocity <= 0f || movement.gravity <= 0f)
@@ -1841,14 +1842,19 @@ public partial class RoomMaker : MonoBehaviour
         }
         float apex = movement.jumpVelocity / movement.gravity;
         int modes = movement.maxJumpCount >= 2 ? 6 : 1;
-        for (int mode = 0; mode < modes; mode++)
+        // Apex-adjacent reset first in rescue; original order otherwise.
+        bool found=false;
+        for (int order = 0; order < modes; order++)
         {
+            int mode=preferHigh&&modes==6?
+                (order==0?3:order==1?2:order==2?4:order==3?1:order==4?5:0):order;
             float secondAt = mode == 0 ? -1f : apex * (.55f + (mode - 1) * .23f);
             if (secondAt >= 2f * apex) continue;
             float duration = SolveLandingTime(rise, secondAt);
             if (duration <= .1f) continue;
             MotionSamples samples=null;
-            for(int i=0;i<takeoffCount;i++)
+            bool modeFound=false;
+            for(int i=0;i<takeoffCount&&!modeFound;i++)
                 for(int j=0;j<landingCount;j++)
                 {
                     float x=takeoffs[i],y=landings[j];
@@ -1863,11 +1869,15 @@ public partial class RoomMaker : MonoBehaviour
                         currentGraphReport.MotionArcTrials++;
                     }
                     if (!JumpIsClear(proposed, from, to,samples)) continue;
-                    arc = proposed;
-                    return true;
+                    if(alternatives==null){arc=proposed;return true;}
+                    if(!found)arc=proposed;
+                    found=true;
+                    alternatives.Add(proposed);
+                    if(alternatives.Count>=alternativeLimit)return true;
+                    modeFound=true;break;
                 }
         }
-        return false;
+        return found;
     }
 
     // Check the ACTUAL pixel geometry, including the player's head, along
@@ -1947,7 +1957,7 @@ public partial class RoomMaker : MonoBehaviour
             x + half, feet + PlayerHeight + CollisionMargin);
     }
 
-    private bool BlocksProtectedJump(Platform candidate)
+    private bool BlocksProtectedJump(Platform candidate,bool recordOwners=true)
     {
         if(graphCollision!=null)
         {
@@ -1958,7 +1968,7 @@ public partial class RoomMaker : MonoBehaviour
                 if(graphCollision.Protected.ContainsKey(new Vector2Int(x,y)) &&
                     PlatformHasTile(candidate,x,y))
                 {
-                    if(graphCollision.OwnerCells!=null)RecordProtectedOwners(candidate);
+                    if(recordOwners&&graphCollision.OwnerCells!=null)RecordProtectedOwners(candidate);
                     return true;
                 }
             return false;

@@ -44,6 +44,10 @@ public static class RoomGraphPlatformPlacer
         public long OwnerTrackedRejects,OwnerVotes;
         public int OwnerGuidedRollbacks,OwnerRecoveryChecks;
         public bool OwnerRecovered;
+        public int FlexibleStage;
+        public bool FlexibleRoomSuccess;
+        public long FlexibleConflictCandidates,FlexibleArcSearches,FlexibleAlternativeHits,
+            FlexibleAcceptedCandidates,FlexibleArcReplacements,FlexibleArcRestores,FlexibleLimitRejects;
         public long EmptyCandidateLists,DirectReachRejects,DeadlineStops;
         public readonly List<string> JobFailures=new List<string>();
         public Snapshot DebugSnapshot;
@@ -67,11 +71,11 @@ public static class RoomGraphPlatformPlacer
         Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,
         Action<RoomMaker.Platform> undo,Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,
         Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,
-        int ownerPasses,int ownerChecks,out int checks,
+        int ownerPasses,int ownerChecks,int flexibleStage,out int checks,
         out List<List<RoomMaker.Platform>> physicalRoutes,out string failure)
     {
         var s=new Search(graph,shapes,rootX,originY,minBottom,doorSpacing,safeRise,
-            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks,ownerPasses,ownerChecks);
+            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks,ownerPasses,ownerChecks,flexibleStage);
         bool ok=s.Run();
         checks=s.Checks;physicalRoutes=s.Routes;failure=s.Failure;
         report.RecoveryChecks=s.RecoveryWork;
@@ -86,7 +90,7 @@ public static class RoomGraphPlatformPlacer
         readonly RoomMaker.Platform[] shapes;
         readonly int rootX,originY,minBottom,doorSpacing,rise,head,attempt,maxBridges,relaxIterations;
         int budget;
-        readonly int recoveryPasses,recoveryChecks,ownerPasses,ownerChecks;
+        readonly int recoveryPasses,recoveryChecks,ownerPasses,ownerChecks,flexibleStage;
         int ownerPass;
         readonly Func<int> arcMark;
         readonly Action<int> trimArcs;
@@ -141,14 +145,14 @@ public static class RoomGraphPlatformPlacer
             Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,Action<RoomMaker.Platform> undo,
             Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,bool useReservations,float reservationPenalty,bool capture,Report report,Func<List<Vector2[]>> captureJumps,
             Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,
-            int ownerPasses,int ownerChecks)
+            int ownerPasses,int ownerChecks,int flexibleStage)
         {
             g=graph;this.shapes=shapes;this.rootX=rootX;this.originY=originY;this.minBottom=minBottom;
             this.doorSpacing=doorSpacing;this.rise=rise;this.body=body;this.head=head;
             this.attempt=attempt;this.budget=budget;this.maxBridges=maxBridges;
             this.arcMark=arcMark;this.trimArcs=trimArcs;
             this.recoveryPasses=recoveryPasses;this.recoveryChecks=recoveryChecks;
-            this.ownerPasses=ownerPasses;this.ownerChecks=ownerChecks;
+            this.ownerPasses=ownerPasses;this.ownerChecks=ownerChecks;this.flexibleStage=flexibleStage;
             this.accept=accept;this.undo=undo;this.connect=connect;this.relaxIterations=relaxIterations;
             this.useReservations=useReservations;this.reservationPenalty=reservationPenalty;
             this.capture=capture;this.report=report;this.captureJumps=captureJumps;
@@ -370,7 +374,9 @@ public static class RoomGraphPlatformPlacer
             foreach(int id in anchors)
             {
                 var p=shapes[id];
-                Vector2 pos=hints[id]-center+new Vector2(rootX,originY);
+                // Fresh rescue layout, not mutation of committed anchors.
+                float expansion=flexibleStage>=2?1.14f:1f;
+                Vector2 pos=(hints[id]-center)*expansion+new Vector2(rootX,originY);
                 p.position=new Vector2Int(Mathf.RoundToInt(pos.x),Mathf.RoundToInt(pos.y));
                 hints[id]=p.position;
             }
@@ -746,6 +752,7 @@ public static class RoomGraphPlatformPlacer
             int mark=placed.Count, available=budget-Checks, weight=0;
             for(int i=order;i<jobs.Count;i++)weight+=JobWeight(jobs[i]);
             int local=Mathf.Min(available,Mathf.Max(64,available*JobWeight(job)/Mathf.Max(1,weight)));
+            if(flexibleStage>0)local=Mathf.Min(available,local+Mathf.Min(local/2,available-local));
             int end=Mathf.Min(budget,Checks+local);
             int baseExtra=0;
             var first=shapes[route.NodeIds[0]];var last=shapes[route.NodeIds[route.NodeIds.Count-1]];
@@ -760,7 +767,7 @@ public static class RoomGraphPlatformPlacer
             if(dx>span)baseExtra=Mathf.CeilToInt((dx-span)/Mathf.Max(1,reach[rise]+5));
             if(dy>vertical)baseExtra=Mathf.Max(baseExtra,Mathf.CeilToInt((dy-vertical)/Mathf.Max(1,rise)));
             baseExtra=Mathf.Min(bridgeLimit,baseExtra);
-            int variants=Mathf.Min(6,Mathf.Max(3,bridgeLimit-baseExtra+1));
+            int variants=Mathf.Min(flexibleStage>0?8:6,Mathf.Max(3,bridgeLimit-baseExtra+1));
             for(int v=0;v<variants&&Checks<end;v++)
             {
                 int extra=Mathf.Min(bridgeLimit,baseExtra+v);
@@ -954,7 +961,18 @@ public static class RoomGraphPlatformPlacer
                         float noise=RoomTerrainGeometry.ValueNoise(SeedUtility.Derive(seed,y),x*.21f);
                         float d=Vector2.Distance(p.position,goal);
                         float progress=Vector2.Distance(p.position,far.position)/(remaining+1);
-                        result.Add(new Candidate{Position=p.position,Score=d+progress*.25f+noise*2f+Mathf.Min(hits,12)*reservationPenalty});
+                        float challenge=0f;
+                        if(flexibleStage>0&&p.graphNodeId>=0)
+                        {
+                            var node=g.Nodes[p.graphNodeId];
+                            float target=(node.Role==TerrainNodeRole.Door||node.Role==TerrainNodeRole.Hub||
+                                node.Role==TerrainNodeRole.Start) ? .35f : Mathf.Lerp(.40f,.75f,Mathf.Clamp01((node.Difficulty-1)/3f));
+                            float horizontal=Mathf.Max(0,Mathf.Abs(p.position.x-near.position.x)-(p.width+near.width)*.5f);
+                            float usage=Mathf.Max(horizontal/Mathf.Max(1,reach[rise]),
+                                Mathf.Abs(p.position.y-near.position.y)/(float)Mathf.Max(1,rise));
+                            challenge=Mathf.Abs(usage-target)*2f;
+                        }
+                        result.Add(new Candidate{Position=p.position,Score=d+progress*.25f+noise*2f+Mathf.Min(hits,12)*reservationPenalty+challenge});
                     }
                 }
             }

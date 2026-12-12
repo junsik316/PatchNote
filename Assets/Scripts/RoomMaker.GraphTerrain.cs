@@ -26,7 +26,12 @@ public partial class RoomMaker
     public bool GraphProtectedOwnerRecovery = true;
     [Range(0,3)] public int GraphProtectedOwnerPasses = 2;
     [Min(0)] public int GraphProtectedOwnerChecks = 1200;
-    public const int GraphPlacementVersion = 9;
+    public bool GraphFlexibleRecovery = true;
+    [Range(0,3)] public int GraphFlexibleAttempts = 2;
+    [Min(0)] public int GraphFlexibleArcSearchLimit = 384;
+    [Range(1,8)] public int GraphFlexibleAlternatives = 4;
+    public bool GraphPreferHighArcs = true;
+    public const int GraphPlacementVersion = 10;
     public const int GraphCollisionOptimizationRevision = 3;
 
     // Physics-only templates, scoped to one generation attempt. They can
@@ -81,6 +86,20 @@ public partial class RoomMaker
     // for supplementary terrain after compaction. Never survives coordinate
     // translation. Supplementary temporary solids are removed in finally.
     // Jump result memoization remains mandatory-search only.
+    // One required directed connection per protected arc slot.
+    private sealed class GraphArcBinding
+    {
+        public Platform From,To;
+        public bool Internal;
+        public RoomTerrainGeometry.Surface A,B;
+        public List<JumpArc> Alternatives;
+    }
+    private struct GraphArcChange
+    {
+        public int Slot;
+        public JumpArc Old,Next;
+    }
+
     private sealed class GraphCollisionState
     {
         public readonly Dictionary<Vector2Int,int> Solids=new Dictionary<Vector2Int,int>();
@@ -90,6 +109,9 @@ public partial class RoomMaker
         // Allocated only for the mandatory ChordedRing search. One entry
         // per protected arc, including anchor-internal arcs (owner -1).
         public List<int> ArcOwners;
+        public List<GraphArcBinding> ArcBindings;
+        public readonly Dictionary<Platform,List<GraphArcChange>> ArcUndo=
+            new Dictionary<Platform,List<GraphArcChange>>();
         public Dictionary<Vector2Int,List<int>> OwnerCells;
         public readonly HashSet<int> BlockingOwners=new HashSet<int>();
         public readonly Stack<int> Parents=new Stack<int>();
@@ -339,8 +361,12 @@ public partial class RoomMaker
         int safeRise = MaximumSafeRise();
         int landingWidth = Mathf.CeilToInt(PlayerWidth + 2f * CollisionMargin) + 2;
         int attempts = Mathf.Clamp(GraphPlacementAttempts, 1, 5);
-        for (int attempt = 0; attempt < attempts; attempt++)
+        int flexibleAttempts=GraphOptimizeCollision&&GraphRouteRecovery&&GraphFlexibleRecovery?
+            Mathf.Clamp(GraphFlexibleAttempts,0,3):0;
+        // Exhaust the original sequence before attempting flexible rescue.
+        for (int attempt = 0; attempt < attempts+flexibleAttempts; attempt++)
         {
+            int flexibleStage=attempt<attempts?0:attempt-attempts+1;
             graphMotion=null;
             ResetGraphPlacement();
             long phaseStart=Stopwatch.GetTimestamp();
@@ -375,8 +401,9 @@ public partial class RoomMaker
             // extend downward as freely as upper ones can extend upward.
             Mapsize = new Vector2Int(extent * 2, extent * 2 + TopEmptyMargin);
             LastGraphDiagnostic.ShapeTicks+=Stopwatch.GetTimestamp()-phaseStart;
-            currentGraphReport=new RoomGraphPlatformPlacer.Report();
+            currentGraphReport=new RoomGraphPlatformPlacer.Report{FlexibleStage=flexibleStage};
             LastGraphDiagnostic.Attempts.Add(currentGraphReport);
+            if(flexibleStage>0)currentGraphReport.JobFailures.Add($"flexible rescue stage={flexibleStage} seedAttempt={attempt}");
             if(GraphOptimizeCollision&&GraphOptimizeJumpMotion)graphMotion=new JumpMotionCache();
             var marks = new Dictionary<Platform, int>();
             bool success;
@@ -385,13 +412,14 @@ public partial class RoomMaker
             string placementReason;
             graphCollision=GraphOptimizeCollision?new GraphCollisionState():null;
             bool ownerRecovery=graphCollision!=null&&GraphRouteRecovery&&GraphProtectedOwnerRecovery&&
-                graph.Topology==RoomTopologyType.ChordedRing;
+                (graph.Topology==RoomTopologyType.ChordedRing||flexibleStage>0);
             if(ownerRecovery)
             {
                 graphCollision.ArcOwners=new List<int>();
                 graphCollision.OwnerCells=new Dictionary<Vector2Int,List<int>>();
             }
-            if(graphCollision!=null&&GraphCacheJumpResults)
+            if(flexibleStage>0)graphCollision.ArcBindings=new List<GraphArcBinding>();
+            if(graphCollision!=null&&GraphCacheJumpResults&&flexibleStage==0)
                 graphCollision.JumpResults=new Dictionary<(int,Platform,Vector2Int,Platform,Vector2Int,int,int,int,int,int,int),(bool,JumpArc)>();
             try
             {
@@ -409,7 +437,7 @@ public partial class RoomMaker
                 GraphRouteRecovery?Mathf.Clamp(GraphRouteRecoveryPasses,0,4):0,
                 Mathf.Clamp(GraphRouteRecoveryChecks,0,20000),
                 ownerRecovery?Mathf.Clamp(GraphProtectedOwnerPasses,0,3):0,
-                Mathf.Clamp(GraphProtectedOwnerChecks,0,20000),out checks,
+                Mathf.Clamp(GraphProtectedOwnerChecks,0,20000),flexibleStage,out checks,
                 out physicalRoutes, out placementReason);
             }
             finally { graphCollision=null; }
@@ -454,6 +482,7 @@ public partial class RoomMaker
                 continue;
             }
             data.graphPlacementAttempt = attempt;
+            currentGraphReport.FlexibleRoomSuccess=flexibleStage>0;
             data.graphPlacementFailure = null;
             extraRouteCount = graph.Edges.Count - graph.Nodes.Count + 1;
             floorRecoveryLinks = 1;
@@ -470,14 +499,131 @@ public partial class RoomMaker
         return false;
     }
 
+    private bool FlexibleArcs => graphCollision!=null&&graphCollision.ArcBindings!=null;
+
+    private bool FindGraphArc(Platform from,Platform to,out JumpArc arc)
+    {
+        if(!FlexibleArcs||!GraphPreferHighArcs)return TryFindJump(from,to,out arc);
+        foreach(var a in RoomTerrainGeometry.Surfaces(from))
+        foreach(var b in RoomTerrainGeometry.Surfaces(to))
+            if(TrySurfaceJumpUncached(from,a,to,b,out arc,true))return true;
+        arc=default(JumpArc);return false;
+    }
+
+    private float GraphArcPeak(JumpArc a)
+    {
+        float apex=a.jumpVelocity/a.gravity;
+        float first=Mathf.Min(apex,a.secondJumpTime>=0?a.secondJumpTime:a.duration);
+        float height=a.jumpVelocity*first-.5f*a.gravity*first*first;
+        if(a.secondJumpTime>=0)
+        {
+            float t=a.secondJumpTime,second=Mathf.Min(apex,a.duration-t);
+            height=Mathf.Max(height,a.jumpVelocity*t-.5f*a.gravity*t*t+
+                a.jumpVelocity*second-.5f*a.gravity*second*second);
+        }
+        return a.startFeetY+height;
+    }
+
+    // A bounded witness pool is a hint, never a proof of current clearance.
+    // Every reused arc must pass the exact current solid index again.
+    private bool FindReplacementArc(int slot,out JumpArc arc)
+    {
+        var binding=graphCollision.ArcBindings[slot];
+        if(binding.Alternatives==null)binding.Alternatives=new List<JumpArc>();
+        var pool=binding.Alternatives;
+        bool found=false;arc=default(JumpArc);
+        float best=float.NegativeInfinity;
+        foreach(var option in pool)
+        {
+            float score=GraphPreferHighArcs?GraphArcPeak(option):0f;
+            if(found&&score<=best)continue;
+            if(!JumpIsClear(option,binding.From,binding.To,null))continue;
+            arc=option;best=score;found=true;
+        }
+        if(found){currentGraphReport.FlexibleAlternativeHits++;return true;}
+        if(currentGraphReport.FlexibleArcSearches>=Mathf.Clamp(GraphFlexibleArcSearchLimit,0,20000))
+        {currentGraphReport.FlexibleLimitRejects++;return false;}
+        currentGraphReport.FlexibleArcSearches++;
+        var options=new List<JumpArc>();
+        int limit=Mathf.Clamp(GraphFlexibleAlternatives,1,8);
+        if(binding.Internal)
+            TrySurfaceJumpUncached(binding.From,binding.A,binding.To,binding.B,out arc,GraphPreferHighArcs,options,limit);
+        else
+        {
+            foreach(var a in RoomTerrainGeometry.Surfaces(binding.From))
+            {
+                foreach(var b in RoomTerrainGeometry.Surfaces(binding.To))
+                {
+                    TrySurfaceJumpUncached(binding.From,a,binding.To,b,out arc,GraphPreferHighArcs,options,limit);
+                    if(options.Count>=limit)break;
+                }
+                if(options.Count>=limit)break;
+            }
+        }
+        if(options.Count==0)return false;
+        arc=options[0];
+        foreach(var option in options)
+            if(GraphPreferHighArcs&&GraphArcPeak(option)>GraphArcPeak(arc))arc=option;
+        pool.Clear();
+        pool.Add(arc);
+        if(limit>1)pool.Add(protectedJumps[slot]);
+        foreach(var option in options)
+        {
+            if(pool.Count>=limit)break;
+            if(!pool.Contains(option))pool.Add(option);
+        }
+        return true;
+    }
+
+    private bool PrepareGraphArcChanges(Platform candidate,out List<GraphArcChange> changes)
+    {
+        changes=new List<GraphArcChange>();
+        var index=graphCollision;
+        RectInt box=candidate.Bounds;
+        var slots=new List<int>();
+        // ArcCells were synchronized by BlocksProtectedJump; they use
+        // precisely the existing sampled body-tile collision contract.
+        for(int slot=0;slot<index.ArcCells.Count;slot++)
+        {
+            foreach(var cell in index.ArcCells[slot])
+            {
+                if(!box.Contains(cell)||!PlatformHasTile(candidate,cell.x,cell.y))continue;
+                slots.Add(slot);break;
+            }
+        }
+        if(slots.Count==0)return false;
+        currentGraphReport.FlexibleConflictCandidates++;
+        IndexPlatform(candidate,1);
+        try
+        {
+            foreach(int slot in slots)
+            {
+                if(!FindReplacementArc(slot,out JumpArc next))return false;
+                changes.Add(new GraphArcChange{Slot=slot,Old=protectedJumps[slot],Next=next});
+            }
+            return true;
+        }
+        finally {IndexPlatform(candidate,-1);}
+    }
+
+    private void ApplyGraphArcChanges(List<GraphArcChange> changes,bool restore)
+    {
+        if(changes==null||changes.Count==0)return;
+        // Preserve the suffix-based owner-index ordering contract.
+        TrimProtectedIndex(changes[0].Slot);
+        foreach(var change in changes)
+            protectedJumps[change.Slot]=restore?change.Old:change.Next;
+    }
+
     private bool AcceptGraphPlatform(Platform p, List<Platform> neighbours,
         Dictionary<Platform,int> marks)
     {
         if (!IsInsideRoom(p)){currentGraphReport.BoundsRejects++;return false;}
         long stamp=Stopwatch.GetTimestamp();
-        bool blocked=BlocksProtectedJump(p);
+        bool flexible=FlexibleArcs;
+        bool blocked=BlocksProtectedJump(p,!flexible);
         currentGraphReport.ProtectedTicks+=Stopwatch.GetTimestamp()-stamp;
-        if (blocked){currentGraphReport.ProtectedRejects++;return false;}
+        if (blocked&&!flexible){currentGraphReport.ProtectedRejects++;return false;}
         RectInt b = p.Bounds;
         int h = Mathf.CeilToInt(PlayerHeight + CollisionMargin);
         int w = Mathf.CeilToInt(PlayerWidth * .5f + CollisionMargin);
@@ -486,22 +632,43 @@ public partial class RoomMaker
             if (b.Overlaps(other.Bounds)){currentGraphReport.ClearanceRejects++;return false;}
 
         var arcs = new List<JumpArc>();
+        var bindings=flexible?new List<GraphArcBinding>():null;
+        List<GraphArcChange> changes=null;
         stamp=Stopwatch.GetTimestamp();
         try
         {
-            if (!CollectInternalArcs(p, arcs)){currentGraphReport.JumpRejects++;return false;}
+            if (!CollectInternalArcs(p, arcs,bindings)){currentGraphReport.JumpRejects++;return false;}
             foreach (var other in neighbours)
             {
-                if (!TryFindJump(other, p, out JumpArc forward) ||
-                    !TryFindJump(p, other, out JumpArc reverse)){currentGraphReport.JumpRejects++;return false;}
+                if (!FindGraphArc(other, p, out JumpArc forward) ||
+                    !FindGraphArc(p, other, out JumpArc reverse)){currentGraphReport.JumpRejects++;return false;}
                 arcs.Add(forward); arcs.Add(reverse);
+                if(bindings!=null)
+                {
+                    bindings.Add(new GraphArcBinding{From=other,To=p});
+                    bindings.Add(new GraphArcBinding{From=p,To=other});
+                }
+            }
+            if(blocked&&!PrepareGraphArcChanges(p,out changes))
+            {
+                if(graphCollision.OwnerCells!=null)RecordProtectedOwners(p);
+                currentGraphReport.ProtectedRejects++;
+                return false;
             }
         }
         finally { currentGraphReport.JumpTicks+=Stopwatch.GetTimestamp()-stamp; }
         marks.Add(p, protectedJumps.Count);
         AddPlatform(p, true);
         IndexPlatform(p,1);
+        if(changes!=null&&changes.Count>0)
+        {
+            ApplyGraphArcChanges(changes,false);
+            graphCollision.ArcUndo.Add(p,changes);
+            currentGraphReport.FlexibleAcceptedCandidates++;
+            currentGraphReport.FlexibleArcReplacements+=changes.Count;
+        }
         protectedJumps.AddRange(arcs);
+        if(bindings!=null)graphCollision.ArcBindings.AddRange(bindings);
         StampGraphArcOwners();
         return true;
     }
@@ -513,10 +680,15 @@ public partial class RoomMaker
         long stamp=Stopwatch.GetTimestamp();
         try
         {
-            if (!TryFindJump(a,b,out JumpArc forward) ||
-                !TryFindJump(b,a,out JumpArc reverse)){currentGraphReport.JumpRejects++;return false;}
+            if (!FindGraphArc(a,b,out JumpArc forward) ||
+                !FindGraphArc(b,a,out JumpArc reverse)){currentGraphReport.JumpRejects++;return false;}
             protectedJumps.Add(forward);
             protectedJumps.Add(reverse);
+            if(FlexibleArcs)
+            {
+                graphCollision.ArcBindings.Add(new GraphArcBinding{From=a,To=b});
+                graphCollision.ArcBindings.Add(new GraphArcBinding{From=b,To=a});
+            }
             StampGraphArcOwners();
             return true;
         }
@@ -626,6 +798,8 @@ public partial class RoomMaker
         TrimProtectedIndex(mark);
         var owners=graphCollision?.ArcOwners;
         if(owners!=null&&owners.Count>mark)owners.RemoveRange(mark,owners.Count-mark);
+        var bindings=graphCollision?.ArcBindings;
+        if(bindings!=null&&bindings.Count>mark)bindings.RemoveRange(mark,bindings.Count-mark);
         protectedJumps.RemoveRange(mark,protectedJumps.Count-mark);
     }
 
@@ -634,6 +808,12 @@ public partial class RoomMaker
         int from = marks[p];
         TrimGraphArcs(from);
         IndexPlatform(p,-1);
+        if(FlexibleArcs&&graphCollision.ArcUndo.TryGetValue(p,out var changes))
+        {
+            ApplyGraphArcChanges(changes,true);
+            graphCollision.ArcUndo.Remove(p);
+            currentGraphReport.FlexibleArcRestores+=changes.Count;
+        }
         marks.Remove(p);
         platforms.Remove(p);
         mainPath.Remove(p);
@@ -641,7 +821,7 @@ public partial class RoomMaker
         platformPositions.RemoveAt(platformPositions.Count - 1);
     }
 
-    private bool CollectInternalArcs(Platform p, List<JumpArc> arcs)
+    private bool CollectInternalArcs(Platform p, List<JumpArc> arcs,List<GraphArcBinding> bindings=null)
     {
         var surfaces = RoomTerrainGeometry.Surfaces(p);
         float bodySpan = PlayerWidth + 2f * CollisionMargin;
@@ -649,9 +829,21 @@ public partial class RoomMaker
             if (s.Width <= bodySpan) return false;
         for (int i = 1; i < surfaces.Count; i++)
         {
-            if (!TrySurfaceJump(p, surfaces[i-1], p, surfaces[i], out JumpArc forward) ||
-                !TrySurfaceJump(p, surfaces[i], p, surfaces[i-1], out JumpArc reverse)) return false;
+            JumpArc forward,reverse;
+            bool high=bindings!=null&&GraphPreferHighArcs;
+            if(high)
+            {
+                if(!TrySurfaceJumpUncached(p,surfaces[i-1],p,surfaces[i],out forward,true)||
+                    !TrySurfaceJumpUncached(p,surfaces[i],p,surfaces[i-1],out reverse,true))return false;
+            }
+            else if (!TrySurfaceJump(p, surfaces[i-1], p, surfaces[i], out forward) ||
+                !TrySurfaceJump(p, surfaces[i], p, surfaces[i-1], out reverse)) return false;
             arcs.Add(forward); arcs.Add(reverse);
+            if(bindings!=null)
+            {
+                bindings.Add(new GraphArcBinding{From=p,To=p,Internal=true,A=surfaces[i-1],B=surfaces[i]});
+                bindings.Add(new GraphArcBinding{From=p,To=p,Internal=true,A=surfaces[i],B=surfaces[i-1]});
+            }
         }
         return true;
     }

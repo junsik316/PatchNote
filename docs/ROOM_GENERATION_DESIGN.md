@@ -475,3 +475,15 @@ v8 사용자 실측(결과 캐시 OFF 기준): 1000방 정상 980, fallback 20, 
 - 실제 보호 타일 충돌이 발생한 후보에서 모든 충돌 소유자를 수집하고 후보당 소유자별 1표. 현재 job/고정 앵커/이미 resolved된 이전 job을 구분. 이전 job 중 최다 표(동률이면 가장 이른 배치 순서)를 선택. 로그는 실제 소유 Job/Route/Kind/Order와 표 수. 이것은 관측된 제약 충돌 빈도이며 전역적 실패 원인의 증명은 아니다.
 - 기존 v8 순차 복구를 그대로 실행한 후에도 실패할 때만 추가 소유자 복구를 수행. 해당 소유자의 체크포인트부터 실패 구간까지 suffix를 역순으로 롤백하고 새로운 결정적 후보/경로 변형으로 재탐색. 최대 2회/회당 추가 1200 검사, 이전 resolved 소유자가 없으면 추가 복구 종료. 기본 v8 총 예산 3600+2400=6000 상한/배치 시도(설정에 따름). 독립 경로만 선택 삭제하거나 보호 궤적을 무시/교체하지 않는다. 최종 그래프/물리 검증 유지. 기존 v8 성공 경로를 바꾸지 않는 것이 설계 의도이며 실측 회귀 확인 필요.
 - 진단 owner tracked rejects/owner votes/owner rollbacks/owner checks/owner recovered searches 및 실패 구간별 protected owners와 선택한 blockerJob. owner votes는 다중 소유 때문에 reject보다 클 수 있다. recovered searches는 방 성공이 아닌 경로 탐색 단계 성공. Capture v8 failure baseline (1000)은 v8 복구 ON, 소유자 복구 OFF, 결과 캐시 OFF로 별도 Library 파일에 저장. Replay v8 failure baseline 또는 기존 v8 최신 실패 파일을 Replay latest failed rooms로 검사하고 이후 1000방 회귀 테스트. Unity 실행 미검증.
+
+
+### 31. v8.2 연결 가능성 보호와 후기 복구 (코드 반영, Unity 검증 대기)
+
+사용자 v8.1 실패 재생: v8 기준 20개 중 2 정상, 18 fallback, 0 error/skipped. 전체 1000회 결과 미확인. 1117887714는 두 번째 시도의 owner pass에서 성공; -777409318은 앵커 내부와 Chord 보호 궤적이 반복 충돌하고 전체 검사 예산이 남아도 job/variant 제한으로 실패; -511433259 Convergence는 Hub 접근 집중 가설(실제 소유자 진단 필요).
+
+- GraphPlacementVersion 10(개발명 v8.2). v8.1의 모든 원래 시도(최종 floor/graph 검증 포함)를 먼저 완료한다. 모두 실패한 방만 GraphFlexibleRecovery의 추가 시도(기본 2회, 최대 3회)에 진입. 각 시도는 새 앵커/지형 시드, 원래 필수 그래프 및 기본 물리 기준 유지. 추가 시도에서는 모든 topology에 소유자 추적 적용 가능. 일반 성공 방의 지형 및 점프 선택 순서는 유지하는 설계. 결과 캐시 비활성 기본 유지, 후기 복구에서는 강제 비활성.
+- 연결은 방향별로 보호한다. 기존 valid arc 슬롯에 정확한 내부 surface pair 또는 외부 from/to 플랫폼을 바인딩. 후보가 막는 기존 arc를 실제 body tile로 식별. 후보를 고체 index에 임시 등록하고 각 영향받은 연결을 현재 전체 고체 지형에서 재검증. 최대 4개(설정 1~8)의 검증된 대안 저장, 모드당 1개로 다양화, 재사용 전 항상 실제 충돌 검사. 대안이 모두 막히면 기존 solver로 제한된 추가 탐색(기본 384회/추가 시도, 후보가 아닌 방향 연결 탐색 호출 수). 위치 교집합 자체를 하드 보호하지 않고 현재 살아 있는 유효 witness만 보호한다. 연속적인 모든 궤적의 합/교집합이나 사전 비트마스크 전수 계산은 구현하지 않는다.
+- 후보 자신의 내부/양방향 연결과 기존의 영향받는 모든 방향이 통과했을 때만 arc 교체 확정. 기존 점프 목록은 지우지 않고 슬롯 교체, 변경 최저 슬롯 이후 보호 인덱스 suffix 무효화/지연 재구축. 각 commit의 이전 arc 기록, LIFO undo에서 arc 슬롯 복원. 후보가 거절되면 활성 arc/index 불변(임시 solid 제거). 앵커 내부도 동일한 교체 대상. 보호 궤적의 소유 Job은 변경 없음. 대안 캐시의 현재 기하 재검증 필수. floor 이동 전 후기 인덱스 폐기, 기존 최종 검증 및 보조 지형의 단일 witness 보호 유지.
+- 후기 복구에서 높은 점프 우선(GraphPreferHighArcs): 원래 apex 근처 2단 점프 시점의 모드를 우선, 낮은 점프까지 탐색. 저장 대안의 실제 peak를 비교. 기존 검증을 약화하지 않는다. 높은 궤적을 보호하는 것과 높은 점프를 강제하는 것은 다름. 노드 난이도에 따라 기본 이동 활용률의 soft score(.40~.75, Door/Hub/Start .35) 추가; 목표는 플레이 테스트용 가설, 하드 난이도 요구사항 아님. Chord를 더 어려운 지름길로 만드는 정량 균형은 후속.
+- 후기에는 구간이 기존 분배 예산의 최대 50%를 추가 차용하되 전체 검사 상한 유지, 최대 variant 8개. 두 번째 후기 시도부터 앵커 중심 기준 1.14배 확장 후 기존 spacing/물리 검증. 이는 새 배치이지 개별 앵커 이동 트랜잭션은 아니다. Hub별 독립 진입 포트 할당 및 충돌 전방 검사 후속.
+- 진단 flex attempts/rooms/conflicts/searches/alternative hits/accepted/replacements/restores/limit rejects. 누적 확정·복원 카운터는 최종 남은 궤적 수가 아님. Capture/Replay v8.1 failure baseline 메뉴로 별도 기준 저장; 기존 v7.2/v8 baseline 및 collision parity에서는 새 기능 비활성. 기존 v8 실패 20개 replay 및 전체 1000 회귀 필요. 1000/1000 정상 목표 유지. Unity 컴파일/실행 미검증.
