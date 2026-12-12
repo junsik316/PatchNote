@@ -14,8 +14,110 @@ public partial class RoomMaker
     [Range(0f,1f)] public float GraphFieldNoiseWeight = .30f;
     [Min(1)] public int GraphStructurePadding = 2;
     [Range(0,3)] public int GraphPreferredLoops = 2;
+    public bool GraphSliceSupplementary = true;
+    [Range(4,32)] public int GraphSliceCellSize = 12;
     public TileBase GraphStructuralTile;
     public TileBase GraphDestructibleTile;
+
+    // Coarse spatial broad phase: complete platform/occupied bounds are
+    // registered in every touched cell, not just their centres.
+    // Stable insertion IDs keep the reference traversal order.
+    private sealed class SupplementarySlices
+    {
+        public sealed class Entry
+        {
+            public RectInt Bounds;
+            public Platform Platform;
+            public bool Reachable;
+        }
+        private readonly int size;
+        private readonly Dictionary<Vector2Int,List<int>> cells=new Dictionary<Vector2Int,List<int>>();
+        private readonly List<Entry> entries=new List<Entry>();
+        private readonly HashSet<int> seen=new HashSet<int>();
+        private readonly List<int> ids=new List<int>();
+        private readonly List<Entry> results=new List<Entry>();
+        private readonly RoomGraphPlatformPlacer.Report report;
+        public readonly Dictionary<Platform,List<RoomTerrainGeometry.Surface>> Surfaces=
+            new Dictionary<Platform,List<RoomTerrainGeometry.Surface>>();
+        public readonly Dictionary<Platform,int> Order=new Dictionary<Platform,int>();
+
+        public SupplementarySlices(int size,RoomGraphPlatformPlacer.Report report)
+        {this.size=Mathf.Max(1,size);this.report=report;}
+        private int Cell(int n)
+        {
+            int q=n/size;
+            return n<0&&n%size!=0?q-1:q;
+        }
+        public void Add(RectInt bounds,Platform p,bool reachable)
+        {
+            int id=entries.Count;
+            entries.Add(new Entry{Bounds=bounds,Platform=p,Reachable=reachable});
+            if(p!=null)
+            {
+                Order.Add(p,id);
+                Surfaces.Add(p,RoomTerrainGeometry.Surfaces(p));
+            }
+            if(bounds.width<=0||bounds.height<=0)return;
+            for(int y=Cell(bounds.yMin);y<=Cell(bounds.yMax-1);y++)
+            for(int x=Cell(bounds.xMin);x<=Cell(bounds.xMax-1);x++)
+            {
+                var key=new Vector2Int(x,y);
+                if(!cells.TryGetValue(key,out var bucket))
+                    cells.Add(key,bucket=new List<int>());
+                bucket.Add(id);
+            }
+        }
+
+        // Returned buffer is valid until the next Query. No nested queries.
+        public List<Entry> Query(RectInt bounds)
+        {
+            seen.Clear();ids.Clear();results.Clear();
+            if(bounds.width>0&&bounds.height>0)
+            {
+                for(int y=Cell(bounds.yMin);y<=Cell(bounds.yMax-1);y++)
+                for(int x=Cell(bounds.xMin);x<=Cell(bounds.xMax-1);x++)
+                    if(cells.TryGetValue(new Vector2Int(x,y),out var bucket))
+                        foreach(int id in bucket)
+                            if(seen.Add(id)&&entries[id].Bounds.Overlaps(bounds))ids.Add(id);
+                ids.Sort();
+                foreach(int id in ids)results.Add(entries[id]);
+            }
+            report.SliceQueries++;
+            report.SliceFullEntries+=entries.Count;
+            report.SliceReturnedEntries+=results.Count;
+            return results;
+        }
+    }
+    private SupplementarySlices graphSlices;
+
+    private RectInt SupplementaryOccupied(Platform p)
+    {
+        RectInt b=p.Bounds;
+        b.yMax+=Mathf.CeilToInt(PlayerHeight+CollisionMargin);
+        return b;
+    }
+    private static RectInt ExpandSlice(RectInt b,int x,int y)
+    {
+        b.xMin-=x;b.xMax+=x;b.yMin-=y;b.yMax+=y;return b;
+    }
+    private RectInt ParentSlice(Platform p)
+    {
+        // SafeHorizontalReach is capped by this designer limit. Every
+        // surface lies within its platform bounds; +1 includes boundaries.
+        int x=Mathf.CeilToInt((float)Mathf.Max(1,MaxJumpDistance)*movement.maxJumpCount)+1;
+        return ExpandSlice(p.Bounds,x,MaximumSafeRise()+1);
+    }
+    private List<RoomTerrainGeometry.Surface> SupplementarySurfaces(Platform p)
+    {
+        if(graphSlices!=null&&graphSlices.Surfaces.TryGetValue(p,out var list))return list;
+        return RoomTerrainGeometry.Surfaces(p);
+    }
+    private void AddSupplementaryPlatform(Platform p)
+    {
+        AddPlatform(p,false);
+        if(graphSlices!=null)graphSlices.Add(SupplementaryOccupied(p),p,true);
+        IndexPlatform(p,1);
+    }
 
     private sealed class FieldCandidate
     {
@@ -46,6 +148,29 @@ public partial class RoomMaker
     private void GenerateGraphSupplementaryTerrain(RoomTerrainGraph graph)
     {
         if(platforms.Count==0 || currentNode==mapTree.GetStartNode()) return;
+        // Coordinates have already been compacted. Never reuse the
+        // mandatory-route index across the floor/compaction translation.
+        try
+        {
+            if(GraphOptimizeCollision&&GraphSliceSupplementary)
+            {
+                graphSlices=new SupplementarySlices(Mathf.Clamp(GraphSliceCellSize,4,32),currentGraphReport);
+                graphCollision=new GraphCollisionState();
+                var reachable=new HashSet<Platform>(reachablePlatforms);
+                foreach(var p in platforms)
+                {
+                    graphSlices.Add(SupplementaryOccupied(p),p,reachable.Contains(p));
+                    IndexPlatform(p,1);
+                }
+                foreach(var b in reservedStructures)graphSlices.Add(b,null,false);
+            }
+            GenerateGraphSupplementaryTerrainCore(graph);
+        }
+        finally {graphSlices=null;graphCollision=null;}
+    }
+
+    private void GenerateGraphSupplementaryTerrainCore(RoomTerrainGraph graph)
+    {
         int top=0;
         foreach(var p in platforms) top=Mathf.Max(top,p.Bounds.yMax);
         int head=Mathf.CeilToInt(PlayerHeight+CollisionMargin);
@@ -102,13 +227,14 @@ public partial class RoomMaker
     {
         const int cell=6;
         int free=0;
-        var occupied=GraphOccupiedBounds();
+        var occupied=graphSlices==null?GraphOccupiedBounds():null;
         for(int y=field.yMin;y<field.yMax;y+=cell)
             for(int x=field.xMin;x<field.xMax;x+=cell)
             {
                 var r=new RectInt(x,y,Mathf.Min(cell,field.xMax-x),Mathf.Min(cell,field.yMax-y));
                 bool clear=true;
-                foreach(var b in occupied) if(r.Overlaps(b)) { clear=false;break; }
+                if(graphSlices!=null)clear=graphSlices.Query(r).Count==0;
+                else foreach(var b in occupied) if(r.Overlaps(b)) { clear=false;break; }
                 if(clear) free+=r.width*r.height;
             }
         return free;
@@ -145,8 +271,9 @@ public partial class RoomMaker
     private bool GraphReachEnvelope(Platform a,Platform b)
     {
         float span=PlayerWidth+2f*CollisionMargin;
-        foreach(var s in RoomTerrainGeometry.Surfaces(a))
-            foreach(var t in RoomTerrainGeometry.Surfaces(b))
+        var targets=SupplementarySurfaces(b);
+        foreach(var s in SupplementarySurfaces(a))
+            foreach(var t in targets)
             {
                 if(s.Width<=span || t.Width<=span) continue;
                 int rise=t.TopY-s.TopY;
@@ -161,7 +288,20 @@ public partial class RoomMaker
     {
         float nearest=float.PositiveInfinity;
         int nearby=0,reach=0;
-        foreach(var b in occupied)
+        if(graphSlices!=null)
+        {
+            // Beyond this cutoff distance the score is saturated and the
+            // density/minimum-distance decisions cannot change.
+            int radius=Mathf.Max(18,DensityMinEdgeDistance)+1;
+            foreach(var e in graphSlices.Query(ExpandSlice(region,radius,radius)))
+            {
+                if(region.Overlaps(e.Bounds))return 0;
+                float d=GraphRectGap(region,e.Bounds);
+                nearest=Mathf.Min(nearest,d);
+                if(d<18f)nearby++;
+            }
+        }
+        else foreach(var b in occupied)
         {
             if(region.Overlaps(b)) return 0;
             float d=GraphRectGap(region,b);
@@ -169,7 +309,16 @@ public partial class RoomMaker
             if(d<18f) nearby++;
         }
         if(nearest<Mathf.Max(1,DensityMinEdgeDistance)) return 0;
-        foreach(var a in reachablePlatforms)
+        if(graphSlices!=null)
+        {
+            foreach(var e in graphSlices.Query(ParentSlice(p)))
+                if(e.Reachable&&GraphNaturalParent(e.Platform)&&GraphReachEnvelope(e.Platform,p))
+                {
+                    reach++;
+                    if(reach>=3)break; // existing weight clamps to 3
+                }
+        }
+        else foreach(var a in reachablePlatforms)
             if(GraphNaturalParent(a) && GraphReachEnvelope(a,p)) reach++;
         if(reach==0) return 0;
         float w=Mathf.Clamp01(GraphFieldNoiseWeight);
@@ -182,7 +331,7 @@ public partial class RoomMaker
         int minWidth,int maxWidth,int height,bool structure)
     {
         var result=new List<FieldCandidate>();
-        var occupied=GraphOccupiedBounds();
+        var occupied=graphSlices==null?GraphOccupiedBounds():null;
         var parents=reachablePlatforms.FindAll(GraphNaturalParent);
         if(parents.Count==0) return result;
         int padding=structure?Mathf.Max(1,GraphStructurePadding):0;
@@ -203,7 +352,7 @@ public partial class RoomMaker
             else
             {
                 var a=parents[rng.Next(parents.Count)];
-                var surfaces=RoomTerrainGeometry.Surfaces(a);
+                var surfaces=SupplementarySurfaces(a);
                 var s=surfaces[rng.Next(surfaces.Count)];
                 int rise=rng.Next(-MaximumSafeRise(),MaximumSafeRise()+1);
                 int gapMax=Mathf.FloorToInt(Mathf.Min(SafeHorizontalReach(rise),SafeHorizontalReach(-rise))
@@ -236,27 +385,46 @@ public partial class RoomMaker
     private bool GraphProtectedWalking(Platform candidate)
     {
         // Preserve all external natural standing strips, not only sampled arcs.
-        foreach(var p in platforms)
+        if(graphSlices!=null)
         {
-            if(!GraphNaturalParent(p)) continue;
-            foreach(var s in RoomTerrainGeometry.Surfaces(p))
-            {
-                if(s.Width<=PlayerWidth+2f*CollisionMargin) continue;
-                var r=Rect.MinMaxRect(s.MinX,s.TopY+1f+CollisionMargin,
-                    s.MaxX,s.TopY+1f+PlayerHeight+CollisionMargin);
-                if(IntersectsPlatform(r,candidate)) return false;
-            }
+            foreach(var e in graphSlices.Query(candidate.Bounds))
+                if(e.Platform!=null&&!GraphWalkingClear(e.Platform,candidate))return false;
+        }
+        else foreach(var p in platforms)
+            if(!GraphWalkingClear(p,candidate))return false;
+        return true;
+    }
+
+    private bool GraphWalkingClear(Platform p,Platform candidate)
+    {
+        if(!GraphNaturalParent(p))return true;
+        foreach(var s in SupplementarySurfaces(p))
+        {
+            if(s.Width<=PlayerWidth+2f*CollisionMargin)continue;
+            var r=Rect.MinMaxRect(s.MinX,s.TopY+1f+CollisionMargin,
+                s.MaxX,s.TopY+1f+PlayerHeight+CollisionMargin);
+            if(IntersectsPlatform(r,candidate))return false;
         }
         return true;
     }
 
     private List<Platform> GraphFieldParents(Platform p)
     {
-        var parents=reachablePlatforms.FindAll(q=>GraphNaturalParent(q)&&GraphReachEnvelope(q,p));
+        List<Platform> parents;
+        if(graphSlices!=null)
+        {
+            parents=new List<Platform>();
+            foreach(var e in graphSlices.Query(ParentSlice(p)))
+                if(e.Reachable&&GraphNaturalParent(e.Platform)&&GraphReachEnvelope(e.Platform,p))
+                    parents.Add(e.Platform);
+        }
+        else parents=reachablePlatforms.FindAll(q=>GraphNaturalParent(q)&&GraphReachEnvelope(q,p));
         parents.Sort((a,b)=>
         {
             int c=Vector2Int.Distance(a.position,p.position).CompareTo(Vector2Int.Distance(b.position,p.position));
-            return c!=0?c:platforms.IndexOf(a).CompareTo(platforms.IndexOf(b));
+            return c!=0?c:graphSlices!=null?
+                graphSlices.Order[a].CompareTo(graphSlices.Order[b]):
+                platforms.IndexOf(a).CompareTo(platforms.IndexOf(b));
         });
         if(parents.Count>8) parents.RemoveRange(8,parents.Count-8);
         return parents;
@@ -284,7 +452,7 @@ public partial class RoomMaker
                 }
                 else if(mainPath.Contains(first)&&mainPath.Contains(parent))
                 {
-                    AddPlatform(p,false);
+                    AddSupplementaryPlatform(p);
                     protectedJumps.Add(forward);protectedJumps.Add(back);
                     protectedJumps.Add(a);protectedJumps.Add(b);
                     loop=true;return true;
@@ -293,7 +461,7 @@ public partial class RoomMaker
             if(!preferLoop&&first!=null) break;
         }
         if(fallback==null)return false;
-        AddPlatform(fallback,false);protectedJumps.Add(f);protectedJumps.Add(r);
+        AddSupplementaryPlatform(fallback);protectedJumps.Add(f);protectedJumps.Add(r);
         return true;
     }
 
@@ -331,12 +499,19 @@ public partial class RoomMaker
             if(!clear)continue;
             var parents=GraphFieldParents(host);
             int oldCount=platforms.Count;
-            platforms.Add(host);platforms.AddRange(pieces);
             var arcs=new List<JumpArc>();
             bool linked=false;
+            int indexed=0;
+            try
+            {
+            platforms.Add(host);IndexPlatform(host,1);indexed++;
+            foreach(var piece in pieces)
+            {
+                platforms.Add(piece);IndexPlatform(piece,1);indexed++;
+            }
             foreach(var parent in parents)
             {
-                foreach(var s in RoomTerrainGeometry.Surfaces(parent))
+                foreach(var s in SupplementarySurfaces(parent))
                 {
                     if(!TrySurfaceJump(parent,s,host,entry,out JumpArc a)||
                         !TrySurfaceJump(host,entry,parent,s,out JumpArc b))continue;
@@ -354,12 +529,19 @@ public partial class RoomMaker
                     if(p.generatedBlockKind==GeneratedBlockKind.Structural)
                     {arcs.Add(a);arcs.Add(b);}
                 }
-            platforms.RemoveRange(oldCount,platforms.Count-oldCount);
+            }
+            finally
+            {
+                for(int i=indexed-1;i>=0;i--)IndexPlatform(platforms[oldCount+i],-1);
+                platforms.RemoveRange(oldCount,platforms.Count-oldCount);
+            }
             if(!linked)continue;
             host.structureGroup=group;host.structureKind=kind;host.structureFootprint=c.Region;
-            AddPlatform(host,false);
-            foreach(var p in pieces)AddPlatform(p,false);
-            reservedStructures.Add(c.Region);protectedJumps.AddRange(arcs);
+            AddSupplementaryPlatform(host);
+            foreach(var p in pieces)AddSupplementaryPlatform(p);
+            reservedStructures.Add(c.Region);
+            if(graphSlices!=null)graphSlices.Add(c.Region,null,false);
+            protectedJumps.AddRange(arcs);
             // Reward placement deliberately omitted here: existing item
             // placement assumes the host centre is free, and runs later.
             return true;

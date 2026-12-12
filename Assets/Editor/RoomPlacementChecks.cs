@@ -47,6 +47,7 @@ public static class RoomPlacementChecks
         public long CacheHits,CacheMisses,IndexedArcs;
         public long MotionHits,MotionMisses,LandingHits,LandingMisses,ReachHits,ReachMisses,
             DuplicateEndpoints,MotionArcs,MotionBuilt,MotionUsed;
+        public long SliceQueries,SliceFull,SliceReturned;
         public void Add(RoomGraphPlatformPlacer.Report r)
         {
             Attempts++;Regions+=r.Regions;Jobs+=r.Jobs;Relaxed+=r.RelaxedJobs;
@@ -60,8 +61,9 @@ public static class RoomPlacementChecks
             ReachHits+=r.ReachCacheHits;ReachMisses+=r.ReachCacheMisses;
             DuplicateEndpoints+=r.DuplicateEndpoints;MotionArcs+=r.MotionArcTrials;
             MotionBuilt+=r.MotionSamplesBuilt;MotionUsed+=r.MotionSamplesUsed;
+            SliceQueries+=r.SliceQueries;SliceFull+=r.SliceFullEntries;SliceReturned+=r.SliceReturnedEntries;
         }
-        public string Summary()=> $"attempts={Attempts} mean regions={Regions/(double)Math.Max(1,Attempts):F1} mean union={Area/(double)Math.Max(1,Attempts):F1} tiles² area ratio={RateLong(Area,Plan):F2}% overlap={RateLong(Overlap,Area):F2}% released={RateLong(Released,Area):F2}% relaxed jobs={Relaxed}/{Jobs} samples={Samples} reservation rejects={Rejects} penalties={Penalties} reach-pruned positions={Reach} collision-pruned positions={Collision} commit rejects={Commit} (protected={Protected}, jump={Jump}, bounds={Bounds}, clearance={Clearance}) jump cache={CacheHits}/{CacheHits+CacheMisses} ({RateLong(CacheHits,CacheHits+CacheMisses):F2}%) indexed arcs={IndexedArcs} | motion cache={MotionHits}/{MotionHits+MotionMisses} ({RateLong(MotionHits,MotionHits+MotionMisses):F2}%) landing cache={LandingHits}/{LandingHits+LandingMisses} reach cache={ReachHits}/{ReachHits+ReachMisses} duplicate endpoints={DuplicateEndpoints} motion arcs={MotionArcs} samples built/used={MotionBuilt}/{MotionUsed}";
+        public string Summary()=> $"attempts={Attempts} mean regions={Regions/(double)Math.Max(1,Attempts):F1} mean union={Area/(double)Math.Max(1,Attempts):F1} tiles² area ratio={RateLong(Area,Plan):F2}% overlap={RateLong(Overlap,Area):F2}% released={RateLong(Released,Area):F2}% relaxed jobs={Relaxed}/{Jobs} samples={Samples} reservation rejects={Rejects} penalties={Penalties} reach-pruned positions={Reach} collision-pruned positions={Collision} commit rejects={Commit} (protected={Protected}, jump={Jump}, bounds={Bounds}, clearance={Clearance}) jump cache={CacheHits}/{CacheHits+CacheMisses} ({RateLong(CacheHits,CacheHits+CacheMisses):F2}%) indexed arcs={IndexedArcs} | motion cache={MotionHits}/{MotionHits+MotionMisses} ({RateLong(MotionHits,MotionHits+MotionMisses):F2}%) landing cache={LandingHits}/{LandingHits+LandingMisses} reach cache={ReachHits}/{ReachHits+ReachMisses} duplicate endpoints={DuplicateEndpoints} motion arcs={MotionArcs} samples built/used={MotionBuilt}/{MotionUsed} | slices queries={SliceQueries} returned/full={SliceReturned}/{SliceFull} ({RateLong(SliceReturned,SliceFull):F2}%)";
         private static double RateLong(long a,long b)=>b==0?0:100.0*a/b;
     }
 
@@ -80,13 +82,17 @@ public static class RoomPlacementChecks
     public static void Run1000() => Run(1000);
 
     [MenuItem("PatchNote/Diagnostics/Compare collision implementations (100)")]
-    public static void CompareCollision100()=>CompareCollision(false);
+    public static void CompareCollision100()=>CompareCollision(0);
 
     [MenuItem("PatchNote/Diagnostics/Compare v7 and motion optimization (100)")]
-    public static void CompareMotion100()=>CompareCollision(true);
+    public static void CompareMotion100()=>CompareCollision(1);
 
-    private static void CompareCollision(bool motionOnly)
+    [MenuItem("PatchNote/Diagnostics/Compare supplementary slicing (100)")]
+    public static void CompareSlices100()=>CompareCollision(2);
+
+    private static void CompareCollision(int mode)
     {
+        bool motionOnly=mode==1,sliceOnly=mode==2;
         var source=FindSource();
         if(EditorApplication.isPlayingOrWillChangePlaymode||source==null||
             source.mapTree==null||source.mapManager==null||!source.UseGraphTerrainGeneration)
@@ -109,15 +115,17 @@ public static class RoomPlacementChecks
                     if(node.type==MapTree.NodeType.boss||total>=100)continue;
                     if(EditorUtility.DisplayCancelableProgressBar("Collision parity",total+"/100",total/100f))
                         return;
-                    maker.GraphOptimizeCollision=motionOnly;
-                    maker.GraphOptimizeJumpMotion=false;
+                    maker.GraphOptimizeCollision=motionOnly||sliceOnly;
+                    maker.GraphOptimizeJumpMotion=sliceOnly;
                     maker.GraphCacheJumpResults=motionOnly;
+                    maker.GraphSliceSupplementary=false;
                     long stamp=Stopwatch.GetTimestamp();
                     var reference=maker.GenerateRoomForDiagnostics(node);
                     oldTicks+=Stopwatch.GetTimestamp()-stamp;
                     maker.GraphOptimizeCollision=true;
                     maker.GraphOptimizeJumpMotion=true;
                     maker.GraphCacheJumpResults=false;
+                    maker.GraphSliceSupplementary=sliceOnly;
                     stamp=Stopwatch.GetTimestamp();
                     var optimized=maker.GenerateRoomForDiagnostics(node);
                     newTicks+=Stopwatch.GetTimestamp()-stamp;
@@ -133,7 +141,7 @@ public static class RoomPlacementChecks
         finally
         {
             EditorUtility.ClearProgressBar();UnityEngine.Object.DestroyImmediate(go);
-            Debug.Log($"[CollisionParity] mode={(motionOnly?"v7 vs v7.1":"reference vs v7.1")} rooms={total} mismatches={mismatch} reference={oldTicks*1000.0/Stopwatch.Frequency/Math.Max(1,total):F2}ms optimized={newTicks*1000.0/Stopwatch.Frequency/Math.Max(1,total):F2}ms (mean, same seeds)");
+            Debug.Log($"[CollisionParity] mode={(sliceOnly?"v7.1 vs v7.2 slicing":motionOnly?"v7 vs v7.1":"reference vs v7.1")} rooms={total} mismatches={mismatch} reference={oldTicks*1000.0/Stopwatch.Frequency/Math.Max(1,total):F2}ms optimized={newTicks*1000.0/Stopwatch.Frequency/Math.Max(1,total):F2}ms (mean, same seeds)");
         }
     }
 
@@ -236,7 +244,7 @@ public static class RoomPlacementChecks
             maker.LogRoomGeneration = false;
             // No renderer references should be used by the shared data path.
             maker.tilemap = null; maker.tileset = null; maker.doorPrefab = null;
-            Debug.Log($"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion}, anchor iterations={maker.GraphAnchorRelaxIterations}, reservations={maker.GraphReserveJumpSpaces}, penalty={maker.GraphReservationPenalty}, snapshots={maker.GraphCaptureDebugSnapshot}, optimized collision={maker.GraphOptimizeCollision}, optimization revision={RoomMaker.GraphCollisionOptimizationRevision}, motion templates={maker.GraphOptimizeJumpMotion}, result cache={maker.GraphCacheJumpResults}");
+            Debug.Log($"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion}, anchor iterations={maker.GraphAnchorRelaxIterations}, reservations={maker.GraphReserveJumpSpaces}, penalty={maker.GraphReservationPenalty}, snapshots={maker.GraphCaptureDebugSnapshot}, optimized collision={maker.GraphOptimizeCollision}, optimization revision={RoomMaker.GraphCollisionOptimizationRevision}, motion templates={maker.GraphOptimizeJumpMotion}, result cache={maker.GraphCacheJumpResults}, supplementary slicing={maker.GraphSliceSupplementary}, slice size={maker.GraphSliceCellSize}");
             for (int world = 0; all.Total < requested && !cancelled; world++)
             {
                 int stage = 1 + world % 3;

@@ -21,7 +21,7 @@ public partial class RoomMaker
     public bool GraphOptimizeJumpMotion = true;
     public bool GraphCacheJumpResults = false;
     public const int GraphPlacementVersion = 7;
-    public const int GraphCollisionOptimizationRevision = 2;
+    public const int GraphCollisionOptimizationRevision = 3;
 
     // Physics-only templates, scoped to one generation attempt. They can
     // survive geometry rollback/translation because absolute start height
@@ -71,10 +71,10 @@ public partial class RoomMaker
         return count;
     }
 
-    // Active ONLY inside the fixed-coordinate mandatory route search.
-    // Floor translation, compacting, supplementary terrain and legacy
-    // mutations never use this state. Every placed platform is immutable
-    // until removed; unplaced candidate positions are part of the key.
+    // Active in fixed-coordinate mandatory search or separately rebuilt
+    // for supplementary terrain after compaction. Never survives coordinate
+    // translation. Supplementary temporary solids are removed in finally.
+    // Jump result memoization remains mandatory-search only.
     private sealed class GraphCollisionState
     {
         public readonly Dictionary<Vector2Int,int> Solids=new Dictionary<Vector2Int,int>();
