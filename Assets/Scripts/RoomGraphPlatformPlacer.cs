@@ -536,7 +536,7 @@ public static class RoomGraphPlatformPlacer
             bool anchored=PlaceAnchors();report.AnchorTicks+=Stopwatch.GetTimestamp()-anchorStart;
             if(!anchored)return false;
             BuildReservations();
-            for(int i=0;i<g.Routes.Count;i++)Routes.Add(new List<RoomMaker.Platform>());
+            for(int j=0;j<g.Routes.Count;j++)Routes.Add(new List<RoomMaker.Platform>());
             var used=new int[g.Routes.Count];
             var checkpoints=new Checkpoint[jobs.Count];
             int i=0;
