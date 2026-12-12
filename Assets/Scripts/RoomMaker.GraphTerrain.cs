@@ -9,7 +9,7 @@ public partial class RoomMaker
     [Min(1)] public int GraphMinDoorSpacing = 18;
     [Range(1, 5)] public int GraphPlacementAttempts = 3;
     [Min(100)] public int GraphPlacementChecks = 1800;
-    public const int GraphPlacementVersion = 1;
+    public const int GraphPlacementVersion = 2;
 
     private void ResetGraphPlacement()
     {
@@ -86,7 +86,8 @@ public partial class RoomMaker
                     slots[n.Id].Count * 4 + 4;
                 var p = RoomTerrainGeometry.Generate(n, attempt,
                     NormalPlatformMinWidth, NormalPlatformMaxWidth, DoorPlatformWidth,
-                    StartPlatformWidth, landingWidth, safeRise, encounterWidth);
+                    StartPlatformWidth, landingWidth, safeRise, encounterWidth,
+                    CarvingStrength, CarvingNoiseScale, SolidTopLayers);
                 if (n.Role == TerrainNodeRole.Door)
                     p.targetNode = currentNode.connections[n.DoorIndex];
                 if (slots[n.Id].Count > 0)
@@ -139,6 +140,7 @@ public partial class RoomMaker
             data.graphPlacementFailure = null;
             extraRouteCount = graph.Edges.Count - graph.Nodes.Count + 1;
             floorRecoveryLinks = 1;
+            if (UseGraphSupplementaryTerrain) GenerateGraphSupplementaryTerrain(graph);
             if (LogRoomGeneration)
                 Debug.Log($"[RoomGraph] seed={graph.Seed} topology={graph.Topology} attempt={attempt} checks={checks}", this);
             return true;
