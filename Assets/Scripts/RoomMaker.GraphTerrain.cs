@@ -10,7 +10,8 @@ public partial class RoomMaker
     [Range(1, 5)] public int GraphPlacementAttempts = 3;
     [Min(100)] public int GraphPlacementChecks = 1800;
     [Range(0, 16)] public int GraphMaxRouteBridges = 8;
-    public const int GraphPlacementVersion = 3;
+    [Range(8, 128)] public int GraphAnchorRelaxIterations = 64;
+    public const int GraphPlacementVersion = 4;
 
     private void ResetGraphPlacement()
     {
@@ -102,20 +103,30 @@ public partial class RoomMaker
             // Finite search envelope is a computational budget, not the final room size.
             int extent = (shapes.Length + 2) *
                 (widest + Mathf.CeilToInt(SafeHorizontalReach(0f)) + PlatformMargin + 8);
-            Mapsize = new Vector2Int(extent * 2, (shapes.Length + 3) *
-                (safeRise + widest + 8) + TopEmptyMargin);
+            // A finite working envelope, not the actual floor/ceiling.
+            // Center the anchor system vertically so lower ring paths can
+            // extend downward as freely as upper ones can extend upward.
+            Mapsize = new Vector2Int(extent * 2, extent * 2 + TopEmptyMargin);
             var marks = new Dictionary<Platform, int>();
             bool success = RoomGraphPlatformPlacer.TryPlace(graph, shapes,
-                extent, floorTileY, FloorClearanceRow, Mathf.Max(1, GraphMinDoorSpacing), safeRise,
+                extent, extent, FloorClearanceRow, Mathf.Max(1, GraphMinDoorSpacing), safeRise,
                 PlayerWidth + 2f * CollisionMargin, Mathf.CeilToInt(PlayerHeight + CollisionMargin),
                 SafeHorizontalReach, attempt, Mathf.Clamp(GraphPlacementChecks, 100, 20000),
                 Mathf.Clamp(GraphMaxRouteBridges, 0, 16),
+                Mathf.Clamp(GraphAnchorRelaxIterations, 8, 128),
                 (id, p, neighbours) => AcceptGraphPlatform(p, neighbours, marks),
-                p => UndoGraphPlatform(p, marks), out int checks,
+                p => UndoGraphPlatform(p, marks), ProtectGraphConnection, out int checks,
                 out var physicalRoutes, out string placementReason);
             if (!success)
             {
                 data.graphPlacementFailure = placementReason + ", checks=" + checks;
+                continue;
+            }
+
+            // Establish a real floor only after all mandatory terrain exists.
+            if (!FinalizeGraphFloor(out Platform recovery))
+            {
+                data.graphPlacementFailure = "floor recovery connection failed";
                 continue;
             }
 
@@ -130,7 +141,7 @@ public partial class RoomMaker
                 MarkRoute(physicalRoutes[i], i);
             }
             CompactGeneratedBounds();
-            if (!ValidateGraphTerrain(graph, shapes, physicalRoutes, out string reason))
+            if (!ValidateGraphTerrain(graph, shapes, physicalRoutes, recovery, out string reason))
             {
                 data.graphPlacementFailure = reason;
                 continue;
@@ -151,22 +162,13 @@ public partial class RoomMaker
     private bool AcceptGraphPlatform(Platform p, List<Platform> neighbours,
         Dictionary<Platform,int> marks)
     {
-        bool root = neighbours.Count == 0 && platforms.Count == 0;
-        if (root)
-        {
-            if (p.Bounds.xMin < PlatformMargin || p.Bounds.xMax >= Mapsize.x - PlatformMargin ||
-                p.position.y != floorTileY) return false;
-        }
-        else
-        {
-            if (!IsInsideRoom(p) || BlocksProtectedJump(p)) return false;
-            RectInt b = p.Bounds;
-            int h = Mathf.CeilToInt(PlayerHeight + CollisionMargin);
-            int w = Mathf.CeilToInt(PlayerWidth * .5f + CollisionMargin);
-            b.xMin -= w; b.xMax += w; b.yMin -= h; b.yMax += h;
-            foreach (var other in platforms)
-                if (b.Overlaps(other.Bounds)) return false;
-        }
+        if (!IsInsideRoom(p) || BlocksProtectedJump(p)) return false;
+        RectInt b = p.Bounds;
+        int h = Mathf.CeilToInt(PlayerHeight + CollisionMargin);
+        int w = Mathf.CeilToInt(PlayerWidth * .5f + CollisionMargin);
+        b.xMin -= w; b.xMax += w; b.yMin -= h; b.yMax += h;
+        foreach (var other in platforms)
+            if (b.Overlaps(other.Bounds)) return false;
 
         var arcs = new List<JumpArc>();
         if (!CollectInternalArcs(p, arcs)) return false;
@@ -179,6 +181,112 @@ public partial class RoomMaker
         marks.Add(p, protectedJumps.Count);
         AddPlatform(p, true);
         protectedJumps.AddRange(arcs);
+        return true;
+    }
+
+    // Handles a segment of two already anchored logical nodes. Their
+    // connection is verified with the entire placed geometry present.
+    private bool ProtectGraphConnection(Platform a, Platform b)
+    {
+        if (!TryFindJump(a,b,out JumpArc forward) ||
+            !TryFindJump(b,a,out JumpArc reverse)) return false;
+        protectedJumps.Add(forward);
+        protectedJumps.Add(reverse);
+        return true;
+    }
+
+    private bool TryGraphFloorConnection(Platform target, out JumpArc forward, out JumpArc reverse)
+    {
+        forward=default(JumpArc);reverse=default(JumpArc);
+        int width=Mathf.Max(8,Mathf.CeilToInt(PlayerWidth+2f*CollisionMargin)+2);
+        int reach=Mathf.FloorToInt(SafeHorizontalReach(target.position.y-floorTileY));
+        // The virtual pad is a sampling window on the real continuous
+        // floor, not a saved platform or an extra logical node.
+        for(int gap=1;gap<=Mathf.Max(2,reach);gap+=2)
+        for(int side=-1;side<=1;side+=2)
+        {
+            int x=side<0?target.Bounds.xMin-gap-(width-width/2):
+                target.Bounds.xMax+gap+width/2;
+            var pad=new Platform(new Vector2Int(x,floorTileY),width,Platform.PlatformType.Normal);
+            if(pad.Bounds.xMin<1||pad.Bounds.xMax>Mapsize.x-1)continue;
+            if(TryFindJump(pad,target,out forward)&&TryFindJump(target,pad,out reverse))
+                return true;
+        }
+        return false;
+    }
+
+    private bool FinalizeGraphFloor(out Platform recovery)
+    {
+        recovery=null;
+        if(platforms.Count==0)return false;
+        int bottom=int.MaxValue;
+        foreach(var p in platforms)bottom=Mathf.Min(bottom,p.Bounds.yMin);
+        int head=Mathf.CeilToInt(PlayerHeight+CollisionMargin);
+        // Keep a standing-height gap under the lowest bounding box.
+        // The temporary floor is deliberately not used as a door anchor.
+        floorTileY=bottom-head-1;
+        if(floorTileY<0)return false;
+        var targets=new List<Platform>(platforms);
+        targets.Sort((a,b)=>
+        {
+            int cmp=a.Bounds.yMin.CompareTo(b.Bounds.yMin);
+            return cmp!=0?cmp:a.position.x.CompareTo(b.position.x);
+        });
+        bool connected=false;
+        foreach(var target in targets)
+        {
+            if(target.Bounds.yMin-floorTileY>MaximumSafeRise()+1)break;
+            if(!TryGraphFloorConnection(target,out JumpArc up,out JumpArc down))continue;
+            protectedJumps.Add(up);protectedJumps.Add(down);connected=true;break;
+        }
+        if(!connected)
+        {
+            // One thin recovery ledge, only if direct recovery is impossible.
+            // Its two connections must be valid with every platform present.
+            int width=Mathf.Max(5,Mathf.CeilToInt(PlayerWidth+2f*CollisionMargin)+3);
+            int low=FloorClearanceRow;
+            int high=floorTileY+MaximumSafeRise();
+            foreach(var target in targets)
+            {
+                if(target.Bounds.yMin-floorTileY>MaximumSafeRise()*2+1)break;
+                for(int y=low;y<=high&&!connected;y++)
+                for(int gap=2;gap<=12&&!connected;gap+=2)
+                for(int side=-1;side<=1&&!connected;side+=2)
+                {
+                    int x=side<0?target.Bounds.xMin-gap-(width-width/2):
+                        target.Bounds.xMax+gap+width/2;
+                    var step=new Platform(new Vector2Int(x,y),width,Platform.PlatformType.Normal);
+                    step.surfaceOffsets=new int[width];step.isFloorRecovery=true;
+                    if(!IsInsideRoom(step)||!HasClearSpace(step)||BlocksProtectedJump(step)||
+                        !GraphProtectedWalking(step))continue;
+                    platforms.Add(step);
+                    bool ok=TryGraphFloorConnection(step,out JumpArc up,out JumpArc down)&&
+                        TryFindJump(step,target,out JumpArc next)&&TryFindJump(target,step,out JumpArc back);
+                    // Avoid relying on conditionally assigned out locals.
+                    platforms.RemoveAt(platforms.Count-1);
+                    if(!ok)continue;
+                    if(!TryGraphFloorConnection(step,out up,out down)||
+                        !TryFindJump(step,target,out JumpArc f)||!TryFindJump(target,step,out JumpArc r))continue;
+                    AddPlatform(step,true);recovery=step;
+                    protectedJumps.Add(up);protectedJumps.Add(down);
+                    protectedJumps.Add(f);protectedJumps.Add(r);connected=true;
+                }
+                if(connected)break;
+            }
+        }
+        if(!connected)return false;
+
+        // Translate all geometry and protected jump start heights together;
+        // save a conventional floor at Y=0 for rendering/minimap/revisits.
+        int shift=floorTileY;
+        foreach(var p in platforms)p.position-=new Vector2Int(0,shift);
+        for(int i=0;i<protectedJumps.Count;i++)
+        {
+            JumpArc arc=protectedJumps[i];arc.startFeetY-=shift;protectedJumps[i]=arc;
+        }
+        Mapsize.y-=shift;floorTileY=0;
+        platformPositions.Clear();
+        foreach(var p in platforms)platformPositions.Add(p.position);
         return true;
     }
 
@@ -209,7 +317,7 @@ public partial class RoomMaker
     }
 
     private bool ValidateGraphTerrain(RoomTerrainGraph graph, Platform[] shapes,
-        List<List<Platform>> physicalRoutes, out string reason)
+        List<List<Platform>> physicalRoutes, Platform recovery, out string reason)
     {
         reason = null;
         if (!RoomTerrainGraphGenerator.Validate(graph, currentNode.connections.Count, out reason))
@@ -217,7 +325,6 @@ public partial class RoomMaker
         if (platforms.Count < graph.Nodes.Count || platforms[0] != shapes[graph.EntryNodeId] ||
             physicalRoutes.Count != graph.Routes.Count)
         { reason = "missing graph platforms or entry"; return false; }
-        bool floorConnected = false;
         var doors = new List<Platform>();
         foreach (var n in graph.Nodes)
         {
@@ -225,8 +332,7 @@ public partial class RoomMaker
             if (p.graphNodeId != n.Id || !platforms.Contains(p) ||
                 p.surfaceOffsets == null || p.surfaceOffsets.Length != p.width)
             { reason = "invalid graph platform"; return false; }
-            if (p.position.y == floorTileY && p.thickness == 1) floorConnected = true;
-            else if (!IsInsideRoom(p)) { reason = "platform out of bounds"; return false; }
+            if (!IsInsideRoom(p)) { reason = "platform out of bounds"; return false; }
             if (!CollectInternalArcs(p, new List<JumpArc>()))
             { reason = "internal surface connection failed at " + n.Id; return false; }
             if (n.Role == TerrainNodeRole.Door)
@@ -240,7 +346,6 @@ public partial class RoomMaker
                 doors.Add(p);
             }
         }
-        if (!floorConnected) { reason = "missing floor recovery"; return false; }
         // Every original route must appear in order in its physical chain.
         // Any inserted connector subdivides an original logical edge;
         // every actual consecutive pair is validated in both directions.
@@ -271,6 +376,12 @@ public partial class RoomMaker
                 { reason = "physical route edge " + i + ":" + j; return false; }
             }
             if (next != logical.Count) { reason = "missing logical node " + i; return false; }
+        }
+        if (recovery != null)
+        {
+            if (!platforms.Contains(recovery) || !recovery.isFloorRecovery ||
+                !IsInsideRoom(recovery) || !represented.Add(recovery))
+            { reason = "invalid floor recovery ledge"; return false; }
         }
         if (represented.Count != platforms.Count)
         { reason = "unrepresented physical platform"; return false; }

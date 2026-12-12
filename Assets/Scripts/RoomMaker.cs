@@ -41,6 +41,7 @@ public partial class RoomMaker : MonoBehaviour
         // Number of removed bottom tiles in each column (saved, local).
         public int[] bottomTrim;
         public GeneratedBlockKind generatedBlockKind;
+        public bool isFloorRecovery;
         public MapTree.Node targetNode;
         public List<int> enemyRuleSlots = new List<int>();
         public string structureKind;
@@ -2051,7 +2052,7 @@ public partial class RoomMaker : MonoBehaviour
         {
             if (p == platforms[0] || p.type == Platform.PlatformType.Door ||
                 p.enemyRuleSlots.Count != 0 || p.width < 4 ||
-                p.generatedBlockKind != GeneratedBlockKind.None) continue;
+                (p.generatedBlockKind != GeneratedBlockKind.None || p.isFloorRecovery)) continue;
             float value = (p.mainRouteIds.Count == 0 ? 25f : 0f) +
                 Vector2Int.Distance(p.position, platforms[0].position) * 0.25f;
             if (value > score) { score = value; best = p; }
@@ -2225,6 +2226,7 @@ public partial class RoomMaker : MonoBehaviour
                 p.thickness, p.shape, p.noiseSeed);
             copy.graphNodeId = p.graphNodeId;
             copy.generatedBlockKind = p.generatedBlockKind;
+            copy.isFloorRecovery = p.isFloorRecovery;
             copy.bottomTrim = p.bottomTrim == null ? null : (int[])p.bottomTrim.Clone();
             copy.surfaceOffsets = p.surfaceOffsets == null ? null : (int[])p.surfaceOffsets.Clone();
             copy.elements = new List<Platform.PlatformElement>(p.elements);
@@ -2251,6 +2253,7 @@ public partial class RoomMaker : MonoBehaviour
                 saved.type, saved.thickness, saved.shape, saved.noiseSeed);
             copy.graphNodeId = saved.graphNodeId;
             copy.generatedBlockKind = saved.generatedBlockKind;
+            copy.isFloorRecovery = saved.isFloorRecovery;
             copy.bottomTrim = saved.bottomTrim == null ? null : (int[])saved.bottomTrim.Clone();
             copy.surfaceOffsets = saved.surfaceOffsets == null ? null : (int[])saved.surfaceOffsets.Clone();
             copy.elements = new List<Platform.PlatformElement>(saved.elements);

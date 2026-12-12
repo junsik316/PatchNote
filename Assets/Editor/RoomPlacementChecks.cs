@@ -132,7 +132,7 @@ public static class RoomPlacementChecks
                             {
                                 if (!string.IsNullOrEmpty(p.structureKind)) structures++;
                                 if (p.graphNodeId < 0 && p.mainRouteIds.Count > 0) bridges++;
-                                if (p.graphNodeId < 0 && p.mainRouteIds.Count == 0 && p.structureGroup == 0 &&
+                                if (!p.isFloorRecovery && p.graphNodeId < 0 && p.mainRouteIds.Count == 0 && p.structureGroup == 0 &&
                                     p.generatedBlockKind == RoomMaker.GeneratedBlockKind.None) extras++;
                             }
                         }
