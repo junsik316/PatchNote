@@ -39,6 +39,11 @@ public static class RoomGraphPlatformPlacer
         public int FailedJob=-1;
         public int RouteRollbacks,ReopenedJobs,RecoveryPasses,RecoveryChecks;
         public bool Recovered;
+        public int ActiveProtectedJob=-1;
+        public readonly Dictionary<int,int> ProtectedOwnerVotes=new Dictionary<int,int>();
+        public long OwnerTrackedRejects,OwnerVotes;
+        public int OwnerGuidedRollbacks,OwnerRecoveryChecks;
+        public bool OwnerRecovered;
         public long EmptyCandidateLists,DirectReachRejects,DeadlineStops;
         public readonly List<string> JobFailures=new List<string>();
         public Snapshot DebugSnapshot;
@@ -61,11 +66,12 @@ public static class RoomGraphPlatformPlacer
         int attempt,int maxChecks,int maxBridges,int relaxIterations,bool useReservations,float reservationPenalty,bool capture,Report report,Func<List<Vector2[]>> captureJumps,
         Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,
         Action<RoomMaker.Platform> undo,Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,
-        Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,out int checks,
+        Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,
+        int ownerPasses,int ownerChecks,out int checks,
         out List<List<RoomMaker.Platform>> physicalRoutes,out string failure)
     {
         var s=new Search(graph,shapes,rootX,originY,minBottom,doorSpacing,safeRise,
-            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks);
+            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks,ownerPasses,ownerChecks);
         bool ok=s.Run();
         checks=s.Checks;physicalRoutes=s.Routes;failure=s.Failure;
         report.RecoveryChecks=s.RecoveryWork;
@@ -80,7 +86,8 @@ public static class RoomGraphPlatformPlacer
         readonly RoomMaker.Platform[] shapes;
         readonly int rootX,originY,minBottom,doorSpacing,rise,head,attempt,maxBridges,relaxIterations;
         int budget;
-        readonly int baseBudget,recoveryPasses,recoveryChecks;
+        readonly int recoveryPasses,recoveryChecks,ownerPasses,ownerChecks;
+        int ownerPass;
         readonly Func<int> arcMark;
         readonly Action<int> trimArcs;
         int recoveryPass;
@@ -133,13 +140,15 @@ public static class RoomGraphPlatformPlacer
             int attempt,int budget,int maxBridges,int relaxIterations,
             Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,Action<RoomMaker.Platform> undo,
             Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,bool useReservations,float reservationPenalty,bool capture,Report report,Func<List<Vector2[]>> captureJumps,
-            Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks)
+            Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,
+            int ownerPasses,int ownerChecks)
         {
             g=graph;this.shapes=shapes;this.rootX=rootX;this.originY=originY;this.minBottom=minBottom;
             this.doorSpacing=doorSpacing;this.rise=rise;this.body=body;this.head=head;
-            this.attempt=attempt;this.budget=budget;this.baseBudget=budget;this.maxBridges=maxBridges;
+            this.attempt=attempt;this.budget=budget;this.maxBridges=maxBridges;
             this.arcMark=arcMark;this.trimArcs=trimArcs;
             this.recoveryPasses=recoveryPasses;this.recoveryChecks=recoveryChecks;
+            this.ownerPasses=ownerPasses;this.ownerChecks=ownerChecks;
             this.accept=accept;this.undo=undo;this.connect=connect;this.relaxIterations=relaxIterations;
             this.useReservations=useReservations;this.reservationPenalty=reservationPenalty;
             this.capture=capture;this.report=report;this.captureJumps=captureJumps;
@@ -538,7 +547,10 @@ public static class RoomGraphPlatformPlacer
                 var cp=new Checkpoint{Placed=placed.Count,Arcs=arcMark(),
                     RouteCount=full.Count,Used=used[job.RouteIndex]};
                 checkpoints[i]=cp;
-                activeJob=job.Id;bestDepth=-1;deepest=null;rejected.Clear();RecordDepth();
+                activeJob=job.Id;
+                report.ActiveProtectedJob=job.Id;
+                report.ProtectedOwnerVotes.Clear();
+                bestDepth=-1;deepest=null;rejected.Clear();RecordDepth();
                 int before=Checks;
                 long samples=report.Samples,reachPrunes=report.ReachPositions,collision=report.CollisionPositions,
                     reserved=report.ReservationRejects,protectedRejects=report.ProtectedRejects,
@@ -556,13 +568,38 @@ public static class RoomGraphPlatformPlacer
                 Failure="route "+job.RouteIndex+" "+route.Kind+" segment "+job.Id+" connection exhausted";
                 var a=shapes[route.NodeIds[0]];var b=shapes[route.NodeIds[route.NodeIds.Count-1]];
                 report.JobFailures.Add($"pass={recoveryPass} order={i}/{jobs.Count} job={job.Id} route={job.RouteIndex} kind={route.Kind} nodes={string.Join(",",route.NodeIds)} endpoints={a.position}->{b.position} checks={Checks-before} total={Checks}/{budget} samples={report.Samples-samples} reachPruned={report.ReachPositions-reachPrunes} collisionPruned={report.CollisionPositions-collision} reservation={report.ReservationRejects-reserved} protected={report.ProtectedRejects-protectedRejects} jump={report.JumpRejects-jumps} bounds={report.BoundsRejects-bounds} clearance={report.ClearanceRejects-clearance} empty={report.EmptyCandidateLists-empty} directReach={report.DirectReachRejects-direct} deadlineStops={report.DeadlineStops-deadline} bridgesLeft={maxBridges-used[job.RouteIndex]}");
-                if(recoveryPass>=recoveryPasses||recoveryChecks<=0)return false;
+                // A blocker can be the current job, a fixed anchor, or
+                // an already resolved segment. Only the latter can guide
+                // a suffix rollback. Compare stable job IDs, not route IDs
+                // or sorted search order (chords are prioritized).
+                int blockerOrder=-1,blockerVotes=0;
+                if(report.ProtectedOwnerVotes.Count>0)
+                {
+                    var owners=new List<string>();
+                    if(report.ProtectedOwnerVotes.TryGetValue(-1,out int anchorVotes))
+                        owners.Add("anchor:"+anchorVotes);
+                    if(report.ProtectedOwnerVotes.TryGetValue(job.Id,out int selfVotes))
+                        owners.Add("self:"+selfVotes);
+                    for(int k=0;k<i;k++)
+                    {
+                        var prior=jobs[k];
+                        if(!resolved.Contains(prior.Id)||!report.ProtectedOwnerVotes.TryGetValue(prior.Id,out int votes))continue;
+                        owners.Add($"job{prior.Id}/route{prior.RouteIndex}/{prior.Route.Kind}/order{k}:{votes}");
+                        // Earliest order wins ties, so the full conflicting
+                        // suffix can be consistently restored.
+                        if(votes>blockerVotes){blockerVotes=votes;blockerOrder=k;}
+                    }
+                    report.JobFailures.Add($"protected owners failedJob={job.Id} votes=[{string.Join(";",owners)}] strongestPriorOrder={blockerOrder} votes={blockerVotes}");
+                }
 
-                // Reopen a bounded suffix, from one preceding segment to
-                // progressively more. Every checkpoint stores the actual
-                // route prefix and arc mark, including direct anchor arcs.
+                // Preserve every original v8 recovery pass. Only after
+                // these fail do we spend extra budget on owner-directed
+                // recovery, protecting the existing v8 success baseline.
+                bool guided=recoveryPass>=recoveryPasses||recoveryChecks<=0;
+                if(guided&&(ownerPass>=ownerPasses||ownerChecks<=0||blockerOrder<0))return false;
                 recoveryPass++;
-                int target=Mathf.Max(0,i-recoveryPass);
+                if(guided){ownerPass++;report.OwnerGuidedRollbacks++;}
+                int target=guided?blockerOrder:Mathf.Max(0,i-recoveryPass);
                 for(int k=i;k>=target;k--)
                 {
                     var oldJob=jobs[k];var old=checkpoints[k];
@@ -581,12 +618,14 @@ public static class RoomGraphPlatformPlacer
                 // The original pass retains its full existing budget.
                 // Each recovery pass receives a fixed additional allowance;
                 // unused original work is not charged twice.
-                budget=baseBudget+recoveryChecks*recoveryPass;
+                budget+=guided?ownerChecks:recoveryChecks;
                 routeDeadline=budget;
-                report.JobFailures.Add($"rollback pass={recoveryPass} fromOrder={i} toOrder={target} nextBudget={budget}");
+                report.JobFailures.Add($"rollback pass={recoveryPass} fromOrder={i} toOrder={target} nextBudget={budget} mode={(guided?"protected-owner":"sequential")} blockerJob={(guided?jobs[target].Id:-1)} blockerVotes={(guided?blockerVotes:0)}");
                 i=target;
             }
             report.Recovered=recoveryPass>0;
+            report.OwnerRecovered=ownerPass>0;
+            report.ActiveProtectedJob=-1;
             report.FailedJob=-1;Failure=null;
             return true;
         }
@@ -596,6 +635,7 @@ public static class RoomGraphPlatformPlacer
             if(Checks>=budget||Checks>=routeDeadline)return false;
             Checks++;
             if(recoveryPass>0)RecoveryWork++;
+            if(ownerPass>0)report.OwnerRecoveryChecks++;
             long start=Stopwatch.GetTimestamp();
             bool ok=accept(p.graphNodeId,p,neighbours);
             report.ValidationTicks+=Stopwatch.GetTimestamp()-start;
@@ -750,6 +790,7 @@ public static class RoomGraphPlatformPlacer
                 {
                     Checks++;
                     if(recoveryPass>0)RecoveryWork++;
+                    if(ownerPass>0)report.OwnerRecoveryChecks++;
                     long start=Stopwatch.GetTimestamp();
                     bool reachable=CanReach(first,last);
                     if(!reachable)report.DirectReachRejects++;

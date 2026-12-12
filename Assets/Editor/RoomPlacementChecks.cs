@@ -49,6 +49,7 @@ public static class RoomPlacementChecks
             DuplicateEndpoints,MotionArcs,MotionBuilt,MotionUsed;
         public long SliceQueries,SliceFull,SliceReturned;
         public long Rollbacks,Reopened,RecoveryPasses,RecoveryChecks,Recovered,Empty,Direct,Deadlines;
+        public long OwnerTracked,OwnerVotes,OwnerRollbacks,OwnerChecks,OwnerRecovered;
         public void Add(RoomGraphPlatformPlacer.Report r)
         {
             Attempts++;Regions+=r.Regions;Jobs+=r.Jobs;Relaxed+=r.RelaxedJobs;
@@ -66,8 +67,11 @@ public static class RoomPlacementChecks
             Rollbacks+=r.RouteRollbacks;Reopened+=r.ReopenedJobs;RecoveryPasses+=r.RecoveryPasses;
             RecoveryChecks+=r.RecoveryChecks;Recovered+=r.Recovered?1:0;
             Empty+=r.EmptyCandidateLists;Direct+=r.DirectReachRejects;Deadlines+=r.DeadlineStops;
+            OwnerTracked+=r.OwnerTrackedRejects;OwnerVotes+=r.OwnerVotes;
+            OwnerRollbacks+=r.OwnerGuidedRollbacks;OwnerChecks+=r.OwnerRecoveryChecks;
+            OwnerRecovered+=r.OwnerRecovered?1:0;
         }
-        public string Summary()=> $"attempts={Attempts} mean regions={Regions/(double)Math.Max(1,Attempts):F1} mean union={Area/(double)Math.Max(1,Attempts):F1} tiles² area ratio={RateLong(Area,Plan):F2}% overlap={RateLong(Overlap,Area):F2}% released={RateLong(Released,Area):F2}% relaxed jobs={Relaxed}/{Jobs} samples={Samples} reservation rejects={Rejects} penalties={Penalties} reach-pruned positions={Reach} collision-pruned positions={Collision} commit rejects={Commit} (protected={Protected}, jump={Jump}, bounds={Bounds}, clearance={Clearance}) jump cache={CacheHits}/{CacheHits+CacheMisses} ({RateLong(CacheHits,CacheHits+CacheMisses):F2}%) indexed arcs={IndexedArcs} | motion cache={MotionHits}/{MotionHits+MotionMisses} ({RateLong(MotionHits,MotionHits+MotionMisses):F2}%) landing cache={LandingHits}/{LandingHits+LandingMisses} reach cache={ReachHits}/{ReachHits+ReachMisses} duplicate endpoints={DuplicateEndpoints} motion arcs={MotionArcs} samples built/used={MotionBuilt}/{MotionUsed} | slices queries={SliceQueries} returned/full={SliceReturned}/{SliceFull} ({RateLong(SliceReturned,SliceFull):F2}%) | recovery passes={RecoveryPasses} rollbacks={Rollbacks} reopened jobs={Reopened} recovered searches={Recovered} recovery checks={RecoveryChecks} empty candidate lists={Empty} direct reach rejects={Direct} deadline stops={Deadlines}";
+        public string Summary()=> $"attempts={Attempts} mean regions={Regions/(double)Math.Max(1,Attempts):F1} mean union={Area/(double)Math.Max(1,Attempts):F1} tiles² area ratio={RateLong(Area,Plan):F2}% overlap={RateLong(Overlap,Area):F2}% released={RateLong(Released,Area):F2}% relaxed jobs={Relaxed}/{Jobs} samples={Samples} reservation rejects={Rejects} penalties={Penalties} reach-pruned positions={Reach} collision-pruned positions={Collision} commit rejects={Commit} (protected={Protected}, jump={Jump}, bounds={Bounds}, clearance={Clearance}) jump cache={CacheHits}/{CacheHits+CacheMisses} ({RateLong(CacheHits,CacheHits+CacheMisses):F2}%) indexed arcs={IndexedArcs} | motion cache={MotionHits}/{MotionHits+MotionMisses} ({RateLong(MotionHits,MotionHits+MotionMisses):F2}%) landing cache={LandingHits}/{LandingHits+LandingMisses} reach cache={ReachHits}/{ReachHits+ReachMisses} duplicate endpoints={DuplicateEndpoints} motion arcs={MotionArcs} samples built/used={MotionBuilt}/{MotionUsed} | slices queries={SliceQueries} returned/full={SliceReturned}/{SliceFull} ({RateLong(SliceReturned,SliceFull):F2}%) | recovery passes={RecoveryPasses} rollbacks={Rollbacks} reopened jobs={Reopened} recovered searches={Recovered} recovery checks={RecoveryChecks} empty candidate lists={Empty} direct reach rejects={Direct} deadline stops={Deadlines} | owner tracked rejects={OwnerTracked} owner votes={OwnerVotes} owner rollbacks={OwnerRollbacks} owner checks={OwnerChecks} owner recovered searches={OwnerRecovered}";
         private static double RateLong(long a,long b)=>b==0?0:100.0*a/b;
     }
 
@@ -96,6 +100,13 @@ public static class RoomPlacementChecks
     }
     private const string FailurePath="Library/PatchNote.RoomPlacementFailures.json";
     private const string BaselineFailurePath="Library/PatchNote.RoomPlacementBaselineFailures.json";
+    private const string V8FailurePath="Library/PatchNote.RoomPlacementV8Failures.json";
+
+    [MenuItem("PatchNote/Diagnostics/Capture v8 failure baseline (1000)")]
+    public static void CaptureV8Baseline()=>Run(1000,false,true);
+
+    [MenuItem("PatchNote/Diagnostics/Replay v8 failure baseline")]
+    public static void ReplayV8Baseline()=>ReplayFailures(V8FailurePath);
 
     [MenuItem("PatchNote/Diagnostics/Capture v7.2 failure baseline (1000)")]
     public static void CaptureBaseline()=>Run(1000,true);
@@ -164,7 +175,7 @@ public static class RoomPlacementChecks
         for(int i=0;i<d.Attempts.Count;i++)
         {
             var r=d.Attempts[i];
-            s.Append($"attempt={i+1} recovered={r.Recovered} rollback={r.RouteRollbacks} reopened={r.ReopenedJobs} recoveryChecks={r.RecoveryChecks} ").Append(r.Summary()).Append('\n');
+            s.Append($"attempt={i+1} recovered={r.Recovered} rollback={r.RouteRollbacks} reopened={r.ReopenedJobs} recoveryChecks={r.RecoveryChecks} ownerRollbacks={r.OwnerGuidedRollbacks} ownerChecks={r.OwnerRecoveryChecks} ownerRecovered={r.OwnerRecovered} ownerTracked={r.OwnerTrackedRejects} ownerVotes={r.OwnerVotes} ").Append(r.Summary()).Append('\n');
             foreach(var entry in r.JobFailures)s.Append("  ").Append(entry).Append('\n');
         }
         return s.ToString();
@@ -196,6 +207,7 @@ public static class RoomPlacementChecks
             maker.mapTree=map;maker.mapManager=source.mapManager;maker.LogRoomGeneration=false;
             maker.GraphCaptureDebugSnapshot=false;
             maker.GraphRouteRecovery=false;
+            maker.GraphProtectedOwnerRecovery=false;
             maker.tilemap=null;maker.tileset=null;maker.doorPrefab=null;
             for(int world=0;total<100;world++)
             {
@@ -290,7 +302,7 @@ public static class RoomPlacementChecks
         counts.Add(result);
     }
 
-    private static void Run(int requested,bool baseline=false)
+    private static void Run(int requested,bool baseline=false,bool v8Baseline=false)
     {
         if (EditorApplication.isPlayingOrWillChangePlaymode)
         { Debug.LogError("[RoomPlacementChecks] Run in Edit Mode."); return; }
@@ -334,9 +346,11 @@ public static class RoomPlacementChecks
             maker.mapManager = source.mapManager;
             maker.LogRoomGeneration = false;
             if(baseline)maker.GraphRouteRecovery=false;
+            if(baseline||v8Baseline)maker.GraphProtectedOwnerRecovery=false;
+            if(v8Baseline){maker.GraphRouteRecovery=true;maker.GraphCacheJumpResults=false;}
             // No renderer references should be used by the shared data path.
             maker.tilemap = null; maker.tileset = null; maker.doorPrefab = null;
-            Debug.Log($"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion}, anchor iterations={maker.GraphAnchorRelaxIterations}, reservations={maker.GraphReserveJumpSpaces}, penalty={maker.GraphReservationPenalty}, snapshots={maker.GraphCaptureDebugSnapshot}, optimized collision={maker.GraphOptimizeCollision}, optimization revision={RoomMaker.GraphCollisionOptimizationRevision}, motion templates={maker.GraphOptimizeJumpMotion}, result cache={maker.GraphCacheJumpResults}, supplementary slicing={maker.GraphSliceSupplementary}, slice size={maker.GraphSliceCellSize}, route recovery={maker.GraphRouteRecovery}, recovery passes={maker.GraphRouteRecoveryPasses}, recovery checks/pass={maker.GraphRouteRecoveryChecks}, baseline={baseline}");
+            Debug.Log($"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion}, anchor iterations={maker.GraphAnchorRelaxIterations}, reservations={maker.GraphReserveJumpSpaces}, penalty={maker.GraphReservationPenalty}, snapshots={maker.GraphCaptureDebugSnapshot}, optimized collision={maker.GraphOptimizeCollision}, optimization revision={RoomMaker.GraphCollisionOptimizationRevision}, motion templates={maker.GraphOptimizeJumpMotion}, result cache={maker.GraphCacheJumpResults}, supplementary slicing={maker.GraphSliceSupplementary}, slice size={maker.GraphSliceCellSize}, route recovery={maker.GraphRouteRecovery}, recovery passes={maker.GraphRouteRecoveryPasses}, recovery checks/pass={maker.GraphRouteRecoveryChecks}, baseline={baseline}, v8 baseline={v8Baseline}, protected owner recovery={maker.GraphProtectedOwnerRecovery}, owner passes={maker.GraphProtectedOwnerPasses}, owner checks/pass={maker.GraphProtectedOwnerChecks}");
             for (int world = 0; all.Total < requested && !cancelled; world++)
             {
                 int stage = 1 + world % 3;
@@ -445,7 +459,7 @@ public static class RoomPlacementChecks
         {
             try
             {
-                string path=baseline?BaselineFailurePath:FailurePath;
+                string path=baseline?BaselineFailurePath:v8Baseline?V8FailurePath:FailurePath;
                 System.IO.Directory.CreateDirectory("Library");
                 System.IO.File.WriteAllText(path,JsonUtility.ToJson(failureFile,true));
                 Debug.Log($"[RoomPlacementChecks] saved failure cases={failureFile.cases.Count} path={path}");

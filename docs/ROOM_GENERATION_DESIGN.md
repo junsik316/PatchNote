@@ -464,3 +464,14 @@ v7.2 사용자 실측: 100방 parity 0 불일치, 201.03→160.06ms. 1000방 935
 - Editor 메뉴 Capture v7.2 failure baseline (1000)은 복구를 끄고 기준 실패를 Library/PatchNote.RoomPlacementBaselineFailures.json에 저장. 기존 1000/100 실행은 최신 실패 파일에 저장. 완료한 테스트만 파일을 갱신. Replay v7.2 failure baseline / Replay latest failed rooms는 world/stage/room/seed를 확인하고 현재 Inspector 설정으로 재생성, 결과와 분석 및 SceneView 스냅샷 제공. 설정 변경 시 비교가 달라질 수 있으며 전체 1000회 회귀는 필수. 기존 collision parity 메뉴는 복구를 끄고 동일 조건 비교. Unity 컴파일/실행 미검증.
 
 후속 개발 순서(사용자 확정): 지형 무결성(1000/1000 정상) → 적 배치 → CombatArea → 원거리 적 → 플레이어 대치 시 진형 이벤트 → 공포 시스템 → 건축물 → 플레이어 무기 → 무기별 카드 → 공격 판정/지형 충돌 등 조작감 개선. 진행을 막는 버그는 필요한 시점에 수정한다.
+
+
+### 30. v8.1 지름길형 루프의 보호 궤적 소유자 기반 복구 (코드 반영, Unity 검증 대기)
+
+v8 사용자 실측(결과 캐시 OFF 기준): 1000방 정상 980, fallback 20, error 0, 평균 236.77ms, 중앙값 62.58ms, P95 1130.28ms, P99 3091.56ms, 최대 4858.83ms. v7.2 실패 65개 재현에서 45개 복구. ChordedRing 38/47, Convergence 172/178, Separate 366/369, Branching 113/115, Ring 291/291. 복구 435회, 검사 243987회, 최종 실패방 복구 검사 109569회. 점프 결과 캐시 ON 실측은 평균 257.58ms, 동일 집계이며 직접 A/B는 아님. 목표 1000/1000 유지.
+
+- GraphPlacementVersion 9(개발명 v8.1). GraphProtectedOwnerRecovery 기본 true, GraphProtectedOwnerPasses=2, GraphProtectedOwnerChecks=1200. 현재 ChordedRing의 필수 경로 검색에만 활성화(고체 인덱스 및 경로 복구 활성 필요). 다른 연결 유형과 보조 지형/바닥/런타임은 기존 경로. 결과 캐시는 기본 false 유지.
+- 보호 궤적 생성 시 실제 Job ID를 기록(앵커 내부 궤적은 -1). 직접 앵커 연결 및 발판 확정 시 append. 기존 타일 점유 reference count와 별도로 타일별 arc owner 리스트를 lazy SyncProtectedIndex에서 구축하고 역순 TrimProtectedIndex 및 미색인 arc owner suffix 제거로 정확히 복원. 동일 타일·경로의 중복 소유를 보존한다. 좌표 이동 전 폐기.
+- 실제 보호 타일 충돌이 발생한 후보에서 모든 충돌 소유자를 수집하고 후보당 소유자별 1표. 현재 job/고정 앵커/이미 resolved된 이전 job을 구분. 이전 job 중 최다 표(동률이면 가장 이른 배치 순서)를 선택. 로그는 실제 소유 Job/Route/Kind/Order와 표 수. 이것은 관측된 제약 충돌 빈도이며 전역적 실패 원인의 증명은 아니다.
+- 기존 v8 순차 복구를 그대로 실행한 후에도 실패할 때만 추가 소유자 복구를 수행. 해당 소유자의 체크포인트부터 실패 구간까지 suffix를 역순으로 롤백하고 새로운 결정적 후보/경로 변형으로 재탐색. 최대 2회/회당 추가 1200 검사, 이전 resolved 소유자가 없으면 추가 복구 종료. 기본 v8 총 예산 3600+2400=6000 상한/배치 시도(설정에 따름). 독립 경로만 선택 삭제하거나 보호 궤적을 무시/교체하지 않는다. 최종 그래프/물리 검증 유지. 기존 v8 성공 경로를 바꾸지 않는 것이 설계 의도이며 실측 회귀 확인 필요.
+- 진단 owner tracked rejects/owner votes/owner rollbacks/owner checks/owner recovered searches 및 실패 구간별 protected owners와 선택한 blockerJob. owner votes는 다중 소유 때문에 reject보다 클 수 있다. recovered searches는 방 성공이 아닌 경로 탐색 단계 성공. Capture v8 failure baseline (1000)은 v8 복구 ON, 소유자 복구 OFF, 결과 캐시 OFF로 별도 Library 파일에 저장. Replay v8 failure baseline 또는 기존 v8 최신 실패 파일을 Replay latest failed rooms로 검사하고 이후 1000방 회귀 테스트. Unity 실행 미검증.

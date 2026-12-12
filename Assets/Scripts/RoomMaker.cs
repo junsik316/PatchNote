@@ -1956,7 +1956,11 @@ public partial class RoomMaker : MonoBehaviour
             for(int y=box.yMin;y<box.yMax;y++)
             for(int x=box.xMin;x<box.xMax;x++)
                 if(graphCollision.Protected.ContainsKey(new Vector2Int(x,y)) &&
-                    PlatformHasTile(candidate,x,y))return true;
+                    PlatformHasTile(candidate,x,y))
+                {
+                    if(graphCollision.OwnerCells!=null)RecordProtectedOwners(candidate);
+                    return true;
+                }
             return false;
         }
         foreach (JumpArc jump in protectedJumps)

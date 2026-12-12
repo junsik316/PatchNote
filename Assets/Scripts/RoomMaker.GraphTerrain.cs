@@ -23,7 +23,10 @@ public partial class RoomMaker
     public bool GraphRouteRecovery = true;
     [Range(0,4)] public int GraphRouteRecoveryPasses = 3;
     [Min(0)] public int GraphRouteRecoveryChecks = 600;
-    public const int GraphPlacementVersion = 8;
+    public bool GraphProtectedOwnerRecovery = true;
+    [Range(0,3)] public int GraphProtectedOwnerPasses = 2;
+    [Min(0)] public int GraphProtectedOwnerChecks = 1200;
+    public const int GraphPlacementVersion = 9;
     public const int GraphCollisionOptimizationRevision = 3;
 
     // Physics-only templates, scoped to one generation attempt. They can
@@ -84,6 +87,11 @@ public partial class RoomMaker
         public readonly Dictionary<Vector2Int,int> Protected=new Dictionary<Vector2Int,int>();
         public readonly HashSet<Platform> Members=new HashSet<Platform>();
         public readonly List<Vector2Int[]> ArcCells=new List<Vector2Int[]>();
+        // Allocated only for the mandatory ChordedRing search. One entry
+        // per protected arc, including anchor-internal arcs (owner -1).
+        public List<int> ArcOwners;
+        public Dictionary<Vector2Int,List<int>> OwnerCells;
+        public readonly HashSet<int> BlockingOwners=new HashSet<int>();
         public readonly Stack<int> Parents=new Stack<int>();
         public Dictionary<(int,Platform,Vector2Int,Platform,Vector2Int,int,int,int,int,int,int),
             (bool ok,JumpArc arc)> JumpResults;
@@ -151,7 +159,16 @@ public partial class RoomMaker
             }
             var unique=new Vector2Int[cells.Count];cells.CopyTo(unique);
             index.ArcCells.Add(unique);
-            foreach(var cell in unique)ChangeCell(index.Protected,cell,1);
+            foreach(var cell in unique)
+            {
+                ChangeCell(index.Protected,cell,1);
+                if(index.OwnerCells!=null)
+                {
+                    if(!index.OwnerCells.TryGetValue(cell,out var owners))
+                        index.OwnerCells.Add(cell,owners=new List<int>());
+                    owners.Add(index.ArcOwners[i]);
+                }
+            }
             currentGraphReport.IndexedArcs++;
         }
     }
@@ -162,8 +179,49 @@ public partial class RoomMaker
         var index=graphCollision;
         for(int i=index.ArcCells.Count-1;i>=mark;i--)
         {
-            foreach(var cell in index.ArcCells[i])ChangeCell(index.Protected,cell,-1);
+            foreach(var cell in index.ArcCells[i])
+            {
+                ChangeCell(index.Protected,cell,-1);
+                if(index.OwnerCells!=null)
+                {
+                    // Indexed arcs are appended and removed as a suffix;
+                    // each arc contributes a cell at most once.
+                    var owners=index.OwnerCells[cell];
+                    owners.RemoveAt(owners.Count-1);
+                    if(owners.Count==0)index.OwnerCells.Remove(cell);
+                }
+            }
             index.ArcCells.RemoveAt(i);
+        }
+    }
+
+    private void StampGraphArcOwners()
+    {
+        var owners=graphCollision?.ArcOwners;
+        if(owners==null)return;
+        while(owners.Count<protectedJumps.Count)
+            owners.Add(currentGraphReport.ActiveProtectedJob);
+    }
+
+    // Called only after an exact protected-tile collision. Count each
+    // owner once per rejected candidate, not once per cell or arc.
+    private void RecordProtectedOwners(Platform candidate)
+    {
+        var index=graphCollision;
+        var seen=index.BlockingOwners;seen.Clear();
+        RectInt box=candidate.Bounds;
+        for(int y=box.yMin;y<box.yMax;y++)
+        for(int x=box.xMin;x<box.xMax;x++)
+            if(index.OwnerCells.TryGetValue(new Vector2Int(x,y),out var owners)&&
+                PlatformHasTile(candidate,x,y))
+                foreach(int owner in owners)seen.Add(owner);
+        if(seen.Count==0)return;
+        currentGraphReport.OwnerTrackedRejects++;
+        foreach(int owner in seen)
+        {
+            currentGraphReport.ProtectedOwnerVotes.TryGetValue(owner,out int count);
+            currentGraphReport.ProtectedOwnerVotes[owner]=count+1;
+            currentGraphReport.OwnerVotes++;
         }
     }
 
@@ -326,6 +384,13 @@ public partial class RoomMaker
             List<List<Platform>> physicalRoutes;
             string placementReason;
             graphCollision=GraphOptimizeCollision?new GraphCollisionState():null;
+            bool ownerRecovery=graphCollision!=null&&GraphRouteRecovery&&GraphProtectedOwnerRecovery&&
+                graph.Topology==RoomTopologyType.ChordedRing;
+            if(ownerRecovery)
+            {
+                graphCollision.ArcOwners=new List<int>();
+                graphCollision.OwnerCells=new Dictionary<Vector2Int,List<int>>();
+            }
             if(graphCollision!=null&&GraphCacheJumpResults)
                 graphCollision.JumpResults=new Dictionary<(int,Platform,Vector2Int,Platform,Vector2Int,int,int,int,int,int,int),(bool,JumpArc)>();
             try
@@ -342,7 +407,9 @@ public partial class RoomMaker
                 p => UndoGraphPlatform(p, marks), ProtectGraphConnection,
                 ()=>protectedJumps.Count,TrimGraphArcs,
                 GraphRouteRecovery?Mathf.Clamp(GraphRouteRecoveryPasses,0,4):0,
-                Mathf.Clamp(GraphRouteRecoveryChecks,0,20000),out checks,
+                Mathf.Clamp(GraphRouteRecoveryChecks,0,20000),
+                ownerRecovery?Mathf.Clamp(GraphProtectedOwnerPasses,0,3):0,
+                Mathf.Clamp(GraphProtectedOwnerChecks,0,20000),out checks,
                 out physicalRoutes, out placementReason);
             }
             finally { graphCollision=null; }
@@ -435,6 +502,7 @@ public partial class RoomMaker
         AddPlatform(p, true);
         IndexPlatform(p,1);
         protectedJumps.AddRange(arcs);
+        StampGraphArcOwners();
         return true;
     }
 
@@ -449,6 +517,7 @@ public partial class RoomMaker
                 !TryFindJump(b,a,out JumpArc reverse)){currentGraphReport.JumpRejects++;return false;}
             protectedJumps.Add(forward);
             protectedJumps.Add(reverse);
+            StampGraphArcOwners();
             return true;
         }
         finally {currentGraphReport.JumpTicks+=Stopwatch.GetTimestamp()-stamp;}
@@ -555,15 +624,16 @@ public partial class RoomMaker
     private void TrimGraphArcs(int mark)
     {
         TrimProtectedIndex(mark);
+        var owners=graphCollision?.ArcOwners;
+        if(owners!=null&&owners.Count>mark)owners.RemoveRange(mark,owners.Count-mark);
         protectedJumps.RemoveRange(mark,protectedJumps.Count-mark);
     }
 
     private void UndoGraphPlatform(Platform p, Dictionary<Platform,int> marks)
     {
         int from = marks[p];
-        TrimProtectedIndex(from);
+        TrimGraphArcs(from);
         IndexPlatform(p,-1);
-        protectedJumps.RemoveRange(from, protectedJumps.Count - from);
         marks.Remove(p);
         platforms.Remove(p);
         mainPath.Remove(p);
