@@ -23,7 +23,7 @@ public class EnemyController : MonoBehaviour
         Stagger,
         Airborne,
         Recover,
-        Surround
+        Surround,
         Stunned
     }
 
