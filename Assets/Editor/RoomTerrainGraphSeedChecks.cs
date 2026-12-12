@@ -89,8 +89,39 @@ public static class RoomTerrainGraphSeedChecks
         var rng = new SeededRandom(0);
         Require(rng.NextUInt() == 0x92CA2F0Eu, "fixed PRNG reference vector changed");
         RunRoleChecks();
+        RunSurfaceWidthChecks();
         RunWorldChecks();
         Debug.Log("[RoomGraphSeedChecks] Passed " + cases + " topology/door/seed cases plus replay checks.");
+    }
+
+    private static void RunSurfaceWidthChecks()
+    {
+        var hub=new TerrainGraphNode{Id=0,Role=TerrainNodeRole.Hub,
+            Difficulty=5,TerrainType=PlannedTerrainType.Hill,TerrainSeed=123};
+        int charge=RoomTerrainGeometry.EncounterWidth(new[]{EnemyArchetype.Charger},1,.35f);
+        int chase=RoomTerrainGeometry.EncounterWidth(new[]{EnemyArchetype.Chaser},1,.35f);
+        Require(charge>chase && charge>=16,"charger width");
+        for(int degree=2;degree<=9;degree++)
+        {
+            var p=RoomTerrainGeometry.Generate(hub,0,5,9,8,10,4,8,charge,
+                .7f,.37f,2,degree,6,6);
+            var q=RoomTerrainGeometry.Generate(hub,0,5,9,8,10,4,8,charge,
+                .7f,.37f,2,degree,6,6);
+            Require(p.surfaceOffsets.Length==p.width&&p.bottomTrim.Length==p.width,
+                "width profile mismatch");
+            Require(p.width==q.width&&string.Join(",",p.surfaceOffsets)==string.Join(",",q.surfaceOffsets),
+                "width replay mismatch");
+            Require(RoomTerrainGeometry.EncounterSurface(p).Width>=Math.Max(charge,24),
+                "hub arena capacity");
+            if(degree>=3)Require(p.width>=degree*6+6,"hub connection capacity");
+            foreach(var s in RoomTerrainGeometry.Surfaces(p))
+                Require(s.Width>=4,"landing width");
+        }
+        var door=new TerrainGraphNode{Role=TerrainNodeRole.Door,Difficulty=1,
+            TerrainType=PlannedTerrainType.Flat,TerrainSeed=321};
+        var ordinary=RoomTerrainGeometry.Generate(door,0,5,9,8,10,4,8,0,0f,.37f,2,2,6,6);
+        var central=RoomTerrainGeometry.Generate(door,0,5,9,8,10,4,8,0,0f,.37f,2,5,6,6);
+        Require(ordinary.width==8&&central.width>=36,"central door capacity");
     }
 
     private static void RunRoleChecks()
