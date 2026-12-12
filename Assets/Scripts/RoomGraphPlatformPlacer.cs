@@ -44,6 +44,11 @@ public static class RoomGraphPlatformPlacer
         public long OwnerTrackedRejects,OwnerVotes;
         public int OwnerGuidedRollbacks,OwnerRecoveryChecks;
         public bool OwnerRecovered;
+        public int AnchorSpaceStage,AnchorSpaceEvaluations,AnchorSpaceMoves;
+        public long AnchorSpaceProbes;
+        public int AnchorSpaceBeforeAssigned,AnchorSpaceAfterAssigned,AnchorSpaceDemands;
+        public float AnchorSpaceBeforeScore,AnchorSpaceAfterScore;
+        public bool AnchorSpaceRoomSuccess;
         public int FlexibleStage;
         public bool FlexibleRoomSuccess;
         public long FlexibleConflictCandidates,FlexibleArcSearches,FlexibleAlternativeHits,
@@ -71,11 +76,12 @@ public static class RoomGraphPlatformPlacer
         Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,
         Action<RoomMaker.Platform> undo,Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,
         Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,
-        int ownerPasses,int ownerChecks,int flexibleStage,out int checks,
+        int ownerPasses,int ownerChecks,int flexibleStage,int anchorSpaceStage,int anchorSpacePasses,
+        Func<RoomMaker.Platform,bool> inside,out int checks,
         out List<List<RoomMaker.Platform>> physicalRoutes,out string failure)
     {
         var s=new Search(graph,shapes,rootX,originY,minBottom,doorSpacing,safeRise,
-            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks,ownerPasses,ownerChecks,flexibleStage);
+            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks,ownerPasses,ownerChecks,flexibleStage,anchorSpaceStage,anchorSpacePasses,inside);
         bool ok=s.Run();
         checks=s.Checks;physicalRoutes=s.Routes;failure=s.Failure;
         report.RecoveryChecks=s.RecoveryWork;
@@ -92,6 +98,10 @@ public static class RoomGraphPlatformPlacer
         int budget;
         readonly int recoveryPasses,recoveryChecks,ownerPasses,ownerChecks,flexibleStage;
         int ownerPass;
+        readonly int anchorSpaceStage,anchorSpacePasses;
+        readonly Func<RoomMaker.Platform,bool> inside;
+        readonly Dictionary<TerrainGraphRoute,Vector2?[]> approachGoals=new Dictionary<TerrainGraphRoute,Vector2?[]>();
+        readonly Dictionary<int,RoomMaker.Platform> spaceBridges=new Dictionary<int,RoomMaker.Platform>();
         readonly Func<int> arcMark;
         readonly Action<int> trimArcs;
         int recoveryPass;
@@ -145,7 +155,8 @@ public static class RoomGraphPlatformPlacer
             Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,Action<RoomMaker.Platform> undo,
             Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,bool useReservations,float reservationPenalty,bool capture,Report report,Func<List<Vector2[]>> captureJumps,
             Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,
-            int ownerPasses,int ownerChecks,int flexibleStage)
+            int ownerPasses,int ownerChecks,int flexibleStage,int anchorSpaceStage,int anchorSpacePasses,
+            Func<RoomMaker.Platform,bool> inside)
         {
             g=graph;this.shapes=shapes;this.rootX=rootX;this.originY=originY;this.minBottom=minBottom;
             this.doorSpacing=doorSpacing;this.rise=rise;this.body=body;this.head=head;
@@ -153,6 +164,7 @@ public static class RoomGraphPlatformPlacer
             this.arcMark=arcMark;this.trimArcs=trimArcs;
             this.recoveryPasses=recoveryPasses;this.recoveryChecks=recoveryChecks;
             this.ownerPasses=ownerPasses;this.ownerChecks=ownerChecks;this.flexibleStage=flexibleStage;
+            this.anchorSpaceStage=anchorSpaceStage;this.anchorSpacePasses=anchorSpacePasses;this.inside=inside;
             this.accept=accept;this.undo=undo;this.connect=connect;this.relaxIterations=relaxIterations;
             this.useReservations=useReservations;this.reservationPenalty=reservationPenalty;
             this.capture=capture;this.report=report;this.captureJumps=captureJumps;
@@ -398,9 +410,8 @@ public static class RoomGraphPlatformPlacer
                 }
                 if(!moved)break;
             }
-            ringCenter=Vector2.zero;
-            for(int i=0;i<g.Context.DoorCount;i++)ringCenter+=(Vector2)shapes[i].position;
-            ringCenter/=Mathf.Max(1,g.Context.DoorCount);
+            if(anchorSpaceStage>0)OptimizeAnchorSpace(anchors);
+            UpdateRingCenter();
             foreach(int id in anchors)
             {
                 var p=shapes[id];hints[id]=p.position;anchorBounds.Add(p.Bounds);
@@ -412,6 +423,247 @@ public static class RoomGraphPlatformPlacer
                 {Failure="anchor placement node "+id;return false;}
             }
             return true;
+        }
+
+        // A coarse, deterministic forward check of entrance platforms.
+        // All positions are temporary until the ordinary Commit/physics
+        // path runs. A score is not a proof of jump or route feasibility.
+        sealed class SpaceOption
+        {
+            public Vector2Int Position;
+            public RectInt Footprint;
+            public float Cost;
+        }
+        sealed class SpaceDemand
+        {
+            public Job Job;
+            public int End;
+            public bool Both,Direct;
+            public readonly List<SpaceOption> Options=new List<SpaceOption>();
+        }
+        sealed class SpaceEvaluation
+        {
+            public float Score;
+            public int Assigned,Demands;
+            public readonly Dictionary<TerrainGraphRoute,Vector2?[]> Goals=new Dictionary<TerrainGraphRoute,Vector2?[]>();
+        }
+
+        void UpdateRingCenter()
+        {
+            ringCenter=Vector2.zero;
+            for(int i=0;i<g.Context.DoorCount;i++)ringCenter+=(Vector2)shapes[i].position;
+            ringCenter/=Mathf.Max(1,g.Context.DoorCount);
+        }
+
+        RectInt SpaceFootprint(RoomMaker.Platform p)
+        {
+            RectInt b=p.Bounds;
+            int pad=Mathf.CeilToInt(body*.5f);
+            b.xMin-=pad;b.xMax+=pad;b.yMin-=head;b.yMax+=head;
+            return b;
+        }
+
+        bool AnchorLayoutFits(List<int> anchors)
+        {
+            for(int i=0;i<anchors.Count;i++)
+            {
+                var a=shapes[anchors[i]];
+                if(!inside(a))return false;
+                for(int j=i+1;j<anchors.Count;j++)
+                {
+                    var b=shapes[anchors[j]];
+                    if(Crowded(a,b)||Crowded(b,a))return false;
+                    if(a.type==RoomMaker.Platform.PlatformType.Door&&b.type==RoomMaker.Platform.PlatformType.Door&&
+                        Vector2Int.Distance(a.position,b.position)<doorSpacing)return false;
+                }
+            }
+            return true;
+        }
+
+        SpaceDemand ProbeEntrance(Job job,int end,List<int> anchors,Vector2[] goals)
+        {
+            var ids=job.Route.NodeIds;
+            int last=ids.Count-1;
+            var source=shapes[ids[end==0?0:last]];
+            var opposite=shapes[ids[end==0?last:0]];
+            var demand=new SpaceDemand{Job=job,End=end,Both=last<=2};
+            RoomMaker.Platform p;
+            if(last==1)
+            {
+                // Direct links need no independent platform when feasible;
+                // this is optimistic reach only, verified later by physics.
+                if(CanReach(source,opposite))
+                {
+                    demand.Direct=true;return demand;
+                }
+                if(!spaceBridges.TryGetValue(job.Id,out p))
+                {p=Bridge(job.Id,0);spaceBridges.Add(job.Id,p);}
+            }
+            else p=shapes[ids[end==0?1:last-1]];
+            Vector2 desired=last==1?((Vector2)source.position+opposite.position)*.5f:
+                goals[end==0?1:last-1];
+            Vector2Int original=p.position;
+            int side=Mathf.CeilToInt((source.width+p.width)*.5f+body*.5f+1);
+            int extra=Mathf.Max(2,Mathf.RoundToInt(reach[rise]*.55f));
+            int vertical=Mathf.Max(2,Mathf.RoundToInt(rise*.45f));
+            int[] xs={0,-side,side,-side-extra,side+extra};
+            int[] ys={0,-vertical,vertical,-vertical*2,vertical*2};
+            var seen=new HashSet<Vector2Int>();
+            try
+            {
+                // Actual width/thickness/surfaces of the next logical node,
+                // not empty tile count or a point-sized proxy.
+                for(int k=-1;k<xs.Length*ys.Length;k++)
+                {
+                    Vector2Int position=k<0?new Vector2Int(Mathf.RoundToInt(desired.x),Mathf.RoundToInt(desired.y)):
+                        source.position+new Vector2Int(xs[k%xs.Length],ys[k/xs.Length]);
+                    if(!seen.Add(position))continue;
+                    report.AnchorSpaceProbes++;
+                    p.position=position;
+                    if(!inside(p)||!CanReach(source,p))continue;
+                    // A two-edge route shares one intermediate platform.
+                    // If bridges are required the heuristic can be pessimistic.
+                    if(demand.Both&&!CanReach(opposite,p))continue;
+                    bool blocked=false;
+                    foreach(int id in anchors)
+                        if(Crowded(p,shapes[id])||Crowded(shapes[id],p)){blocked=true;break;}
+                    if(blocked)continue;
+                    Vector2 v=(Vector2)position-source.position;
+                    Vector2 expected=desired-(Vector2)source.position;
+                    float angle=v.sqrMagnitude>.01f&&expected.sqrMagnitude>.01f?
+                        1f-Vector2.Dot(v.normalized,expected.normalized):0f;
+                    float cost=Vector2.Distance(position,desired)/Mathf.Max(1,side+extra)+angle*.35f;
+                    demand.Options.Add(new SpaceOption{Position=position,Footprint=SpaceFootprint(p),Cost=cost});
+                }
+            }
+            finally {p.position=original;}
+            demand.Options.Sort((a,b)=>
+            {
+                int c=a.Cost.CompareTo(b.Cost);if(c!=0)return c;
+                c=a.Position.x.CompareTo(b.Position.x);return c!=0?c:a.Position.y.CompareTo(b.Position.y);
+            });
+            return demand;
+        }
+
+        SpaceEvaluation EvaluateAnchorSpace(List<int> anchors,Vector2Int[] original)
+        {
+            report.AnchorSpaceEvaluations++;
+            UpdateRingCenter();
+            var eval=new SpaceEvaluation();
+            var demands=new List<SpaceDemand>();
+            float lengthCost=0f,moveCost=0f;
+            foreach(int id in anchors)moveCost+=Vector2Int.Distance(shapes[id].position,original[id]);
+            foreach(var job in jobs)
+            {
+                var route=job.Route;
+                var path=new List<RoomMaker.Platform>();
+                foreach(int id in route.NodeIds)path.Add(shapes[id]);
+                var goals=PathHints(path,route,0);
+                demands.Add(ProbeEntrance(job,0,anchors,goals));
+                if(path.Count>3)demands.Add(ProbeEntrance(job,1,anchors,goals));
+                float span=Mathf.Max(1,RouteSpan(route,shapes,gap));
+                Vector2 d=(Vector2)(path[path.Count-1].position-path[0].position);
+                float ratio=new Vector2(d.x,d.y*1.45f).magnitude/span;
+                lengthCost+=Mathf.Max(0,ratio-.90f)+Mathf.Max(0,.35f-ratio)*.5f;
+            }
+            eval.Demands=demands.Count;
+            if(demands.Count==0)return eval;
+            // Allocate the most constrained entrances first. A different
+            // direction is useful only if its actual footprint is free.
+            demands.Sort((a,b)=>
+            {
+                int c=(a.Direct?int.MaxValue:a.Options.Count).CompareTo(b.Direct?int.MaxValue:b.Options.Count);
+                if(c!=0)return c;c=a.Job.Id.CompareTo(b.Job.Id);
+                return c!=0?c:a.End.CompareTo(b.End);
+            });
+            var occupied=new List<RectInt>();
+            float sum=0f,min=1f,assignedCost=0f;
+            foreach(var demand in demands)
+            {
+                int free=0;SpaceOption selected=null;
+                if(!demand.Direct)
+                {
+                    foreach(var option in demand.Options)
+                    {
+                        bool overlaps=false;
+                        foreach(var b in occupied)if(b.Overlaps(option.Footprint)){overlaps=true;break;}
+                        if(overlaps)continue;
+                        free++;if(selected==null)selected=option;
+                    }
+                }
+                float f=demand.Direct?1f:Mathf.Clamp01(free/5f);
+                sum+=f;min=Mathf.Min(min,f);
+                if(demand.Direct||selected!=null)eval.Assigned++;
+                if(selected==null)continue;
+                occupied.Add(selected.Footprint);
+                assignedCost+=selected.Cost;
+                if(!eval.Goals.TryGetValue(demand.Job.Route,out var hintsForRoute))
+                    eval.Goals.Add(demand.Job.Route,hintsForRoute=new Vector2?[2]);
+                hintsForRoute[demand.End]=selected.Position;
+                if(demand.Both)hintsForRoute[1]=selected.Position;
+            }
+            float n=demands.Count;
+            // Cover every required entrance before maximizing average
+            // space. Small distance/movement costs preserve topology and
+            // discourage unnecessary room growth.
+            eval.Score=4f*eval.Assigned/n+.40f*min+.30f*sum/n
+                -.12f*lengthCost/Mathf.Max(1,jobs.Count)-.08f*assignedCost/n
+                -.035f*moveCost/Mathf.Max(1,anchors.Count*Mathf.Max(1,rise));
+            return eval;
+        }
+
+        void OptimizeAnchorSpace(List<int> anchors)
+        {
+            var original=new Vector2Int[shapes.Length];
+            var degree=new int[shapes.Length];
+            foreach(int id in anchors)original[id]=shapes[id].position;
+            foreach(var job in jobs)
+            {
+                degree[job.Route.NodeIds[0]]++;
+                degree[job.Route.NodeIds[job.Route.NodeIds.Count-1]]++;
+            }
+            var ordered=new List<int>(anchors);
+            ordered.Sort((a,b)=>{int c=degree[b].CompareTo(degree[a]);return c!=0?c:a.CompareTo(b);});
+            // No committed platforms or arc indices exist yet.
+            var best=EvaluateAnchorSpace(anchors,original);
+            bool valid=AnchorLayoutFits(anchors);
+            report.AnchorSpaceBeforeScore=best.Score;
+            report.AnchorSpaceBeforeAssigned=best.Assigned;
+            for(int pass=0;pass<anchorSpacePasses;pass++)
+            {
+                int step=Mathf.Max(2,Mathf.RoundToInt(rise*(pass==0?.60f:.30f)));
+                bool moved=false;
+                foreach(int id in ordered)
+                {
+                    var p=shapes[id];Vector2Int start=p.position,chosen=start;
+                    var current=best;bool chosenValid=valid;
+                    for(int y=-1;y<=1;y++)
+                    for(int x=-1;x<=1;x++)
+                    {
+                        if(x==0&&y==0)continue;
+                        p.position=start+new Vector2Int(x*step,y*step);
+                        if(!AnchorLayoutFits(anchors))continue;
+                        var trial=EvaluateAnchorSpace(anchors,original);
+                        if(chosenValid&&trial.Score<=current.Score+.0001f)continue;
+                        current=trial;chosen=p.position;chosenValid=true;
+                    }
+                    p.position=chosen;best=current;valid=chosenValid;
+                    if(chosen!=start)
+                    {
+                        moved=true;report.AnchorSpaceMoves++;
+                        report.JobFailures.Add($"anchor space move node={id} degree={degree[id]} from={start} to={chosen} score={best.Score:F3} assigned={best.Assigned}/{best.Demands}");
+                    }
+                }
+                if(!moved)break;
+            }
+            UpdateRingCenter();
+            foreach(var kv in best.Goals)approachGoals.Add(kv.Key,kv.Value);
+            report.AnchorSpaceAfterScore=best.Score;
+            report.AnchorSpaceAfterAssigned=best.Assigned;
+            report.AnchorSpaceDemands=best.Demands;
+            report.JobFailures.Add($"anchor space stage={anchorSpaceStage} evaluations={report.AnchorSpaceEvaluations} probes={report.AnchorSpaceProbes} moves={report.AnchorSpaceMoves} score={report.AnchorSpaceBeforeScore:F3}->{best.Score:F3} assigned={report.AnchorSpaceBeforeAssigned}->{best.Assigned}/{best.Demands}");
+            foreach(var p in spaceBridges.Values)surfaces.Remove(p);
+            spaceBridges.Clear();
         }
 
         // Facing surface port: use the standing interval closest to the
@@ -734,6 +986,19 @@ public static class RoomGraphPlatformPlacer
                 result[i]=Vector2.Lerp(a,b,t)+normal*bend*Mathf.Sin(t*Mathf.PI);
                 if(i>0&&i<path.Count-1)
                     result[i].y=Mathf.Max(minBottom+path[i].thickness-1,result[i].y);
+            }
+            // The allocated entrance is a soft hint, not a restriction.
+            // Reservations and search both see the same refined approach.
+            if(path.Count>2&&approachGoals.TryGetValue(route,out var allocated))
+            {
+                int last=path.Count-2;
+                if(last==1&&allocated[0].HasValue&&allocated[1].HasValue)
+                    result[1]=Vector2.Lerp(result[1],(allocated[0].Value+allocated[1].Value)*.5f,.65f);
+                else
+                {
+                    if(allocated[0].HasValue)result[1]=Vector2.Lerp(result[1],allocated[0].Value,.65f);
+                    if(allocated[1].HasValue)result[last]=Vector2.Lerp(result[last],allocated[1].Value,.65f);
+                }
             }
             return result;
         }

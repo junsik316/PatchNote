@@ -31,7 +31,10 @@ public partial class RoomMaker
     [Min(0)] public int GraphFlexibleArcSearchLimit = 384;
     [Range(1,8)] public int GraphFlexibleAlternatives = 4;
     public bool GraphPreferHighArcs = true;
-    public const int GraphPlacementVersion = 10;
+    public bool GraphAnchorSpaceRecovery = true;
+    [Range(0,3)] public int GraphAnchorSpaceAttempts = 2;
+    [Range(1,3)] public int GraphAnchorSpacePasses = 2;
+    public const int GraphPlacementVersion = 11;
     public const int GraphCollisionOptimizationRevision = 3;
 
     // Physics-only templates, scoped to one generation attempt. They can
@@ -363,10 +366,18 @@ public partial class RoomMaker
         int attempts = Mathf.Clamp(GraphPlacementAttempts, 1, 5);
         int flexibleAttempts=GraphOptimizeCollision&&GraphRouteRecovery&&GraphFlexibleRecovery?
             Mathf.Clamp(GraphFlexibleAttempts,0,3):0;
-        // Exhaust the original sequence before attempting flexible rescue.
-        for (int attempt = 0; attempt < attempts+flexibleAttempts; attempt++)
+        int originalAttempts=attempts+flexibleAttempts;
+        int anchorSpaceAttempts=flexibleAttempts>0&&GraphAnchorSpaceRecovery?
+            Mathf.Clamp(GraphAnchorSpaceAttempts,0,3):0;
+        // Preserve the complete v8.2 sequence. Extra attempts reuse the
+        // previous flexible seeds/settings so anchor optimization can be
+        // compared without also changing the platform shape or seed.
+        for (int attempt = 0; attempt < originalAttempts+anchorSpaceAttempts; attempt++)
         {
-            int flexibleStage=attempt<attempts?0:attempt-attempts+1;
+            int anchorSpaceStage=attempt<originalAttempts?0:attempt-originalAttempts+1;
+            int seedAttempt=anchorSpaceStage==0?attempt:
+                attempts+(anchorSpaceStage-1)%flexibleAttempts;
+            int flexibleStage=seedAttempt<attempts?0:seedAttempt-attempts+1;
             graphMotion=null;
             ResetGraphPlacement();
             long phaseStart=Stopwatch.GetTimestamp();
@@ -376,7 +387,7 @@ public partial class RoomMaker
             {
                 int encounterWidth = Mathf.Max(encounterWidths[n.Id],
                     slots[n.Id].Count == 0 ? 0 : slots[n.Id].Count * 4 + 4);
-                var p = RoomTerrainGeometry.Generate(n, attempt,
+                var p = RoomTerrainGeometry.Generate(n, seedAttempt,
                     NormalPlatformMinWidth, NormalPlatformMaxWidth, DoorPlatformWidth,
                     StartPlatformWidth, landingWidth, safeRise, encounterWidth,
                     CarvingStrength, CarvingNoiseScale, SolidTopLayers,
@@ -401,9 +412,10 @@ public partial class RoomMaker
             // extend downward as freely as upper ones can extend upward.
             Mapsize = new Vector2Int(extent * 2, extent * 2 + TopEmptyMargin);
             LastGraphDiagnostic.ShapeTicks+=Stopwatch.GetTimestamp()-phaseStart;
-            currentGraphReport=new RoomGraphPlatformPlacer.Report{FlexibleStage=flexibleStage};
+            currentGraphReport=new RoomGraphPlatformPlacer.Report{FlexibleStage=flexibleStage,AnchorSpaceStage=anchorSpaceStage};
             LastGraphDiagnostic.Attempts.Add(currentGraphReport);
-            if(flexibleStage>0)currentGraphReport.JobFailures.Add($"flexible rescue stage={flexibleStage} seedAttempt={attempt}");
+            if(flexibleStage>0)currentGraphReport.JobFailures.Add($"flexible rescue stage={flexibleStage} seedAttempt={seedAttempt}");
+            if(anchorSpaceStage>0)currentGraphReport.JobFailures.Add($"anchor space rescue stage={anchorSpaceStage} seedAttempt={seedAttempt}");
             if(GraphOptimizeCollision&&GraphOptimizeJumpMotion)graphMotion=new JumpMotionCache();
             var marks = new Dictionary<Platform, int>();
             bool success;
@@ -426,7 +438,7 @@ public partial class RoomMaker
             success = RoomGraphPlatformPlacer.TryPlace(graph, shapes,
                 extent, extent, FloorClearanceRow, Mathf.Max(1, GraphMinDoorSpacing), safeRise,
                 PlayerWidth + 2f * CollisionMargin, Mathf.CeilToInt(PlayerHeight + CollisionMargin),
-                SafeHorizontalReach, attempt, Mathf.Clamp(GraphPlacementChecks, 100, 20000),
+                SafeHorizontalReach, seedAttempt, Mathf.Clamp(GraphPlacementChecks, 100, 20000),
                 Mathf.Clamp(GraphMaxRouteBridges, 0, 16),
                 Mathf.Clamp(GraphAnchorRelaxIterations, 8, 128),GraphReserveJumpSpaces,
                 Mathf.Max(0f,GraphReservationPenalty),GraphCaptureDebugSnapshot,currentGraphReport,
@@ -437,7 +449,8 @@ public partial class RoomMaker
                 GraphRouteRecovery?Mathf.Clamp(GraphRouteRecoveryPasses,0,4):0,
                 Mathf.Clamp(GraphRouteRecoveryChecks,0,20000),
                 ownerRecovery?Mathf.Clamp(GraphProtectedOwnerPasses,0,3):0,
-                Mathf.Clamp(GraphProtectedOwnerChecks,0,20000),flexibleStage,out checks,
+                Mathf.Clamp(GraphProtectedOwnerChecks,0,20000),flexibleStage,anchorSpaceStage,
+                Mathf.Clamp(GraphAnchorSpacePasses,1,3),IsInsideRoom,out checks,
                 out physicalRoutes, out placementReason);
             }
             finally { graphCollision=null; }
@@ -483,6 +496,7 @@ public partial class RoomMaker
             }
             data.graphPlacementAttempt = attempt;
             currentGraphReport.FlexibleRoomSuccess=flexibleStage>0;
+            currentGraphReport.AnchorSpaceRoomSuccess=anchorSpaceStage>0;
             data.graphPlacementFailure = null;
             extraRouteCount = graph.Edges.Count - graph.Nodes.Count + 1;
             floorRecoveryLinks = 1;

@@ -487,3 +487,14 @@ v8 사용자 실측(결과 캐시 OFF 기준): 1000방 정상 980, fallback 20, 
 - 후기 복구에서 높은 점프 우선(GraphPreferHighArcs): 원래 apex 근처 2단 점프 시점의 모드를 우선, 낮은 점프까지 탐색. 저장 대안의 실제 peak를 비교. 기존 검증을 약화하지 않는다. 높은 궤적을 보호하는 것과 높은 점프를 강제하는 것은 다름. 노드 난이도에 따라 기본 이동 활용률의 soft score(.40~.75, Door/Hub/Start .35) 추가; 목표는 플레이 테스트용 가설, 하드 난이도 요구사항 아님. Chord를 더 어려운 지름길로 만드는 정량 균형은 후속.
 - 후기에는 구간이 기존 분배 예산의 최대 50%를 추가 차용하되 전체 검사 상한 유지, 최대 variant 8개. 두 번째 후기 시도부터 앵커 중심 기준 1.14배 확장 후 기존 spacing/물리 검증. 이는 새 배치이지 개별 앵커 이동 트랜잭션은 아니다. Hub별 독립 진입 포트 할당 및 충돌 전방 검사 후속.
 - 진단 flex attempts/rooms/conflicts/searches/alternative hits/accepted/replacements/restores/limit rejects. 누적 확정·복원 카운터는 최종 남은 궤적 수가 아님. Capture/Replay v8.1 failure baseline 메뉴로 별도 기준 저장; 기존 v7.2/v8 baseline 및 collision parity에서는 새 기능 비활성. 기존 v8 실패 20개 replay 및 전체 1000 회귀 필요. 1000/1000 정상 목표 유지. Unity 컴파일/실행 미검증.
+
+
+### 32. v8.3 빈 공간 기반 앵커 사전 최적화 (코드 반영, Unity 검증 대기)
+
+v8.2 사용자 replay: v8.1 실패 18개 중 10 정상, 8 fallback, 0 error/skipped. 전체 1000회 결과는 아직 미확인(기존 성공 유지 시 992/1000 예상). 남은 실패: Convergence 5, Branching 1, Separate 1, ChordedRing 1. 성공 ChordedRing 3개 중 2개가 확장 단계에서 성공했지만 시드/형상도 달라 앵커 확장 단독 효과는 미확정. 3개 모두 일부 보호 궤적 교체가 최종적으로 남았다.
+
+- GraphPlacementVersion 11(개발명 v8.3). GraphAnchorSpaceRecovery=true, GraphAnchorSpaceAttempts=2, GraphAnchorSpacePasses=2. 기존 v8.2의 기본/후기 시도와 최종 검증을 모두 그대로 실행한 뒤 실패한 방에만 추가 시도. 후기 시드 및 형상을 재사용(기본 attempt index 3,4), 기존 높은 궤적/복수 대안/복구 예산 설정 유지. 별도 저장 attempt 번호는 실제 시도 순번. 새 모드는 기존 후기 복구가 켜져 있을 때만 작동.
+- AnchorHints/BuildJobs/Relax/기존 겹침 보정 이후, 아직 어떠한 발판도 commit되지 않은 시점에 평가. 경로의 양 끝에서 실제 다음 논리 발판의 너비/두께/표면을 이용해 목표점과 5x5 격자 후보를 검사. 방 경계, 양방향 reach envelope, 다른 앵커와의 head/body clearance 적용. 중간 노드 하나를 공유하면 양쪽 reach를 동시에 검사, 직접 연결은 reach가 되면 무발판으로 평가하고 안 되면 임시 bridge 1개를 시험. 이는 실제 점프 궤적 검사 전의 근사치이며, 여러 bridge가 필요한 경로는 과소평가될 수 있음.
+- 후보가 적은 경로 진입 수요부터 정렬하고 비중첩 여유 footprint를 탐욕 할당. 배정률을 크게 우선(4배), 남은 후보 수의 최저/평균(.4/.3), 목표 접근 방향과 거리, 경로 길이와 원래 앵커 이동 거리를 soft score로 반영. 공간을 무조건 확장하거나 논리 그래프를 수정하지 않음. 전역 점수가 개선되는 위치만 채택(초기 invalid 배치의 유효 위치 우선). 연결 차수 높은 앵커부터 최대 2회 기본 coordinate search, 8방향 후보, step=rise*.6/.3, 고정된 tie 순서. 새 움직임은 검사 점수 기반이며 실제 물리 성공 보장 아님.
+- 선택한 진입 발판 좌표는 PathHints에 .65 가중치의 soft hint로 반영. 예약 영역과 실제 경로 탐색이 동일한 힌트를 사용. 독립적인 surface port 강제나 전 경로 footprint의 전수 검사 아님. 기존 검증, 보호 궤적 교체/undo, 최종 floor/graph 검증 그대로 유지. 아직 commit된 앵커를 움직이지 않으며 실패 후 국소 이동 트랜잭션은 다음 단계.
+- 진단 anchor space attempts/rooms/evaluations/probes/moves/assigned before-after-total/mean score 및 노드별 이동 로그. score/assigned는 휴리스틱이지 물리 성공 지표 아님. Capture/Replay v8.2 failure baseline 메뉴 추가. 이전 baseline 및 collision parity에는 새 모드 비활성. 동일 Inspector 설정에서 v8.2 8개 replay 및 전체 1000 회귀로 검증. Unity 컴파일/실행 미검증.
