@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 // Physical graph generation lives separately from legacy room construction.
 public partial class RoomMaker
@@ -13,7 +14,32 @@ public partial class RoomMaker
     [Range(8, 128)] public int GraphAnchorRelaxIterations = 64;
     [Min(1)] public int GraphConnectionEntryWidth = 6;
     [Min(0)] public int GraphConnectionEdgeMargin = 6;
-    public const int GraphPlacementVersion = 5;
+    public bool GraphReserveJumpSpaces = true;
+    [Min(0f)] public float GraphReservationPenalty = 2f;
+    public bool GraphCaptureDebugSnapshot = false;
+    public const int GraphPlacementVersion = 6;
+
+    public sealed class GraphDiagnostic
+    {
+        public readonly List<RoomGraphPlatformPlacer.Report> Attempts=new List<RoomGraphPlatformPlacer.Report>();
+        public long ShapeTicks,FloorTicks,FinalValidationTicks,SupplementaryTicks;
+        public RoomGraphPlatformPlacer.Snapshot Snapshot;
+    }
+    public GraphDiagnostic LastGraphDiagnostic {get;private set;}
+    private RoomGraphPlatformPlacer.Report currentGraphReport;
+
+    private List<Vector2[]> CaptureGraphJumps()
+    {
+        var result=new List<Vector2[]>();
+        foreach(var arc in protectedJumps)
+        {
+            var points=new Vector2[17];
+            for(int i=0;i<points.Length;i++)
+                points[i]=PlayerRectAt(arc,arc.duration*i/(points.Length-1)).center;
+            result.Add(points);
+        }
+        return result;
+    }
 
     private void ResetGraphPlacement()
     {
@@ -63,6 +89,7 @@ public partial class RoomMaker
 
     private bool TryGenerateGraphTerrain(RoomData data)
     {
+        LastGraphDiagnostic=new GraphDiagnostic();currentGraphReport=null;
         data.graphPlacementVersion = GraphPlacementVersion;
         data.graphPlacementAttempt = -1;
         data.graphPlacementFailure = null;
@@ -103,6 +130,7 @@ public partial class RoomMaker
         for (int attempt = 0; attempt < attempts; attempt++)
         {
             ResetGraphPlacement();
+            long phaseStart=Stopwatch.GetTimestamp();
             var shapes = new Platform[graph.Nodes.Count];
             int widest = 0;
             foreach (var n in graph.Nodes)
@@ -133,16 +161,22 @@ public partial class RoomMaker
             // Center the anchor system vertically so lower ring paths can
             // extend downward as freely as upper ones can extend upward.
             Mapsize = new Vector2Int(extent * 2, extent * 2 + TopEmptyMargin);
+            LastGraphDiagnostic.ShapeTicks+=Stopwatch.GetTimestamp()-phaseStart;
+            currentGraphReport=new RoomGraphPlatformPlacer.Report();
+            LastGraphDiagnostic.Attempts.Add(currentGraphReport);
             var marks = new Dictionary<Platform, int>();
             bool success = RoomGraphPlatformPlacer.TryPlace(graph, shapes,
                 extent, extent, FloorClearanceRow, Mathf.Max(1, GraphMinDoorSpacing), safeRise,
                 PlayerWidth + 2f * CollisionMargin, Mathf.CeilToInt(PlayerHeight + CollisionMargin),
                 SafeHorizontalReach, attempt, Mathf.Clamp(GraphPlacementChecks, 100, 20000),
                 Mathf.Clamp(GraphMaxRouteBridges, 0, 16),
-                Mathf.Clamp(GraphAnchorRelaxIterations, 8, 128),
+                Mathf.Clamp(GraphAnchorRelaxIterations, 8, 128),GraphReserveJumpSpaces,
+                Mathf.Max(0f,GraphReservationPenalty),GraphCaptureDebugSnapshot,currentGraphReport,
+                GraphCaptureDebugSnapshot? (System.Func<List<Vector2[]>>)CaptureGraphJumps:null,
                 (id, p, neighbours) => AcceptGraphPlatform(p, neighbours, marks),
                 p => UndoGraphPlatform(p, marks), ProtectGraphConnection, out int checks,
                 out var physicalRoutes, out string placementReason);
+            LastGraphDiagnostic.Snapshot=currentGraphReport.DebugSnapshot;
             if (!success)
             {
                 data.graphPlacementFailure = placementReason + ", checks=" + checks;
@@ -150,9 +184,13 @@ public partial class RoomMaker
             }
 
             // Establish a real floor only after all mandatory terrain exists.
-            if (!FinalizeGraphFloor(out Platform recovery))
+            phaseStart=Stopwatch.GetTimestamp();
+            bool floorOK=FinalizeGraphFloor(out Platform recovery);
+            LastGraphDiagnostic.FloorTicks+=Stopwatch.GetTimestamp()-phaseStart;
+            if (!floorOK)
             {
                 data.graphPlacementFailure = "floor recovery connection failed";
+                if(LastGraphDiagnostic.Snapshot!=null)LastGraphDiagnostic.Snapshot.Failure=data.graphPlacementFailure;
                 continue;
             }
 
@@ -166,21 +204,29 @@ public partial class RoomMaker
             {
                 MarkRoute(physicalRoutes[i], i);
             }
+            phaseStart=Stopwatch.GetTimestamp();
             CompactGeneratedBounds();
-            if (!ValidateGraphTerrain(graph, shapes, physicalRoutes, recovery, out string reason))
+            bool valid=ValidateGraphTerrain(graph, shapes, physicalRoutes, recovery, out string reason);
+            LastGraphDiagnostic.FinalValidationTicks+=Stopwatch.GetTimestamp()-phaseStart;
+            if (!valid)
             {
                 data.graphPlacementFailure = reason;
+                if(LastGraphDiagnostic.Snapshot!=null)LastGraphDiagnostic.Snapshot.Failure=reason;
                 continue;
             }
             data.graphPlacementAttempt = attempt;
             data.graphPlacementFailure = null;
             extraRouteCount = graph.Edges.Count - graph.Nodes.Count + 1;
             floorRecoveryLinks = 1;
+            phaseStart=Stopwatch.GetTimestamp();
             if (UseGraphSupplementaryTerrain) GenerateGraphSupplementaryTerrain(graph);
+            LastGraphDiagnostic.SupplementaryTicks+=Stopwatch.GetTimestamp()-phaseStart;
+            currentGraphReport=null;
             if (LogRoomGeneration)
                 Debug.Log($"[RoomGraph] seed={graph.Seed} topology={graph.Topology} attempt={attempt} checks={checks}", this);
             return true;
         }
+        currentGraphReport=null;
         Debug.LogWarning($"[RoomGraph] seed={graph.Seed} topology={graph.Topology} failed: {data.graphPlacementFailure}. Using safe floor room.", this);
         return false;
     }
@@ -188,20 +234,21 @@ public partial class RoomMaker
     private bool AcceptGraphPlatform(Platform p, List<Platform> neighbours,
         Dictionary<Platform,int> marks)
     {
-        if (!IsInsideRoom(p) || BlocksProtectedJump(p)) return false;
+        if (!IsInsideRoom(p)){currentGraphReport.BoundsRejects++;return false;}
+        if (BlocksProtectedJump(p)){currentGraphReport.ProtectedRejects++;return false;}
         RectInt b = p.Bounds;
         int h = Mathf.CeilToInt(PlayerHeight + CollisionMargin);
         int w = Mathf.CeilToInt(PlayerWidth * .5f + CollisionMargin);
         b.xMin -= w; b.xMax += w; b.yMin -= h; b.yMax += h;
         foreach (var other in platforms)
-            if (b.Overlaps(other.Bounds)) return false;
+            if (b.Overlaps(other.Bounds)){currentGraphReport.ClearanceRejects++;return false;}
 
         var arcs = new List<JumpArc>();
-        if (!CollectInternalArcs(p, arcs)) return false;
+        if (!CollectInternalArcs(p, arcs)){currentGraphReport.JumpRejects++;return false;}
         foreach (var other in neighbours)
         {
             if (!TryFindJump(other, p, out JumpArc forward) ||
-                !TryFindJump(p, other, out JumpArc reverse)) return false;
+                !TryFindJump(p, other, out JumpArc reverse)){currentGraphReport.JumpRejects++;return false;}
             arcs.Add(forward); arcs.Add(reverse);
         }
         marks.Add(p, protectedJumps.Count);
@@ -215,7 +262,7 @@ public partial class RoomMaker
     private bool ProtectGraphConnection(Platform a, Platform b)
     {
         if (!TryFindJump(a,b,out JumpArc forward) ||
-            !TryFindJump(b,a,out JumpArc reverse)) return false;
+            !TryFindJump(b,a,out JumpArc reverse)){currentGraphReport.JumpRejects++;return false;}
         protectedJumps.Add(forward);
         protectedJumps.Add(reverse);
         return true;

@@ -28,6 +28,40 @@ public static class RoomPlacementChecks
         }
     }
 
+    private sealed class Perf
+    {
+        readonly List<double> values=new List<double>();
+        public void Add(long ticks)=>values.Add(ticks*1000.0/Stopwatch.Frequency);
+        public string Summary()
+        {
+            if(values.Count==0)return "n/a";
+            values.Sort();double sum=0;foreach(double v in values)sum+=v;
+            return $"mean={sum/values.Count:F2}ms median={values[(values.Count-1)/2]:F2}ms P95={values[Math.Max(0,(int)Math.Ceiling(values.Count*.95)-1)]:F2}ms P99={values[Math.Max(0,(int)Math.Ceiling(values.Count*.99)-1)]:F2}ms max={values[values.Count-1]:F2}ms";
+        }
+    }
+
+    private sealed class ReservationTotals
+    {
+        public int Attempts,Regions,Jobs,Relaxed;
+        public long Area,Overlap,Plan,Released,Samples,Reach,Collision,Rejects,Penalties,Commit,Protected,Jump,Bounds,Clearance;
+        public void Add(RoomGraphPlatformPlacer.Report r)
+        {
+            Attempts++;Regions+=r.Regions;Jobs+=r.Jobs;Relaxed+=r.RelaxedJobs;
+            Area+=r.Area;Overlap+=r.Overlap;Plan+=r.PlanArea;Released+=r.ReleasedArea;
+            Samples+=r.Samples;Reach+=r.ReachPositions;Collision+=r.CollisionPositions;
+            Rejects+=r.ReservationRejects;Penalties+=r.ReservationPenalties;Commit+=r.CommitRejects;
+            Protected+=r.ProtectedRejects;Jump+=r.JumpRejects;Bounds+=r.BoundsRejects;Clearance+=r.ClearanceRejects;
+        }
+        public string Summary()=> $"attempts={Attempts} mean regions={Regions/(double)Math.Max(1,Attempts):F1} mean union={Area/(double)Math.Max(1,Attempts):F1} tiles² area ratio={RateLong(Area,Plan):F2}% overlap={RateLong(Overlap,Area):F2}% released={RateLong(Released,Area):F2}% relaxed jobs={Relaxed}/{Jobs} samples={Samples} reservation rejects={Rejects} penalties={Penalties} reach-pruned positions={Reach} collision-pruned positions={Collision} commit rejects={Commit} (protected={Protected}, jump={Jump}, bounds={Bounds}, clearance={Clearance})";
+        private static double RateLong(long a,long b)=>b==0?0:100.0*a/b;
+    }
+
+    public sealed class DebugEntry
+    {
+        public string Label;
+        public RoomGraphPlatformPlacer.Snapshot Snapshot;
+    }
+    public static readonly List<DebugEntry> DebugEntries=new List<DebugEntry>();
     private static double Rate(int n, int total) => total == 0 ? 0 : 100.0 * n / total;
 
     [MenuItem("PatchNote/Diagnostics/Run room placement checks (100)")]
@@ -83,6 +117,13 @@ public static class RoomPlacementChecks
         var failures = new List<string>();
         var reasons = new Dictionary<string, int>();
         long totalTicks = 0;
+        var perf=new Dictionary<string,Perf>();
+        var reservations=new Dictionary<string,ReservationTotals>();
+        void Time(string key,long ticks)
+        {if(!perf.TryGetValue(key,out Perf p))perf[key]=p=new Perf();p.Add(ticks);}
+        void Reserve(string key,RoomGraphPlatformPlacer.Report r)
+        {if(!reservations.TryGetValue(key,out ReservationTotals t))reservations[key]=t=new ReservationTotals();t.Add(r);}
+        DebugEntries.Clear();
         int structures = 0, extras = 0, bridges = 0, recoveryLedges = 0;
         bool cancelled = false;
         var go = new GameObject("Temporary room placement diagnostics");
@@ -99,7 +140,7 @@ public static class RoomPlacementChecks
             maker.LogRoomGeneration = false;
             // No renderer references should be used by the shared data path.
             maker.tilemap = null; maker.tileset = null; maker.doorPrefab = null;
-            Debug.Log($"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion}, anchor iterations={maker.GraphAnchorRelaxIterations}");
+            Debug.Log($"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion}, anchor iterations={maker.GraphAnchorRelaxIterations}, reservations={maker.GraphReserveJumpSpaces}, penalty={maker.GraphReservationPenalty}, snapshots={maker.GraphCaptureDebugSnapshot}");
             for (int world = 0; all.Total < requested && !cancelled; world++)
             {
                 int stage = 1 + world % 3;
@@ -145,8 +186,29 @@ public static class RoomPlacementChecks
                         else reason = "unexpected layout " + data.layoutType;
                     }
                     catch (Exception e) { reason = e.GetType().Name + ": " + e.Message; }
-                    finally { totalTicks += Stopwatch.GetTimestamp() - start; }
+                    finally { long elapsed=Stopwatch.GetTimestamp()-start;totalTicks+=elapsed;Time("total",elapsed); }
                     string topology = data?.terrainGraph == null ? "unknown" : data.terrainGraph.Topology.ToString();
+                    var diagnostic=data==null?null:maker.LastGraphDiagnostic;
+                    if(diagnostic!=null)
+                    {
+                        long anchor=0,reserve=0,candidate=0,validation=0;
+                        foreach(var r in diagnostic.Attempts)
+                        {
+                            Reserve("all",r);Reserve(topology,r);
+                            Reserve(result==0?"normal":"fallback/error",r);
+                            anchor+=r.AnchorTicks;reserve+=r.ReservationTicks;
+                            candidate+=r.CandidateTicks;validation+=r.ValidationTicks;
+                        }
+                        Time("shape",diagnostic.ShapeTicks);Time("anchors",anchor);
+                        Time("reservations",reserve);Time("candidate search",candidate);
+                        Time("commit validation",validation);Time("floor",diagnostic.FloorTicks);
+                        Time("final validation",diagnostic.FinalValidationTicks);Time("supplementary",diagnostic.SupplementaryTicks);
+                        if(result!=0&&diagnostic.Attempts.Count>0)
+                            reason=(reason??"unknown")+" | "+diagnostic.Attempts[diagnostic.Attempts.Count-1].Summary();
+                        if(diagnostic.Snapshot!=null&&DebugEntries.Count<128&&
+                            (result!=0||DebugEntries.Count==0))
+                            DebugEntries.Add(new DebugEntry{Label=$"world={world} stage={stage} room={node.roomId} {topology} {(result==0?"normal":"failure")}",Snapshot=diagnostic.Snapshot});
+                    }
                     all.Add(result);
                     Tally(groups, "topology/" + topology, result);
                     Tally(groups, "doors/" + node.connections.Count, result);
@@ -158,6 +220,7 @@ public static class RoomPlacementChecks
                         failures.Add($"world={world} stage={stage} room={node.roomId} roomSeed={node.roomSeed} topology={topology} doors={node.connections.Count} result={(result == 1 ? "SafeFallback" : "ERROR")} reason={reason}");
                         // Aggregate exhausted-search messages independently of check count.
                         int sep = reason.IndexOf(", checks=", StringComparison.Ordinal);
+                        if(sep<0)sep=reason.IndexOf(" | ",StringComparison.Ordinal);
                         string key = sep < 0 ? reason : reason.Substring(0, sep);
                         reasons.TryGetValue(key, out int n); reasons[key] = n + 1;
                     }
@@ -186,6 +249,12 @@ public static class RoomPlacementChecks
         foreach (var key in keys) report.Append("\n  ").Append(key).Append(": ").Append(groups[key].Summary());
         foreach (var pair in reasons) report.Append($"\n  failure reason ({pair.Value}): {pair.Key}");
         Debug.Log(report.ToString());
+        var detail=new StringBuilder("[RoomPlacementChecks] Reservation diagnostics (all attempts; position-prunes and sampled rejects have different units)");
+        foreach(var pair in reservations)detail.Append("\n  ").Append(pair.Key).Append(": ").Append(pair.Value.Summary());
+        Debug.Log(detail.ToString());
+        var timing=new StringBuilder("[RoomPlacementChecks] Phase timing (per room, all attempts)");
+        foreach(var pair in perf)timing.Append("\n  ").Append(pair.Key).Append(": ").Append(pair.Value.Summary());
+        Debug.Log(timing.ToString());
         // Chunk seed logs so a large run does not exceed one console entry.
         for (int i = 0; i < failures.Count; i += 20)
             Debug.Log("[RoomPlacementChecks] Failure seeds\n" +
