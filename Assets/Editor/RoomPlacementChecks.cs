@@ -131,7 +131,7 @@ public static class RoomPlacementChecks
                             foreach (var p in data.platforms)
                             {
                                 if (!string.IsNullOrEmpty(p.structureKind)) structures++;
-                                if (p.graphNodeId < 0 && p.structureGroup == 0 &&
+                                if (p.graphNodeId < 0 && p.mainRouteIds.Count == 0 && p.structureGroup == 0 &&
                                     p.generatedBlockKind == RoomMaker.GeneratedBlockKind.None) extras++;
                             }
                         }
