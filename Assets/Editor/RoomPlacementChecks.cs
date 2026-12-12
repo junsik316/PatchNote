@@ -72,6 +72,83 @@ public static class RoomPlacementChecks
     [MenuItem("PatchNote/Diagnostics/Run room placement checks (1000)")]
     public static void Run1000() => Run(1000);
 
+    [MenuItem("PatchNote/Diagnostics/Compare collision implementations (100)")]
+    public static void CompareCollision100()
+    {
+        var source=FindSource();
+        if(EditorApplication.isPlayingOrWillChangePlaymode||source==null||
+            source.mapTree==null||source.mapManager==null||!source.UseGraphTerrainGeneration)
+        {Debug.LogError("[CollisionParity] Open gameplay scene in Edit Mode and select RoomMaker.");return;}
+        var go=new GameObject("Temporary collision parity diagnostics");
+        go.hideFlags=HideFlags.HideAndDontSave;go.SetActive(false);
+        int total=0,mismatch=0;long oldTicks=0,newTicks=0;
+        try
+        {
+            var map=go.AddComponent<MapTree>();EditorUtility.CopySerialized(source.mapTree,map);
+            var maker=go.AddComponent<RoomMaker>();EditorUtility.CopySerialized(source,maker);
+            maker.mapTree=map;maker.mapManager=source.mapManager;maker.LogRoomGeneration=false;
+            maker.GraphCaptureDebugSnapshot=false;
+            maker.tilemap=null;maker.tileset=null;maker.doorPrefab=null;
+            for(int world=0;total<100;world++)
+            {
+                int stage=1+world%3;map.GenerateMap(map.CaptureGenerationContext(world,stage));
+                foreach(var node in map.GetRooms())
+                {
+                    if(node.type==MapTree.NodeType.boss||total>=100)continue;
+                    if(EditorUtility.DisplayCancelableProgressBar("Collision parity",total+"/100",total/100f))
+                        return;
+                    maker.GraphOptimizeCollision=false;
+                    long stamp=Stopwatch.GetTimestamp();
+                    var reference=maker.GenerateRoomForDiagnostics(node);
+                    oldTicks+=Stopwatch.GetTimestamp()-stamp;
+                    maker.GraphOptimizeCollision=true;stamp=Stopwatch.GetTimestamp();
+                    var optimized=maker.GenerateRoomForDiagnostics(node);
+                    newTicks+=Stopwatch.GetTimestamp()-stamp;
+                    total++;
+                    if(!SameRoom(reference,optimized))
+                    {
+                        mismatch++;
+                        Debug.LogError($"[CollisionParity] mismatch world={world} stage={stage} room={node.roomId} seed={node.roomSeed}");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            EditorUtility.ClearProgressBar();UnityEngine.Object.DestroyImmediate(go);
+            Debug.Log($"[CollisionParity] rooms={total} mismatches={mismatch} reference={oldTicks*1000.0/Stopwatch.Frequency/Math.Max(1,total):F2}ms optimized={newTicks*1000.0/Stopwatch.Frequency/Math.Max(1,total):F2}ms (mean, same seeds)");
+        }
+    }
+
+    private static bool SameList<T>(IList<T> a,IList<T> b)
+    {
+        if(a==null||b==null)return a==null&&b==null;
+        if(a.Count!=b.Count)return false;
+        for(int i=0;i<a.Count;i++)if(!EqualityComparer<T>.Default.Equals(a[i],b[i]))return false;
+        return true;
+    }
+
+    private static bool SameRoom(RoomData a,RoomData b)
+    {
+        if(a.layoutType!=b.layoutType||a.graphPlacementAttempt!=b.graphPlacementAttempt||
+            a.graphPlacementFailure!=b.graphPlacementFailure||a.roomSize!=b.roomSize||
+            a.floorTileY!=b.floorTileY||a.platforms.Count!=b.platforms.Count)return false;
+        for(int i=0;i<a.platforms.Count;i++)
+        {
+            var p=a.platforms[i];var q=b.platforms[i];
+            if(p.position!=q.position||p.width!=q.width||p.thickness!=q.thickness||
+                p.type!=q.type||p.shape!=q.shape||p.noiseSeed!=q.noiseSeed||
+                p.graphNodeId!=q.graphNodeId||p.generatedBlockKind!=q.generatedBlockKind||
+                p.isFloorRecovery!=q.isFloorRecovery||p.targetNode!=q.targetNode||
+                p.structureKind!=q.structureKind||p.structureGroup!=q.structureGroup||
+                !p.structureFootprint.Equals(q.structureFootprint)||
+                !SameList(p.surfaceOffsets,q.surfaceOffsets)||!SameList(p.bottomTrim,q.bottomTrim)||
+                !SameList(p.enemyRuleSlots,q.enemyRuleSlots)||!SameList(p.elements,q.elements)||
+                !SameList(p.mainRouteIds,q.mainRouteIds)||!SameList(p.mainRouteOrders,q.mainRouteOrders))return false;
+        }
+        return true;
+    }
+
     private static RoomMaker FindSource()
     {
         if (Selection.activeGameObject != null)
