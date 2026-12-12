@@ -322,45 +322,7 @@ public partial class RoomMaker : MonoBehaviour
         }
         else
         {
-            RoomLayoutType layout;
-            if (node.type == MapTree.NodeType.boss)
-            {
-                layout = RoomLayoutType.BossArena;
-                if (UseGraphTerrainGeneration)
-                {
-                    var random = new SeededRandom(SeedUtility.Derive(node.roomSeed, SeedDomain.Layout));
-                    Mapsize = new Vector2Int(random.Next(100, 141), random.Next(45, 71));
-                }
-                else Mapsize = ChooseRoomSize(node.type);
-            }
-            else
-            {
-                PlanEnemyRules();
-                if (UseGraphTerrainGeneration && data.graphContext != null)
-                {
-                    layout = TryGenerateGraphTerrain(data) ?
-                        RoomLayoutType.GraphTerrain : RoomLayoutType.SafeFallback;
-                    if (layout == RoomLayoutType.SafeFallback) GenerateSafeGraphFallback();
-                }
-                else
-                {
-                    Mapsize = ChooseRoomSize(node.type);
-                    layout = ChooseLayout(node.type);
-                    try { GenerateNormalPlatforms(layout); }
-                    catch (System.InvalidOperationException ex)
-                    {
-                        Debug.LogWarning("[RoomGen] Legacy placement failed: " + ex.Message, this);
-                        layout = RoomLayoutType.SafeFallback;
-                        GenerateSafeGraphFallback();
-                    }
-                }
-                PlacePlatformElements();
-                CompactGeneratedBounds();
-            }
-
-            data.roomSize = Mapsize;
-            data.layoutType = layout;
-            SaveRoomData(data);
+            GenerateFreshRoomData(node, data);
         }
 
         if (LogRoomGeneration) LogGeneratedRoom(data, hasUsableSnapshot);
@@ -380,6 +342,72 @@ public partial class RoomMaker : MonoBehaviour
         return tilemap.GetCellCenterWorld(new Vector3Int(
             start.position.x, start.position.y + 1, 0)) + Vector3.up * 1.5f;
     }
+
+    // Shared by gameplay and the editor diagnostic; no rendering or door
+    // instantiation here. Always called with a fresh room and clean state.
+    private void GenerateFreshRoomData(MapTree.Node node, RoomData data)
+    {
+        RoomLayoutType layout;
+        if (node.type == MapTree.NodeType.boss)
+        {
+            layout = RoomLayoutType.BossArena;
+            if (UseGraphTerrainGeneration)
+            {
+                var random = new SeededRandom(SeedUtility.Derive(node.roomSeed, SeedDomain.Layout));
+                Mapsize = new Vector2Int(random.Next(100, 141), random.Next(45, 71));
+            }
+            else Mapsize = ChooseRoomSize(node.type);
+        }
+        else
+        {
+            PlanEnemyRules();
+            if (UseGraphTerrainGeneration && data.graphContext != null)
+            {
+                layout = TryGenerateGraphTerrain(data) ?
+                    RoomLayoutType.GraphTerrain : RoomLayoutType.SafeFallback;
+                if (layout == RoomLayoutType.SafeFallback) GenerateSafeGraphFallback();
+            }
+            else
+            {
+                Mapsize = ChooseRoomSize(node.type);
+                layout = ChooseLayout(node.type);
+                try { GenerateNormalPlatforms(layout); }
+                catch (System.InvalidOperationException ex)
+                {
+                    Debug.LogWarning("[RoomGen] Legacy placement failed: " + ex.Message, this);
+                    layout = RoomLayoutType.SafeFallback;
+                    GenerateSafeGraphFallback();
+                }
+            }
+            PlacePlatformElements();
+            CompactGeneratedBounds();
+        }
+
+        data.roomSize = Mapsize;
+        data.layoutType = layout;
+        SaveRoomData(data);
+    }
+
+#if UNITY_EDITOR
+    // Only call on an isolated temporary RoomMaker. The original scene's
+    // MapManager is read solely for the player profile and enemy rules.
+    public RoomData GenerateRoomForDiagnostics(MapTree.Node node)
+    {
+        if (node == null || node.type == MapTree.NodeType.boss ||
+            mapTree == null || mapManager == null || !UseGraphTerrainGeneration)
+            throw new System.InvalidOperationException("Graph diagnostics require a non-boss node and configured graph generator.");
+        currentNode = node;
+        ResetGraphPlacement();
+        CacheBaseMovementProfile();
+        var data = new RoomData
+        {
+            node = node, roomId = node.roomId, roomSeed = node.roomSeed,
+            graphContext = mapTree.CreateRoomGraphContext(node)
+        };
+        GenerateFreshRoomData(node, data);
+        return data;
+    }
+#endif
 
     private Vector2Int ChooseRoomSize(MapTree.NodeType type)
     {
