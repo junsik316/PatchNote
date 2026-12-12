@@ -17,7 +17,98 @@ public partial class RoomMaker
     public bool GraphReserveJumpSpaces = true;
     [Min(0f)] public float GraphReservationPenalty = 2f;
     public bool GraphCaptureDebugSnapshot = false;
-    public const int GraphPlacementVersion = 6;
+    public bool GraphOptimizeCollision = true;
+    public const int GraphPlacementVersion = 7;
+
+    // Active ONLY inside the fixed-coordinate mandatory route search.
+    // Floor translation, compacting, supplementary terrain and legacy
+    // mutations never use this state. Every placed platform is immutable
+    // until removed; unplaced candidate positions are part of the key.
+    private sealed class GraphCollisionState
+    {
+        public readonly Dictionary<Vector2Int,int> Solids=new Dictionary<Vector2Int,int>();
+        public readonly Dictionary<Vector2Int,int> Protected=new Dictionary<Vector2Int,int>();
+        public readonly HashSet<Platform> Members=new HashSet<Platform>();
+        public readonly List<Vector2Int[]> ArcCells=new List<Vector2Int[]>();
+        public readonly Stack<int> Parents=new Stack<int>();
+        public readonly Dictionary<(int,Platform,Vector2Int,Platform,Vector2Int,int,int,int,int,int,int),
+            (bool ok,JumpArc arc)> JumpResults=
+            new Dictionary<(int,Platform,Vector2Int,Platform,Vector2Int,int,int,int,int,int,int),(bool,JumpArc)>();
+        public int State,NextState;
+    }
+    private GraphCollisionState graphCollision;
+
+    private static void ChangeCell(Dictionary<Vector2Int,int> cells,Vector2Int cell,int delta)
+    {
+        cells.TryGetValue(cell,out int count);
+        count+=delta;
+        if(count==0)cells.Remove(cell);else cells[cell]=count;
+    }
+
+    private void IndexPlatform(Platform p,int delta)
+    {
+        if(graphCollision==null)return;
+        RectInt b=p.Bounds;
+        for(int y=b.yMin;y<b.yMax;y++)
+        for(int x=b.xMin;x<b.xMax;x++)
+            if(PlatformHasTile(p,x,y))
+                ChangeCell(graphCollision.Solids,new Vector2Int(x,y),delta);
+        if(delta>0)
+        {
+            graphCollision.Members.Add(p);
+            graphCollision.Parents.Push(graphCollision.State);
+            graphCollision.State=++graphCollision.NextState;
+        }
+        else
+        {
+            graphCollision.Members.Remove(p);
+            graphCollision.State=graphCollision.Parents.Pop();
+        }
+    }
+
+    private static bool IndexedBodyHits(Rect body,Dictionary<Vector2Int,int> cells)
+    {
+        int x0=Mathf.FloorToInt(body.xMin),x1=Mathf.CeilToInt(body.xMax);
+        int y0=Mathf.FloorToInt(body.yMin),y1=Mathf.CeilToInt(body.yMax);
+        for(int y=y0;y<y1;y++)
+        for(int x=x0;x<x1;x++)
+            if(cells.ContainsKey(new Vector2Int(x,y)))return true;
+        return false;
+    }
+
+    private void SyncProtectedIndex()
+    {
+        var index=graphCollision;
+        for(int i=index.ArcCells.Count;i<protectedJumps.Count;i++)
+        {
+            JumpArc arc=protectedJumps[i];
+            var cells=new HashSet<Vector2Int>();
+            int steps=Mathf.Max(60,Mathf.CeilToInt(arc.duration/.025f));
+            for(int k=0;k<=steps;k++)
+            {
+                Rect body=PlayerRectAt(arc,arc.duration*k/steps);
+                int x0=Mathf.FloorToInt(body.xMin),x1=Mathf.CeilToInt(body.xMax);
+                int y0=Mathf.FloorToInt(body.yMin),y1=Mathf.CeilToInt(body.yMax);
+                for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++)
+                    cells.Add(new Vector2Int(x,y));
+            }
+            var unique=new Vector2Int[cells.Count];cells.CopyTo(unique);
+            index.ArcCells.Add(unique);
+            foreach(var cell in unique)ChangeCell(index.Protected,cell,1);
+            currentGraphReport.IndexedArcs++;
+        }
+    }
+
+    private void TrimProtectedIndex(int mark)
+    {
+        if(graphCollision==null)return;
+        var index=graphCollision;
+        for(int i=index.ArcCells.Count-1;i>=mark;i--)
+        {
+            foreach(var cell in index.ArcCells[i])ChangeCell(index.Protected,cell,-1);
+            index.ArcCells.RemoveAt(i);
+        }
+    }
 
     public sealed class GraphDiagnostic
     {
@@ -165,7 +256,14 @@ public partial class RoomMaker
             currentGraphReport=new RoomGraphPlatformPlacer.Report();
             LastGraphDiagnostic.Attempts.Add(currentGraphReport);
             var marks = new Dictionary<Platform, int>();
-            bool success = RoomGraphPlatformPlacer.TryPlace(graph, shapes,
+            bool success;
+            int checks;
+            List<List<Platform>> physicalRoutes;
+            string placementReason;
+            graphCollision=GraphOptimizeCollision?new GraphCollisionState():null;
+            try
+            {
+            success = RoomGraphPlatformPlacer.TryPlace(graph, shapes,
                 extent, extent, FloorClearanceRow, Mathf.Max(1, GraphMinDoorSpacing), safeRise,
                 PlayerWidth + 2f * CollisionMargin, Mathf.CeilToInt(PlayerHeight + CollisionMargin),
                 SafeHorizontalReach, attempt, Mathf.Clamp(GraphPlacementChecks, 100, 20000),
@@ -174,8 +272,10 @@ public partial class RoomMaker
                 Mathf.Max(0f,GraphReservationPenalty),GraphCaptureDebugSnapshot,currentGraphReport,
                 GraphCaptureDebugSnapshot? (System.Func<List<Vector2[]>>)CaptureGraphJumps:null,
                 (id, p, neighbours) => AcceptGraphPlatform(p, neighbours, marks),
-                p => UndoGraphPlatform(p, marks), ProtectGraphConnection, out int checks,
-                out var physicalRoutes, out string placementReason);
+                p => UndoGraphPlatform(p, marks), ProtectGraphConnection, out checks,
+                out physicalRoutes, out placementReason);
+            }
+            finally { graphCollision=null; }
             LastGraphDiagnostic.Snapshot=currentGraphReport.DebugSnapshot;
             if (!success)
             {
@@ -235,7 +335,10 @@ public partial class RoomMaker
         Dictionary<Platform,int> marks)
     {
         if (!IsInsideRoom(p)){currentGraphReport.BoundsRejects++;return false;}
-        if (BlocksProtectedJump(p)){currentGraphReport.ProtectedRejects++;return false;}
+        long stamp=Stopwatch.GetTimestamp();
+        bool blocked=BlocksProtectedJump(p);
+        currentGraphReport.ProtectedTicks+=Stopwatch.GetTimestamp()-stamp;
+        if (blocked){currentGraphReport.ProtectedRejects++;return false;}
         RectInt b = p.Bounds;
         int h = Mathf.CeilToInt(PlayerHeight + CollisionMargin);
         int w = Mathf.CeilToInt(PlayerWidth * .5f + CollisionMargin);
@@ -244,15 +347,21 @@ public partial class RoomMaker
             if (b.Overlaps(other.Bounds)){currentGraphReport.ClearanceRejects++;return false;}
 
         var arcs = new List<JumpArc>();
-        if (!CollectInternalArcs(p, arcs)){currentGraphReport.JumpRejects++;return false;}
-        foreach (var other in neighbours)
+        stamp=Stopwatch.GetTimestamp();
+        try
         {
-            if (!TryFindJump(other, p, out JumpArc forward) ||
-                !TryFindJump(p, other, out JumpArc reverse)){currentGraphReport.JumpRejects++;return false;}
-            arcs.Add(forward); arcs.Add(reverse);
+            if (!CollectInternalArcs(p, arcs)){currentGraphReport.JumpRejects++;return false;}
+            foreach (var other in neighbours)
+            {
+                if (!TryFindJump(other, p, out JumpArc forward) ||
+                    !TryFindJump(p, other, out JumpArc reverse)){currentGraphReport.JumpRejects++;return false;}
+                arcs.Add(forward); arcs.Add(reverse);
+            }
         }
+        finally { currentGraphReport.JumpTicks+=Stopwatch.GetTimestamp()-stamp; }
         marks.Add(p, protectedJumps.Count);
         AddPlatform(p, true);
+        IndexPlatform(p,1);
         protectedJumps.AddRange(arcs);
         return true;
     }
@@ -261,11 +370,16 @@ public partial class RoomMaker
     // connection is verified with the entire placed geometry present.
     private bool ProtectGraphConnection(Platform a, Platform b)
     {
-        if (!TryFindJump(a,b,out JumpArc forward) ||
-            !TryFindJump(b,a,out JumpArc reverse)){currentGraphReport.JumpRejects++;return false;}
-        protectedJumps.Add(forward);
-        protectedJumps.Add(reverse);
-        return true;
+        long stamp=Stopwatch.GetTimestamp();
+        try
+        {
+            if (!TryFindJump(a,b,out JumpArc forward) ||
+                !TryFindJump(b,a,out JumpArc reverse)){currentGraphReport.JumpRejects++;return false;}
+            protectedJumps.Add(forward);
+            protectedJumps.Add(reverse);
+            return true;
+        }
+        finally {currentGraphReport.JumpTicks+=Stopwatch.GetTimestamp()-stamp;}
     }
 
     private bool TryGraphFloorConnection(Platform target, out JumpArc forward, out JumpArc reverse)
@@ -369,6 +483,8 @@ public partial class RoomMaker
     private void UndoGraphPlatform(Platform p, Dictionary<Platform,int> marks)
     {
         int from = marks[p];
+        TrimProtectedIndex(from);
+        IndexPlatform(p,-1);
         protectedJumps.RemoveRange(from, protectedJumps.Count - from);
         marks.Remove(p);
         platforms.Remove(p);

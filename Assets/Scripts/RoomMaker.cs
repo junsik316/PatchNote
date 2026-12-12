@@ -1774,6 +1774,26 @@ public partial class RoomMaker : MonoBehaviour
     private bool TrySurfaceJump(Platform from, RoomTerrainGeometry.Surface a,
         Platform to, RoomTerrainGeometry.Surface b, out JumpArc arc)
     {
+        if (graphCollision == null)
+            return TrySurfaceJumpUncached(from,a,to,b,out arc);
+        var key = (graphCollision.State,from,from.position,to,to.position,
+            a.MinX,a.MaxX,a.TopY,b.MinX,b.MaxX,b.TopY);
+        if(graphCollision.JumpResults.TryGetValue(key,out var saved))
+        {
+            currentGraphReport.JumpCacheHits++;
+            arc=saved.arc;return saved.ok;
+        }
+        currentGraphReport.JumpCacheMisses++;
+        bool ok=TrySurfaceJumpUncached(from,a,to,b,out arc);
+        // Bounded attempt-local cache; never rely on a hash alone.
+        if(graphCollision.JumpResults.Count>=32768)graphCollision.JumpResults.Clear();
+        graphCollision.JumpResults[key]=(ok,arc);
+        return ok;
+    }
+
+    private bool TrySurfaceJumpUncached(Platform from, RoomTerrainGeometry.Surface a,
+        Platform to, RoomTerrainGeometry.Surface b, out JumpArc arc)
+    {
         arc = default(JumpArc);
         if (movement.walkSpeed <= 0f || movement.jumpVelocity <= 0f || movement.gravity <= 0f)
             return false;
@@ -1826,11 +1846,23 @@ public partial class RoomMaker : MonoBehaviour
                 body.yMin < floorTileY + 1f || body.yMax > Mapsize.y - 2f)
                 return false;
 
-            if (IntersectsPlatform(body, to) || IntersectsPlatform(body, from))
-                return false;
-            foreach (Platform other in platforms)
-                if (other != from && other != to && IntersectsPlatform(body, other))
+            if (graphCollision != null)
+            {
+                // The index contains committed solid tiles. Uncommitted
+                // source/target geometry still receives the exact test.
+                if (IndexedBodyHits(body,graphCollision.Solids) ||
+                    (!graphCollision.Members.Contains(to) && IntersectsPlatform(body,to)) ||
+                    (!graphCollision.Members.Contains(from) && IntersectsPlatform(body,from)))
                     return false;
+            }
+            else
+            {
+                if (IntersectsPlatform(body, to) || IntersectsPlatform(body, from))
+                    return false;
+                foreach (Platform other in platforms)
+                    if (other != from && other != to && IntersectsPlatform(body, other))
+                        return false;
+            }
         }
         return true;
     }
@@ -1858,6 +1890,16 @@ public partial class RoomMaker : MonoBehaviour
 
     private bool BlocksProtectedJump(Platform candidate)
     {
+        if(graphCollision!=null)
+        {
+            SyncProtectedIndex();
+            RectInt box=candidate.Bounds;
+            for(int y=box.yMin;y<box.yMax;y++)
+            for(int x=box.xMin;x<box.xMax;x++)
+                if(graphCollision.Protected.ContainsKey(new Vector2Int(x,y)) &&
+                    PlatformHasTile(candidate,x,y))return true;
+            return false;
+        }
         foreach (JumpArc jump in protectedJumps)
         {
             int steps = Mathf.Max(60,
@@ -1879,8 +1921,35 @@ public partial class RoomMaker : MonoBehaviour
             body.yMin >= box.yMax || body.yMax <= box.yMin)
             return false;
 
-        // Test actual CARVED tiles. Bounding boxes alone would report false
-        // head collisions inside a platform's deliberately hollow underside.
+        // Exact same open-edge tile intersection, but visit only columns
+        // and rows that can intersect the body. Profile columns are solid
+        // continuous intervals between trim and top.
+        if(UseGraphTerrainGeneration && GraphOptimizeCollision)
+        {
+            int x0=Mathf.Max(box.xMin,Mathf.FloorToInt(body.xMin));
+            int x1=Mathf.Min(box.xMax,Mathf.CeilToInt(body.xMax));
+            int y0=Mathf.Max(box.yMin,Mathf.FloorToInt(body.yMin));
+            int y1=Mathf.Min(box.yMax,Mathf.CeilToInt(body.yMax));
+            if(x0>=x1||y0>=y1)return false;
+            if(platform.surfaceOffsets!=null&&platform.surfaceOffsets.Length==platform.width)
+            {
+                for(int x=x0;x<x1;x++)
+                {
+                    int i=x-box.xMin;
+                    int top=platform.position.y+platform.surfaceOffsets[i];
+                    int trim=platform.bottomTrim!=null&&platform.bottomTrim.Length==platform.width?
+                        Mathf.Clamp(platform.bottomTrim[i],0,Mathf.Max(0,top-box.yMin)):0;
+                    if(Mathf.Max(y0,box.yMin+trim)<Mathf.Min(y1,top+1))return true;
+                }
+                return false;
+            }
+            for(int y=y0;y<y1;y++)
+            for(int x=x0;x<x1;x++)
+                if(PlatformHasTile(platform,x,y))return true;
+            return false;
+        }
+
+        // Reference implementation for A/B verification and legacy rooms.
         for (int y = box.yMin; y < box.yMax; y++)
         {
             if (body.yMin >= y + 1f || body.yMax <= y)

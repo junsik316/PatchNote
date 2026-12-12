@@ -340,3 +340,9 @@ flowchart TD
 - 각 논리 간선의 예상 점프를 작은 타일 사각형들의 합으로 근사한다. 다른 미완성 job의 예약 영역과 고체 발판 경계가 겹치면 첫 두 변형에서는 후보를 제외하고 이후 변형에서는 점수 페널티를 적용한다. 공중 공간끼리 중첩 가능. 구간 연결 성공 후 예약을 해제하고 기존 protectedJumps의 실제 검증 궤적을 보호한다. 예약은 실제 물리 궤적의 보증이 아니다. GraphReserveJumpSpaces / GraphReservationPenalty로 비교 가능.
 - 테스트는 모든 시도의 예약 합집합, 서로 다른 job 간 중첩, 계획 경계 면적 대비 비율, 해제된 근사 예약 면적, 후보 표본 거부/페널티, 구간에서 제거된 정수 좌표 수, 실제 검사 실패를 별도로 집계한다. 좌표 수와 후보 표본 수는 단위가 다르다. 단계별 평균/중앙값/P95/P99/최대 시간(모든 시도 포함).
 - 선택적 스냅샷: 앵커/발판 경계, 예약 사각형, 진입점, 실제 점프 중심 샘플, 최대 96개 거부 후보. 최종 실패 job에서 가장 깊게 배치된 상태를 롤백 전에 복사. 실패 후 실제 방 데이터에 저장하지 않는다. 에디터 진단 창에서 조회. 형상은 경계 상자 기반이며 전체 타일 렌더링이 아님.
+
+
+### 24. 충돌 검사 최적화 (GraphPlacementVersion 7)
+- GraphOptimizeCollision(default true) toggles the exact tile-range intersection optimization and the mandatory-route search indices. Protected arcs are sampled at the original times; each arc contributes its unique occupied tiles to a reference-counted sparse grid. Commit/rollback adds/removes actual solid tiles and trims protected arc contributions. Uncommitted endpoints are tested separately. Index is discarded before floor translation, compaction and supplementary generation; legacy paths retain the reference scan.
+- Surface jump result memoization keys the exact committed geometry prefix (monotonic state identity, restored on LIFO rollback), endpoint object identities and positions, and both surface bounds. Physics and room bounds are fixed during the attempt. Bounded 32768 entries per attempt. No hash-only equivalence, no cached results across attempts or mutable supplementary geometry. Original jump mode/order and sampling resolution unchanged.
+- Profile tile intersections visit only overlapping columns and use their contiguous solid intervals; other shapes visit only intersecting tiles. Diagnostic timing separately reports protected collision and jump feasibility as subsets of commit validation; counts cache hits/misses and indexed arcs. Unity A/B verification required.

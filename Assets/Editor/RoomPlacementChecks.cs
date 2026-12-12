@@ -44,6 +44,7 @@ public static class RoomPlacementChecks
     {
         public int Attempts,Regions,Jobs,Relaxed;
         public long Area,Overlap,Plan,Released,Samples,Reach,Collision,Rejects,Penalties,Commit,Protected,Jump,Bounds,Clearance;
+        public long CacheHits,CacheMisses,IndexedArcs;
         public void Add(RoomGraphPlatformPlacer.Report r)
         {
             Attempts++;Regions+=r.Regions;Jobs+=r.Jobs;Relaxed+=r.RelaxedJobs;
@@ -51,8 +52,9 @@ public static class RoomPlacementChecks
             Samples+=r.Samples;Reach+=r.ReachPositions;Collision+=r.CollisionPositions;
             Rejects+=r.ReservationRejects;Penalties+=r.ReservationPenalties;Commit+=r.CommitRejects;
             Protected+=r.ProtectedRejects;Jump+=r.JumpRejects;Bounds+=r.BoundsRejects;Clearance+=r.ClearanceRejects;
+            CacheHits+=r.JumpCacheHits;CacheMisses+=r.JumpCacheMisses;IndexedArcs+=r.IndexedArcs;
         }
-        public string Summary()=> $"attempts={Attempts} mean regions={Regions/(double)Math.Max(1,Attempts):F1} mean union={Area/(double)Math.Max(1,Attempts):F1} tiles² area ratio={RateLong(Area,Plan):F2}% overlap={RateLong(Overlap,Area):F2}% released={RateLong(Released,Area):F2}% relaxed jobs={Relaxed}/{Jobs} samples={Samples} reservation rejects={Rejects} penalties={Penalties} reach-pruned positions={Reach} collision-pruned positions={Collision} commit rejects={Commit} (protected={Protected}, jump={Jump}, bounds={Bounds}, clearance={Clearance})";
+        public string Summary()=> $"attempts={Attempts} mean regions={Regions/(double)Math.Max(1,Attempts):F1} mean union={Area/(double)Math.Max(1,Attempts):F1} tiles² area ratio={RateLong(Area,Plan):F2}% overlap={RateLong(Overlap,Area):F2}% released={RateLong(Released,Area):F2}% relaxed jobs={Relaxed}/{Jobs} samples={Samples} reservation rejects={Rejects} penalties={Penalties} reach-pruned positions={Reach} collision-pruned positions={Collision} commit rejects={Commit} (protected={Protected}, jump={Jump}, bounds={Bounds}, clearance={Clearance}) jump cache={CacheHits}/{CacheHits+CacheMisses} ({RateLong(CacheHits,CacheHits+CacheMisses):F2}%) indexed arcs={IndexedArcs}";
         private static double RateLong(long a,long b)=>b==0?0:100.0*a/b;
     }
 
@@ -140,7 +142,7 @@ public static class RoomPlacementChecks
             maker.LogRoomGeneration = false;
             // No renderer references should be used by the shared data path.
             maker.tilemap = null; maker.tileset = null; maker.doorPrefab = null;
-            Debug.Log($"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion}, anchor iterations={maker.GraphAnchorRelaxIterations}, reservations={maker.GraphReserveJumpSpaces}, penalty={maker.GraphReservationPenalty}, snapshots={maker.GraphCaptureDebugSnapshot}");
+            Debug.Log($"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion}, anchor iterations={maker.GraphAnchorRelaxIterations}, reservations={maker.GraphReserveJumpSpaces}, penalty={maker.GraphReservationPenalty}, snapshots={maker.GraphCaptureDebugSnapshot}, optimized collision={maker.GraphOptimizeCollision}");
             for (int world = 0; all.Total < requested && !cancelled; world++)
             {
                 int stage = 1 + world % 3;
@@ -191,17 +193,21 @@ public static class RoomPlacementChecks
                     var diagnostic=data==null?null:maker.LastGraphDiagnostic;
                     if(diagnostic!=null)
                     {
-                        long anchor=0,reserve=0,candidate=0,validation=0;
+                        long anchor=0,reserve=0,candidate=0,validation=0,protectedTicks=0,jumpTicks=0;
                         foreach(var r in diagnostic.Attempts)
                         {
                             Reserve("all",r);Reserve(topology,r);
                             Reserve(result==0?"normal":"fallback/error",r);
                             anchor+=r.AnchorTicks;reserve+=r.ReservationTicks;
                             candidate+=r.CandidateTicks;validation+=r.ValidationTicks;
+                            protectedTicks+=r.ProtectedTicks;jumpTicks+=r.JumpTicks;
                         }
                         Time("shape",diagnostic.ShapeTicks);Time("anchors",anchor);
                         Time("reservations",reserve);Time("candidate search",candidate);
-                        Time("commit validation",validation);Time("floor",diagnostic.FloorTicks);
+                        Time("commit validation",validation);
+                        Time("  protected jump collision (subset)",protectedTicks);
+                        Time("  jump feasibility (subset)",jumpTicks);
+                        Time("floor",diagnostic.FloorTicks);
                         Time("final validation",diagnostic.FinalValidationTicks);Time("supplementary",diagnostic.SupplementaryTicks);
                         if(result!=0&&diagnostic.Attempts.Count>0)
                             reason=(reason??"unknown")+" | "+diagnostic.Attempts[diagnostic.Attempts.Count-1].Summary();

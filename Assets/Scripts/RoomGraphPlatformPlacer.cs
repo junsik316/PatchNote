@@ -32,6 +32,7 @@ public static class RoomGraphPlatformPlacer
         public long CollisionPositions,ReachPositions,ReservationRejects,ReservationPenalties,
             Samples,CommitRejects,ProtectedRejects,JumpRejects,BoundsRejects,ClearanceRejects;
         public long AnchorTicks,ReservationTicks,CandidateTicks,ValidationTicks;
+        public long ProtectedTicks,JumpTicks,JumpCacheHits,JumpCacheMisses,IndexedArcs;
         public int FailedJob=-1;
         public Snapshot DebugSnapshot;
         public string Summary()=> $"regions={Regions} union={Area} overlap={Overlap} plan={PlanArea} released={ReleasedArea} samples={Samples} reach-pruned={ReachPositions} collision-pruned={CollisionPositions} reservation-rejects={ReservationRejects} reservation-penalties={ReservationPenalties} commit-rejects={CommitRejects} protected={ProtectedRejects} jump={JumpRejects} bounds={BoundsRejects} clearance={ClearanceRejects} relaxed={RelaxedJobs}";
