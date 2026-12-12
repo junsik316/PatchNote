@@ -18,7 +18,58 @@ public partial class RoomMaker
     [Min(0f)] public float GraphReservationPenalty = 2f;
     public bool GraphCaptureDebugSnapshot = false;
     public bool GraphOptimizeCollision = true;
+    public bool GraphOptimizeJumpMotion = true;
+    public bool GraphCacheJumpResults = false;
     public const int GraphPlacementVersion = 7;
+    public const int GraphCollisionOptimizationRevision = 2;
+
+    // Physics-only templates, scoped to one generation attempt. They can
+    // survive geometry rollback/translation because absolute start height
+    // and all inputs used by the vertical formula are part of the key.
+    // This is NOT a runtime/card-effect cache.
+    private sealed class JumpMotionCache
+    {
+        public readonly Dictionary<(float,float,float,float),float> LandingTimes=
+            new Dictionary<(float,float,float,float),float>();
+        public readonly Dictionary<(float,float,float,float,float,int,float,float),float> Reach=
+            new Dictionary<(float,float,float,float,float,int,float,float),float>();
+        public readonly Dictionary<(float,float,float,float,float,float,float),MotionSamples> Vertical=
+            new Dictionary<(float,float,float,float,float,float,float),MotionSamples>();
+    }
+
+    private sealed class MotionSamples
+    {
+        public readonly float[] Times;
+        public readonly Rect[] Bodies;
+        public int Filled;
+        public MotionSamples(int count){Times=new float[count];Bodies=new Rect[count];}
+    }
+    private JumpMotionCache graphMotion;
+
+    private MotionSamples GetMotionSamples(JumpArc arc)
+    {
+        var key=(arc.startFeetY,arc.duration,arc.secondJumpTime,
+            arc.jumpVelocity,arc.gravity,PlayerHeight,CollisionMargin);
+        if(graphMotion.Vertical.TryGetValue(key,out var samples))
+        {currentGraphReport.MotionHits++;return samples;}
+        currentGraphReport.MotionMisses++;
+        // Limit memory, including on exceptionally tall rooms.
+        if(graphMotion.Vertical.Count>=2048)graphMotion.Vertical.Clear();
+        samples=new MotionSamples(Mathf.Max(60,Mathf.CeilToInt(arc.duration/.025f))+1);
+        graphMotion.Vertical.Add(key,samples);return samples;
+    }
+
+    private static int CompactJumpPoints(float[] points)
+    {
+        int count=0;
+        for(int i=0;i<points.Length;i++)
+        {
+            float p=points[i];bool duplicate=false;
+            for(int j=0;j<count;j++)if(points[j]==p){duplicate=true;break;}
+            if(!duplicate)points[count++]=p;
+        }
+        return count;
+    }
 
     // Active ONLY inside the fixed-coordinate mandatory route search.
     // Floor translation, compacting, supplementary terrain and legacy
@@ -31,9 +82,8 @@ public partial class RoomMaker
         public readonly HashSet<Platform> Members=new HashSet<Platform>();
         public readonly List<Vector2Int[]> ArcCells=new List<Vector2Int[]>();
         public readonly Stack<int> Parents=new Stack<int>();
-        public readonly Dictionary<(int,Platform,Vector2Int,Platform,Vector2Int,int,int,int,int,int,int),
-            (bool ok,JumpArc arc)> JumpResults=
-            new Dictionary<(int,Platform,Vector2Int,Platform,Vector2Int,int,int,int,int,int,int),(bool,JumpArc)>();
+        public Dictionary<(int,Platform,Vector2Int,Platform,Vector2Int,int,int,int,int,int,int),
+            (bool ok,JumpArc arc)> JumpResults;
         public int State,NextState;
     }
     private GraphCollisionState graphCollision;
@@ -56,13 +106,17 @@ public partial class RoomMaker
         if(delta>0)
         {
             graphCollision.Members.Add(p);
-            graphCollision.Parents.Push(graphCollision.State);
-            graphCollision.State=++graphCollision.NextState;
+            if(graphCollision.JumpResults!=null)
+            {
+                graphCollision.Parents.Push(graphCollision.State);
+                graphCollision.State=++graphCollision.NextState;
+            }
         }
         else
         {
             graphCollision.Members.Remove(p);
-            graphCollision.State=graphCollision.Parents.Pop();
+            if(graphCollision.JumpResults!=null)
+                graphCollision.State=graphCollision.Parents.Pop();
         }
     }
 
@@ -180,6 +234,12 @@ public partial class RoomMaker
 
     private bool TryGenerateGraphTerrain(RoomData data)
     {
+        try {return TryGenerateGraphTerrainCore(data);}
+        finally {graphMotion=null;graphCollision=null;currentGraphReport=null;}
+    }
+
+    private bool TryGenerateGraphTerrainCore(RoomData data)
+    {
         LastGraphDiagnostic=new GraphDiagnostic();currentGraphReport=null;
         data.graphPlacementVersion = GraphPlacementVersion;
         data.graphPlacementAttempt = -1;
@@ -220,6 +280,7 @@ public partial class RoomMaker
         int attempts = Mathf.Clamp(GraphPlacementAttempts, 1, 5);
         for (int attempt = 0; attempt < attempts; attempt++)
         {
+            graphMotion=null;
             ResetGraphPlacement();
             long phaseStart=Stopwatch.GetTimestamp();
             var shapes = new Platform[graph.Nodes.Count];
@@ -255,12 +316,15 @@ public partial class RoomMaker
             LastGraphDiagnostic.ShapeTicks+=Stopwatch.GetTimestamp()-phaseStart;
             currentGraphReport=new RoomGraphPlatformPlacer.Report();
             LastGraphDiagnostic.Attempts.Add(currentGraphReport);
+            if(GraphOptimizeCollision&&GraphOptimizeJumpMotion)graphMotion=new JumpMotionCache();
             var marks = new Dictionary<Platform, int>();
             bool success;
             int checks;
             List<List<Platform>> physicalRoutes;
             string placementReason;
             graphCollision=GraphOptimizeCollision?new GraphCollisionState():null;
+            if(graphCollision!=null&&GraphCacheJumpResults)
+                graphCollision.JumpResults=new Dictionary<(int,Platform,Vector2Int,Platform,Vector2Int,int,int,int,int,int,int),(bool,JumpArc)>();
             try
             {
             success = RoomGraphPlatformPlacer.TryPlace(graph, shapes,

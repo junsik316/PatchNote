@@ -1462,6 +1462,18 @@ public partial class RoomMaker : MonoBehaviour
     // and all solid collisions are checked separately in TryFindJump.
     private float SafeHorizontalReach(float rise)
     {
+        if(graphMotion==null)return SafeHorizontalReachUncached(rise);
+        var key=(rise,movement.jumpVelocity,movement.gravity,movement.walkSpeed,
+            movement.runMultiplier,movement.maxJumpCount,(float)MaxJumpDistance,JumpSafetyFactor);
+        if(graphMotion.Reach.TryGetValue(key,out float value))
+        {currentGraphReport.ReachCacheHits++;return value;}
+        currentGraphReport.ReachCacheMisses++;
+        value=SafeHorizontalReachUncached(rise);
+        graphMotion.Reach[key]=value;return value;
+    }
+
+    private float SafeHorizontalReachUncached(float rise)
+    {
         if (movement.jumpVelocity <= 0f || movement.gravity <= 0f)
             return 0f;
 
@@ -1487,6 +1499,17 @@ public partial class RoomMaker : MonoBehaviour
     // Descending crossing time of the target ledge's top surface. A second
     // airborne jump RESETS vertical speed (matching Playercontroller).
     private float SolveLandingTime(float rise, float secondJumpTime)
+    {
+        if(graphMotion==null)return SolveLandingTimeUncached(rise,secondJumpTime);
+        var key=(rise,secondJumpTime,movement.jumpVelocity,movement.gravity);
+        if(graphMotion.LandingTimes.TryGetValue(key,out float value))
+        {currentGraphReport.LandingCacheHits++;return value;}
+        currentGraphReport.LandingCacheMisses++;
+        value=SolveLandingTimeUncached(rise,secondJumpTime);
+        graphMotion.LandingTimes[key]=value;return value;
+    }
+
+    private float SolveLandingTimeUncached(float rise,float secondJumpTime)
     {
         float v = movement.jumpVelocity;
         float g = movement.gravity;
@@ -1774,7 +1797,7 @@ public partial class RoomMaker : MonoBehaviour
     private bool TrySurfaceJump(Platform from, RoomTerrainGeometry.Surface a,
         Platform to, RoomTerrainGeometry.Surface b, out JumpArc arc)
     {
-        if (graphCollision == null)
+        if (graphCollision == null || graphCollision.JumpResults == null)
             return TrySurfaceJumpUncached(from,a,to,b,out arc);
         var key = (graphCollision.State,from,from.position,to,to.position,
             a.MinX,a.MaxX,a.TopY,b.MinX,b.MaxX,b.TopY);
@@ -1810,6 +1833,12 @@ public partial class RoomMaker : MonoBehaviour
         float nearA = Mathf.Clamp(bc, aMin, aMax), nearB = Mathf.Clamp(ac, bMin, bMax);
         float[] takeoffs = { nearA, ac, (nearA + ac) * .5f, aMin, aMax };
         float[] landings = { nearB, bc, (nearB + bc) * .5f, bMin, bMax };
+        int takeoffCount=takeoffs.Length,landingCount=landings.Length;
+        if(graphMotion!=null)
+        {
+            takeoffCount=CompactJumpPoints(takeoffs);landingCount=CompactJumpPoints(landings);
+            currentGraphReport.DuplicateEndpoints+=10-takeoffCount-landingCount;
+        }
         float apex = movement.jumpVelocity / movement.gravity;
         int modes = movement.maxJumpCount >= 2 ? 6 : 1;
         for (int mode = 0; mode < modes; mode++)
@@ -1818,15 +1847,22 @@ public partial class RoomMaker : MonoBehaviour
             if (secondAt >= 2f * apex) continue;
             float duration = SolveLandingTime(rise, secondAt);
             if (duration <= .1f) continue;
-            foreach (float x in takeoffs)
-                foreach (float y in landings)
+            MotionSamples samples=null;
+            for(int i=0;i<takeoffCount;i++)
+                for(int j=0;j<landingCount;j++)
                 {
+                    float x=takeoffs[i],y=landings[j];
                     float vx = (y - x) / duration;
                     if (Mathf.Abs(vx) > movement.RunSpeed * JumpSafetyFactor ||
                         Mathf.Abs(y - x) > safeReach) continue;
                     var proposed = new JumpArc(x, vx, duration, a.TopY + 1f,
                         secondAt, movement.jumpVelocity, movement.gravity);
-                    if (!JumpIsClear(proposed, from, to)) continue;
+                    if(graphMotion!=null)
+                    {
+                        if(samples==null)samples=GetMotionSamples(proposed);
+                        currentGraphReport.MotionArcTrials++;
+                    }
+                    if (!JumpIsClear(proposed, from, to,samples)) continue;
                     arc = proposed;
                     return true;
                 }
@@ -1836,23 +1872,46 @@ public partial class RoomMaker : MonoBehaviour
 
     // Check the ACTUAL pixel geometry, including the player's head, along
     // both jump segments. Each accepted path is preserved for later platforms.
-    private bool JumpIsClear(JumpArc arc, Platform from, Platform to)
+    private bool JumpIsClear(JumpArc arc, Platform from, Platform to,MotionSamples samples)
     {
         int steps = Mathf.Max(60, Mathf.CeilToInt(arc.duration / 0.025f));
+        var index=graphCollision;
+        bool testTo=index==null||!index.Members.Contains(to);
+        bool testFrom=index==null||!index.Members.Contains(from);
+        float half=PlayerWidth*.5f+CollisionMargin;
         for (int i = 0; i <= steps; i++)
         {
-            Rect body = PlayerRectAt(arc, arc.duration * i / steps);
+            Rect body;
+            if(samples==null)body=PlayerRectAt(arc,arc.duration*i/steps);
+            else
+            {
+                // Fill only samples actually reached; many failed arcs
+                // collide early. Use the original absolute-Y expression
+                // and Rect height, not relative displacement + startY.
+                if(i>=samples.Filled)
+                {
+                    float time=arc.duration*i/steps;
+                    samples.Times[i]=time;
+                    samples.Bodies[i]=PlayerRectAt(arc,time);
+                    samples.Filled=i+1;
+                    currentGraphReport.MotionSamplesBuilt++;
+                }
+                body=samples.Bodies[i];
+                float x=arc.startX+arc.velocityX*samples.Times[i];
+                float left=x-half,right=x+half;
+                body.x=left;body.width=right-left;
+                currentGraphReport.MotionSamplesUsed++;
+            }
             if (body.xMin < 1f || body.xMax > Mapsize.x - 1f ||
                 body.yMin < floorTileY + 1f || body.yMax > Mapsize.y - 2f)
                 return false;
 
-            if (graphCollision != null)
+            if (index != null)
             {
-                // The index contains committed solid tiles. Uncommitted
-                // source/target geometry still receives the exact test.
-                if (IndexedBodyHits(body,graphCollision.Solids) ||
-                    (!graphCollision.Members.Contains(to) && IntersectsPlatform(body,to)) ||
-                    (!graphCollision.Members.Contains(from) && IntersectsPlatform(body,from)))
+                // Membership is constant throughout a flight test.
+                if (IndexedBodyHits(body,index.Solids) ||
+                    (testTo && IntersectsPlatform(body,to)) ||
+                    (testFrom && IntersectsPlatform(body,from)))
                     return false;
             }
             else
