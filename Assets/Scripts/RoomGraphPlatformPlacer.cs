@@ -17,15 +17,15 @@ public static class RoomGraphPlatformPlacer
     }
 
     public static bool TryPlace(RoomTerrainGraph graph, RoomMaker.Platform[] shapes,
-        int rootX,int floorY,int minBottom,int doorSpacing,int safeRise,
+        int rootX,int originY,int minBottom,int doorSpacing,int safeRise,
         float bodySpan,int headClearance,Func<float,float> safeReach,
-        int attempt,int maxChecks,int maxBridges,
+        int attempt,int maxChecks,int maxBridges,int relaxIterations,
         Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,
-        Action<RoomMaker.Platform> undo,out int checks,
+        Action<RoomMaker.Platform> undo,Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,out int checks,
         out List<List<RoomMaker.Platform>> physicalRoutes,out string failure)
     {
-        var s=new Search(graph,shapes,rootX,floorY,minBottom,doorSpacing,safeRise,
-            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,accept,undo);
+        var s=new Search(graph,shapes,rootX,originY,minBottom,doorSpacing,safeRise,
+            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect);
         bool ok=s.Run();
         checks=s.Checks;physicalRoutes=s.Routes;failure=s.Failure;
         if(!ok)s.Rollback(0);
@@ -36,10 +36,11 @@ public static class RoomGraphPlatformPlacer
     {
         readonly RoomTerrainGraph g;
         readonly RoomMaker.Platform[] shapes;
-        readonly int rootX,floor,minBottom,doorSpacing,rise,head,attempt,budget,maxBridges;
+        readonly int rootX,originY,minBottom,doorSpacing,rise,head,attempt,budget,maxBridges,relaxIterations;
         readonly float body,gap;
         readonly Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept;
         readonly Action<RoomMaker.Platform> undo;
+        readonly Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect;
         readonly float[] reach;
         readonly List<RoomMaker.Platform> placed=new List<RoomMaker.Platform>();
         readonly HashSet<RoomMaker.Platform> placedSet=new HashSet<RoomMaker.Platform>();
@@ -50,16 +51,29 @@ public static class RoomGraphPlatformPlacer
         public int Checks;
         public string Failure;
         int routeDeadline;
-
-        public Search(RoomTerrainGraph graph,RoomMaker.Platform[] shapes,int rootX,int floor,
-            int minBottom,int doorSpacing,int rise,float body,int head,Func<float,float> safeReach,
-            int attempt,int budget,int maxBridges,
-            Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,Action<RoomMaker.Platform> undo)
+        sealed class Job
         {
-            g=graph;this.shapes=shapes;this.rootX=rootX;this.floor=floor;this.minBottom=minBottom;
+            public int RouteIndex, Id;
+            public TerrainGraphRoute Route;
+        }
+        struct Interval
+        {
+            public int Min,Max;
+            public Interval(int min,int max){Min=min;Max=max;}
+        }
+        readonly List<Job> jobs=new List<Job>();
+        Vector2 ringCenter;
+
+        public Search(RoomTerrainGraph graph,RoomMaker.Platform[] shapes,int rootX,int originY,
+            int minBottom,int doorSpacing,int rise,float body,int head,Func<float,float> safeReach,
+            int attempt,int budget,int maxBridges,int relaxIterations,
+            Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,Action<RoomMaker.Platform> undo,
+            Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect)
+        {
+            g=graph;this.shapes=shapes;this.rootX=rootX;this.originY=originY;this.minBottom=minBottom;
             this.doorSpacing=doorSpacing;this.rise=rise;this.body=body;this.head=head;
             this.attempt=attempt;this.budget=budget;this.maxBridges=maxBridges;
-            this.accept=accept;this.undo=undo;
+            this.accept=accept;this.undo=undo;this.connect=connect;this.relaxIterations=relaxIterations;
             reach=new float[2*rise+1];
             for(int y=-rise;y<=rise;y++)reach[y+rise]=Mathf.Min(safeReach(y),safeReach(-y));
             gap=Mathf.Max(2f,Mathf.Min(reach[rise]*.32f,9f));
@@ -155,53 +169,157 @@ public static class RoomGraphPlatformPlacer
             return anchors;
         }
 
-        bool IsPad(int id)=>g.Nodes[id].Role==TerrainNodeRole.Door||g.Nodes[id].Role==TerrainNodeRole.Start;
+        // A chord endpoint may be an interior ring node. Promote it before
+        // optimizing the anchors, and split its original ring route at that
+        // exact node. The logical graph is never rewritten.
+        void BuildJobs(List<int> anchors)
+        {
+            var extra=new List<int>();
+            foreach(var r in g.Routes)
+                if(r.Kind==TerrainRouteKind.Chord)
+                {
+                    int a=r.NodeIds[0],b=r.NodeIds[r.NodeIds.Count-1];
+                    if(!anchors.Contains(a)&&!extra.Contains(a))extra.Add(a);
+                    if(!anchors.Contains(b)&&!extra.Contains(b))extra.Add(b);
+                }
+            foreach(int id in extra)
+            {
+                foreach(var r in g.Routes)
+                {
+                    if(r.Kind==TerrainRouteKind.Chord)continue;
+                    int k=r.NodeIds.IndexOf(id);
+                    if(k<=0||k>=r.NodeIds.Count-1)continue;
+                    float t=k/(float)(r.NodeIds.Count-1);
+                    hints[id]=Vector2.Lerp(hints[r.NodeIds[0]],hints[r.NodeIds[r.NodeIds.Count-1]],t);
+                    break;
+                }
+                anchors.Add(id);
+            }
+            for(int ri=0;ri<g.Routes.Count;ri++)
+            {
+                var r=g.Routes[ri];
+                int start=0;
+                for(int i=1;i<r.NodeIds.Count;i++)
+                {
+                    if(!anchors.Contains(r.NodeIds[i]))continue;
+                    var segment=new TerrainGraphRoute{Kind=r.Kind};
+                    for(int j=start;j<=i;j++)segment.NodeIds.Add(r.NodeIds[j]);
+                    jobs.Add(new Job{RouteIndex=ri,Id=jobs.Count,Route=segment});
+                    start=i;
+                }
+            }
+            // The chord claims real solid geometry and verified flight arcs
+            // first; the ring must route around them.
+            jobs.Sort((a,b)=>
+            {
+                int priority=(b.Route.Kind==TerrainRouteKind.Chord).CompareTo(a.Route.Kind==TerrainRouteKind.Chord);
+                return priority!=0?priority:a.Id.CompareTo(b.Id);
+            });
+        }
+
+        void Relax(List<int> anchors)
+        {
+            var initial=(Vector2[])hints.Clone();
+            var force=new Vector2[hints.Length];
+            // Node widths and route lengths differ. Shape hints are a soft
+            // prior; per-segment reach, clearance and door spacing dominate.
+            for(int pass=0;pass<relaxIterations;pass++)
+            {
+                Array.Clear(force,0,force.Length);
+                foreach(int id in anchors)force[id]=(initial[id]-hints[id])*.035f;
+                foreach(var job in jobs)
+                {
+                    var r=job.Route;
+                    int a=r.NodeIds[0],b=r.NodeIds[r.NodeIds.Count-1];
+                    Vector2 d=hints[b]-hints[a];
+                    float length=RouteSpan(r,shapes,gap);
+                    float maxX=0,maxY=0;
+                    for(int k=1;k<r.NodeIds.Count;k++)
+                    {
+                        var p=shapes[r.NodeIds[k-1]];var q=shapes[r.NodeIds[k]];
+                        maxX+=(p.width+q.width)*.5f+Mathf.Max(0,reach[rise]-body);
+                        maxY+=rise-MinSurface(p)-MinSurface(q);
+                    }
+                    float preferred=Mathf.Max(4,length*(r.Kind==TerrainRouteKind.Chord?.70f:.78f));
+                    // Anisotropic distance: large vertical separation costs
+                    // more than horizontal distance in a platforming game.
+                    Vector2 metric=new Vector2(d.x,d.y*1.45f);
+                    float m=metric.magnitude;
+                    Vector2 dir=m>.001f?metric/m:Vector2.right;
+                    float error=m-preferred;
+                    if(error<0)error*=.45f;
+                    Vector2 f=new Vector2(dir.x,dir.y*1.45f)*error*.13f;
+                    f.x+=Mathf.Sign(d.x)*Mathf.Max(0,Mathf.Abs(d.x)-maxX*.88f)*.28f;
+                    f.y+=Mathf.Sign(d.y)*Mathf.Max(0,Mathf.Abs(d.y)-maxY*.85f)*.35f;
+                    if(r.Kind==TerrainRouteKind.Chord)f.y+=d.y*.035f;
+                    force[a]+=f;force[b]-=f;
+                }
+                for(int i=0;i<anchors.Count;i++)
+                for(int j=i+1;j<anchors.Count;j++)
+                {
+                    int a=anchors[i],b=anchors[j];
+                    Vector2 d=hints[b]-hints[a];
+                    float len=d.magnitude;
+                    Vector2 dir=len>.001f?d/len:Vector2.right;
+                    float min=shapes[a].type==RoomMaker.Platform.PlatformType.Door&&
+                        shapes[b].type==RoomMaker.Platform.PlatformType.Door?doorSpacing+1:0;
+                    Vector2 push=dir*Mathf.Max(0,min-len)*.45f;
+                    float sx=(shapes[a].width+shapes[b].width)*.5f+Mathf.CeilToInt(body*.5f)+2;
+                    float sy=Mathf.Max(shapes[a].thickness,shapes[b].thickness)+head+2;
+                    float ox=sx-Mathf.Abs(d.x),oy=sy-Mathf.Abs(d.y);
+                    if(ox>0&&oy>0)
+                    {
+                        if(ox<oy)push.x+=(d.x<0?-1:1)*ox*.45f;
+                        else push.y+=(d.y<0?-1:1)*oy*.45f;
+                    }
+                    force[a]-=push;force[b]+=push;
+                }
+                float damping=Mathf.Lerp(.85f,.28f,pass/(float)Mathf.Max(1,relaxIterations-1));
+                foreach(int id in anchors)hints[id]+=Vector2.ClampMagnitude(force[id],Mathf.Max(2,rise))*damping;
+            }
+        }
 
         bool PlaceAnchors()
         {
             var anchors=AnchorHints();
-            int root=g.EntryNodeId;
-            foreach(int id in anchors)
-                if(IsPad(id)&&hints[id].y<hints[root].y)root=id;
-            Vector2 rootHint=hints[root];
-            // The floor recovery pad must be a start/door; never thicken it.
-            shapes[root].thickness=1;shapes[root].bottomTrim=null;
-            // All anchors keep fixed positions during route search. Expand the
-            // layout gently on later room attempts, not during route growth.
-            float spread=1f+attempt*.08f;
+            BuildJobs(anchors);
+            Relax(anchors);
+            // No door is pinned to a floor. Translate the whole relative
+            // layout into the middle of the temporary search workspace.
+            Vector2 center=Vector2.zero;
+            foreach(int id in anchors)center+=hints[id];
+            center/=Mathf.Max(1,anchors.Count);
             foreach(int id in anchors)
             {
                 var p=shapes[id];
-                Vector2 pos=(hints[id]-rootHint)*spread+new Vector2(rootX,floor);
-                int y=id==root?floor:Mathf.Max(minBottom+p.thickness-1,Mathf.RoundToInt(pos.y));
-                p.position=new Vector2Int(Mathf.RoundToInt(pos.x),y);
+                Vector2 pos=hints[id]-center+new Vector2(rootX,originY);
+                p.position=new Vector2Int(Mathf.RoundToInt(pos.x),Mathf.RoundToInt(pos.y));
                 hints[id]=p.position;
             }
-            // Resolve minimum door spacing before any physical anchor is committed.
-            // Keep the floor pad fixed; radial nudges are deterministic.
-            for(int pass=0;pass<12;pass++)
+            // A small discrete correction handles rounding of continuous
+            // forces. No hard floor exists in the planned room yet.
+            for(int pass=0;pass<16;pass++)
             {
                 bool moved=false;
                 for(int i=0;i<anchors.Count;i++)
                 for(int j=i+1;j<anchors.Count;j++)
                 {
-                    int a=anchors[i],b=anchors[j];
-                    var pa=shapes[a];var pb=shapes[b];
-                    int min=pa.type==RoomMaker.Platform.PlatformType.Door&&
-                        pb.type==RoomMaker.Platform.PlatformType.Door?doorSpacing:0;
-                    if(!Crowded(pa,pb)&&Vector2Int.Distance(pa.position,pb.position)>=min)continue;
-                    int move=b==root?a:b,stay=move==a?b:a;
-                    var p=shapes[move];var q=shapes[stay];
-                    int sign=p.position.x<q.position.x?-1:1;
-                    p.position+=new Vector2Int(sign*Mathf.Max(2,Mathf.CeilToInt(body)),0);
-                    hints[move]=p.position;moved=true;
+                    var a=shapes[anchors[i]];var b=shapes[anchors[j]];
+                    int min=a.type==RoomMaker.Platform.PlatformType.Door&&b.type==RoomMaker.Platform.PlatformType.Door?doorSpacing:0;
+                    if(!Crowded(a,b)&&Vector2Int.Distance(a.position,b.position)>=min)continue;
+                    Vector2 d=(Vector2)(b.position-a.position);
+                    Vector2 dir=d.sqrMagnitude>.001f?d.normalized:Vector2.right;
+                    Vector2Int shift=new Vector2Int(Mathf.RoundToInt(dir.x*2),Mathf.RoundToInt(dir.y*2));
+                    a.position-=shift;b.position+=shift;moved=true;
                 }
                 if(!moved)break;
             }
-            anchors.Remove(root);anchors.Insert(0,root);
+            ringCenter=Vector2.zero;
+            for(int i=0;i<g.Context.DoorCount;i++)ringCenter+=(Vector2)shapes[i].position;
+            ringCenter/=Mathf.Max(1,g.Context.DoorCount);
             foreach(int id in anchors)
             {
-                var p=shapes[id];
+                var p=shapes[id];hints[id]=p.position;
                 foreach(var q in placed)
                     if(p.type==RoomMaker.Platform.PlatformType.Door&&q.type==RoomMaker.Platform.PlatformType.Door&&
                         Vector2Int.Distance(p.position,q.position)<doorSpacing)
@@ -216,17 +334,16 @@ public static class RoomGraphPlatformPlacer
         {
             routeDeadline=budget;
             if(!PlaceAnchors())return false;
-            for(int i=0;i<g.Routes.Count;i++)
+            for(int i=0;i<g.Routes.Count;i++)Routes.Add(new List<RoomMaker.Platform>());
+            var used=new int[g.Routes.Count];
+            for(int i=0;i<jobs.Count;i++)
             {
-                var route=g.Routes[i];
-                int first=route.NodeIds[0],last=route.NodeIds[route.NodeIds.Count-1];
-                // A chord endpoint inside the ring has been placed by its
-                // earlier ring route. Shared junctions are already anchors.
-                if(!placedSet.Contains(shapes[first])||!placedSet.Contains(shapes[last]))
-                {Failure="route endpoint not anchored "+i;return false;}
-                if(!ConnectRoute(route,i,out var path))
-                {Failure="route "+i+" "+route.Kind+" connection exhausted";return false;}
-                Routes.Add(path);
+                var job=jobs[i];var route=job.Route;
+                if(!ConnectRoute(job,i,maxBridges-used[job.RouteIndex],out var path))
+                {Failure="route "+job.RouteIndex+" "+route.Kind+" segment "+job.Id+" connection exhausted";return false;}
+                used[job.RouteIndex]+=path.Count-route.NodeIds.Count;
+                var full=Routes[job.RouteIndex];
+                for(int k=full.Count==0?0:1;k<path.Count;k++)full.Add(path[k]);
             }
             return true;
         }
@@ -291,7 +408,7 @@ public static class RoomGraphPlatformPlacer
             for(int i=0;i<edges;i++)
             {
                 result.Add(shapes[route.NodeIds[i]]);
-                // Start/end bridges get priority when connecting a floor pad.
+                // Distribute permanent connectors along the logical segment.
                 int n=extra/edges+(i<extra%edges?1:0);
                 for(int k=0;k<n;k++)result.Add(Bridge(index,cursor++));
             }
@@ -303,11 +420,21 @@ public static class RoomGraphPlatformPlacer
         {
             var result=new Vector2[path.Count];
             Vector2 a=path[0].position,b=path[path.Count-1].position;
-            float bend=0;
-            if(route.Kind==TerrainRouteKind.Ring&&g.Context.DoorCount==2)
-                bend=Mathf.Max(rise+head+4,Vector2.Distance(a,b)*.30f);
-            else if(variant%3!=0) bend=(variant%3==1?1f:-1f)*Mathf.Max(3,rise*.7f);
             Vector2 normal=new Vector2(-(b-a).y,(b-a).x).normalized;
+            float bend=0;
+            if(route.Kind==TerrainRouteKind.Ring)
+            {
+                if(g.Context.DoorCount==2)
+                    bend=Mathf.Max(rise+head+4,Vector2.Distance(a,b)*.30f);
+                else
+                {
+                    float sign=Vector2.Dot((a+b)*.5f-ringCenter,normal)<0?-1:1;
+                    bend=sign*Mathf.Max(3,rise*.7f);
+                }
+                bend*=1f+.16f*(variant%3);
+            }
+            else if(variant%3!=0)
+                bend=(variant%3==1?1f:-1f)*Mathf.Max(2,rise*.4f);
             for(int i=0;i<path.Count;i++)
             {
                 float t=i/(float)(path.Count-1);
@@ -318,53 +445,51 @@ public static class RoomGraphPlatformPlacer
             return result;
         }
 
-        bool ConnectRoute(TerrainGraphRoute route,int index,out List<RoomMaker.Platform> path)
+        int JobWeight(Job job)
+        {
+            int edges=job.Route.NodeIds.Count-1;
+            return Mathf.Max(1,edges)*(job.Route.Kind==TerrainRouteKind.Chord?3:
+                job.Route.Kind==TerrainRouteKind.Ring?2:1);
+        }
+
+        bool ConnectRoute(Job job,int order,int bridgeLimit,out List<RoomMaker.Platform> path)
         {
             path=null;
-            int mark=placed.Count;
-            int remainingRoutes=g.Routes.Count-index;
-            int available=budget-Checks;
-            // Preserve a fair share for following routes. Earlier successful
-            // routes remain fixed while the current one retries locally.
-            int local=Mathf.Min(available,Mathf.Max(96,available/Mathf.Max(1,remainingRoutes)));
+            var route=job.Route;
+            int mark=placed.Count, available=budget-Checks, weight=0;
+            for(int i=order;i<jobs.Count;i++)weight+=JobWeight(jobs[i]);
+            int local=Mathf.Min(available,Mathf.Max(64,available*JobWeight(job)/Mathf.Max(1,weight)));
             int end=Mathf.Min(budget,Checks+local);
             int baseExtra=0;
             var first=shapes[route.NodeIds[0]];var last=shapes[route.NodeIds[route.NodeIds.Count-1]];
             float span=0,vertical=0;
             for(int i=1;i<route.NodeIds.Count;i++)
             {
-                span+=(shapes[route.NodeIds[i-1]].width+shapes[route.NodeIds[i]].width)*.5f+reach[rise];
-                vertical+=rise;
+                var a=shapes[route.NodeIds[i-1]];var b=shapes[route.NodeIds[i]];
+                span+=(a.width+b.width)*.5f+reach[rise];
+                vertical+=rise-MinSurface(a)-MinSurface(b);
             }
-            float delta=Mathf.Abs(first.position.x-last.position.x);
-            float dy=Mathf.Abs(first.position.y-last.position.y);
-            if(delta>span)baseExtra=Mathf.CeilToInt((delta-span)/Mathf.Max(1,reach[rise]+5));
+            float dx=Mathf.Abs(first.position.x-last.position.x),dy=Mathf.Abs(first.position.y-last.position.y);
+            if(dx>span)baseExtra=Mathf.CeilToInt((dx-span)/Mathf.Max(1,reach[rise]+5));
             if(dy>vertical)baseExtra=Mathf.Max(baseExtra,Mathf.CeilToInt((dy-vertical)/Mathf.Max(1,rise)));
-            baseExtra=Mathf.Min(maxBridges,baseExtra);
-            // Give a thin floor approach a chance early, rather than spending
-            // the entire budget on a thick natural platform at floor level.
-            bool floorEnd=first.position.y==floor||last.position.y==floor;
-            if(floorEnd&&maxBridges>0)baseExtra=Mathf.Max(baseExtra,1);
-            int variants=Mathf.Max(1,Mathf.Min(6,maxBridges-baseExtra+2));
+            baseExtra=Mathf.Min(bridgeLimit,baseExtra);
+            int variants=Mathf.Min(6,Mathf.Max(3,bridgeLimit-baseExtra+1));
             for(int v=0;v<variants&&Checks<end;v++)
             {
-                int extra=Mathf.Min(maxBridges,baseExtra+v);
-                var candidate=Expanded(route,index,extra);
-                // If the only floor end is the last node, put the first
-                // extra connector adjacent to it, not the other endpoint.
-                if(floorEnd&&first.position.y!=floor&&last.position.y==floor&&extra>0)
-                {
-                    for(int k=1;k<candidate.Count-1;k++)
-                        if(candidate[k].graphNodeId<0)
-                        {var bridge=candidate[k];candidate.RemoveAt(k);candidate.Insert(candidate.Count-1,bridge);break;}
-                }
+                int extra=Mathf.Min(bridgeLimit,baseExtra+v);
+                var candidate=Expanded(route,job.Id,extra);
                 var goals=PathHints(candidate,route,v);
                 routeDeadline=Mathf.Min(end,Checks+Mathf.Max(20,(end-Checks)/Mathf.Max(1,variants-v)));
-                if(Grow(candidate,goals,1,candidate.Count-2,v%2==0,index,v))
-                {path=candidate;routeDeadline=budget;return true;}
+                bool ok;
+                if(candidate.Count==2)
+                {
+                    Checks++;
+                    ok=CanReach(first,last)&&connect(first,last);
+                }
+                else ok=Grow(candidate,goals,1,candidate.Count-2,v%2==0,job.Id,v);
+                if(ok){path=candidate;routeDeadline=budget;return true;}
                 Rollback(mark);
-                foreach(var p in candidate)
-                    if(p.graphNodeId<0)surfaces.Remove(p);
+                foreach(var p in candidate)if(p.graphNodeId<0)surfaces.Remove(p);
             }
             routeDeadline=budget;
             return false;
@@ -391,44 +516,116 @@ public static class RoomGraphPlatformPlacer
             return false;
         }
 
+        // For a fixed candidate Y, intersect the usable landing intervals
+        // of the actual surface pairs. These are optimistic envelopes only;
+        // Commit still checks the full player flight and collision geometry.
+        List<Interval> ReachIntervals(RoomMaker.Platform source,RoomMaker.Platform p,int y)
+        {
+            var list=new List<Interval>();
+            float half=body*.5f;
+            foreach(var a in surfaces[source])
+            foreach(var b in surfaces[p])
+            {
+                if(a.Width<=body||b.Width<=body)continue;
+                int dy=y+b.TopY-source.position.y-a.TopY;
+                if(Mathf.Abs(dy)>rise)continue;
+                float r=reach[dy+rise];
+                int l=Mathf.CeilToInt(source.position.x+a.MinX+half-r-b.MaxX+half);
+                int h=Mathf.FloorToInt(source.position.x+a.MaxX-half+r-b.MinX-half);
+                if(l<=h)list.Add(new Interval(l,h));
+            }
+            list.Sort((a,b)=>a.Min.CompareTo(b.Min));
+            var merged=new List<Interval>();
+            foreach(var v in list)
+            {
+                if(merged.Count==0||v.Min>merged[merged.Count-1].Max+1)merged.Add(v);
+                else
+                {
+                    var old=merged[merged.Count-1];
+                    merged[merged.Count-1]=new Interval(old.Min,Mathf.Max(old.Max,v.Max));
+                }
+            }
+            return merged;
+        }
+
+        static List<Interval> Intersect(List<Interval> a,List<Interval> b)
+        {
+            var result=new List<Interval>();
+            foreach(var x in a)foreach(var y in b)
+            {
+                int l=Mathf.Max(x.Min,y.Min),h=Mathf.Min(x.Max,y.Max);
+                if(l<=h)result.Add(new Interval(l,h));
+            }
+            return result;
+        }
+
+        static List<Interval> Subtract(List<Interval> source,int min,int max)
+        {
+            var result=new List<Interval>();
+            foreach(var r in source)
+            {
+                if(max<r.Min||min>r.Max){result.Add(r);continue;}
+                if(r.Min<min)result.Add(new Interval(r.Min,min-1));
+                if(r.Max>max)result.Add(new Interval(max+1,r.Max));
+            }
+            return result;
+        }
+
         List<Candidate> Candidates(RoomMaker.Platform p,RoomMaker.Platform near,RoomMaker.Platform far,
             Vector2 goal,int remaining,List<RoomMaker.Platform> path,int lo,int hi,int route,int variant,int index)
         {
             var result=new List<Candidate>();
-            int minY=Mathf.Max(minBottom+p.thickness-1,
-                near.position.y-rise+MinSurface(near)-MaxSurface(p));
-            // The local top offsets are nonpositive; account for their relief.
+            int minY=Mathf.Max(minBottom+p.thickness-1,near.position.y-rise+MinSurface(near)-MaxSurface(p));
             int maxY=near.position.y+rise-MinSurface(p);
-            int horizontal=Mathf.CeilToInt(reach[rise]+(near.width+p.width)*.5f+2);
-            int minX=near.position.x-horizontal,maxX=near.position.x+horizontal;
             if(remaining==0)
             {
                 minY=Mathf.Max(minY,far.position.y-rise+MinSurface(far)-MaxSurface(p));
                 maxY=Mathf.Min(maxY,far.position.y+rise-MinSurface(p));
-                int h=Mathf.CeilToInt(reach[rise]+(far.width+p.width)*.5f+2);
-                minX=Mathf.Max(minX,far.position.x-h);maxX=Mathf.Min(maxX,far.position.x+h);
             }
-            // Necessary reach bound for the still-unrealized chain.
             float remainingX=(p.width+far.width)*.5f+(remaining+1)*reach[rise];
             float remainingY=(remaining+1)*rise-MinSurface(p)-MinSurface(far);
             for(int j=lo;j<=hi;j++)
-            {remainingX+=path[j].width;remainingY-=MinSurface(path[j]);}
+            {remainingX+=path[j].width;remainingY-=2*MinSurface(path[j]);}
             int seed=SeedUtility.Derive(SeedUtility.Attempt(g.LayoutSeed,attempt),
                 SeedUtility.Derive(route,variant*257+index));
+            var rng=new SeededRandom(SeedUtility.Derive(SeedUtility.Derive(seed,near.position.x),
+                SeedUtility.Derive(near.position.y,far.position.x)));
+            int pad=Mathf.CeilToInt(body*.5f),halfWidth=p.width/2;
+            int minX=Mathf.CeilToInt(far.position.x-remainingX),maxX=Mathf.FloorToInt(far.position.x+remainingX);
             for(int y=minY;y<=maxY;y++)
-            for(int x=minX;x<=maxX;x++)
             {
-                if(Mathf.Abs(x-far.position.x)>remainingX||Mathf.Abs(y-far.position.y)>remainingY)continue;
-                p.position=new Vector2Int(x,y);
-                if(!CanReach(near,p)||(remaining==0&&!CanReach(far,p)))continue;
-                bool clear=true;
-                foreach(var q in placed)if(Crowded(p,q)){clear=false;break;}
-                if(!clear)continue;
-                float noise=RoomTerrainGeometry.ValueNoise(SeedUtility.Derive(seed,y),x*.21f);
-                float d=Vector2.Distance(p.position,goal);
-                float progress=Vector2.Distance(p.position,far.position)/(remaining+1);
-                // Geometry dominates; noise breaks ties and varies paths.
-                result.Add(new Candidate{Position=p.position,Score=d+progress*.25f+noise*2f});
+                if(Mathf.Abs(y-far.position.y)>remainingY)continue;
+                var ranges=ReachIntervals(near,p,y);
+                if(remaining==0)ranges=Intersect(ranges,ReachIntervals(far,p,y));
+                ranges=Intersect(ranges,new List<Interval>{new Interval(minX,maxX)});
+                // Remove occupied X ranges on this row without scanning each tile.
+                foreach(var q in placed)
+                {
+                    RectInt b=q.Bounds;
+                    if(y+1+head<=b.yMin||y-p.thickness+1-head>=b.yMax)continue;
+                    int forbiddenMin=b.xMin-(p.width-halfWidth)-pad+1;
+                    int forbiddenMax=b.xMax+halfWidth+pad-1;
+                    ranges=Subtract(ranges,forbiddenMin,forbiddenMax);
+                    if(ranges.Count==0)break;
+                }
+                foreach(var r in ranges)
+                {
+                    var seen=new HashSet<int>();
+                    int preferred=Mathf.Clamp(Mathf.RoundToInt(goal.x),r.Min,r.Max);
+                    // Sample the nearest point, boundaries and a few seeded
+                    // interior points. Never enumerate the whole interval.
+                    for(int k=0;k<7;k++)
+                    {
+                        int x=k==0?preferred:k==1?r.Min:k==2?r.Max:k==3?
+                            r.Min+(r.Max-r.Min)/2:rng.Next(r.Min,r.Max+1);
+                        if(!seen.Add(x))continue;
+                        p.position=new Vector2Int(x,y);
+                        float noise=RoomTerrainGeometry.ValueNoise(SeedUtility.Derive(seed,y),x*.21f);
+                        float d=Vector2.Distance(p.position,goal);
+                        float progress=Vector2.Distance(p.position,far.position)/(remaining+1);
+                        result.Add(new Candidate{Position=p.position,Score=d+progress*.25f+noise*2f});
+                    }
+                }
             }
             result.Sort((a,b)=>
             {
