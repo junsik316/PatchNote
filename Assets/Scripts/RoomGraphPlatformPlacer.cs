@@ -169,8 +169,6 @@ public static class RoomGraphPlatformPlacer
             return anchors;
         }
 
-        bool IsPad(int id)=>g.Nodes[id].Role==TerrainNodeRole.Door||g.Nodes[id].Role==TerrainNodeRole.Start;
-
         // A chord endpoint may be an interior ring node. Promote it before
         // optimizing the anchors, and split its original ring route at that
         // exact node. The logical graph is never rewritten.
@@ -410,7 +408,7 @@ public static class RoomGraphPlatformPlacer
             for(int i=0;i<edges;i++)
             {
                 result.Add(shapes[route.NodeIds[i]]);
-                // Start/end bridges get priority when connecting a floor pad.
+                // Distribute permanent connectors along the logical segment.
                 int n=extra/edges+(i<extra%edges?1:0);
                 for(int k=0;k<n;k++)result.Add(Bridge(index,cursor++));
             }

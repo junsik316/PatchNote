@@ -199,7 +199,7 @@ public partial class RoomMaker
     {
         forward=default(JumpArc);reverse=default(JumpArc);
         int width=Mathf.Max(8,Mathf.CeilToInt(PlayerWidth+2f*CollisionMargin)+2);
-        int reach=Mathf.FloorToInt(SafeHorizontalReach(target.position.y-floorTileY));
+        int reach=Mathf.FloorToInt(SafeHorizontalReach(0f));
         // The virtual pad is a sampling window on the real continuous
         // floor, not a saved platform or an extra logical node.
         for(int gap=1;gap<=Mathf.Max(2,reach);gap+=2)
@@ -260,13 +260,16 @@ public partial class RoomMaker
                     if(!IsInsideRoom(step)||!HasClearSpace(step)||BlocksProtectedJump(step)||
                         !GraphProtectedWalking(step))continue;
                     platforms.Add(step);
-                    bool ok=TryGraphFloorConnection(step,out JumpArc up,out JumpArc down)&&
-                        TryFindJump(step,target,out JumpArc next)&&TryFindJump(target,step,out JumpArc back);
-                    // Avoid relying on conditionally assigned out locals.
-                    platforms.RemoveAt(platforms.Count-1);
+                    JumpArc up=default(JumpArc),down=default(JumpArc),
+                        f=default(JumpArc),r=default(JumpArc);
+                    bool ok;
+                    try
+                    {
+                        ok=TryGraphFloorConnection(step,out up,out down)&&
+                            TryFindJump(step,target,out f)&&TryFindJump(target,step,out r);
+                    }
+                    finally { platforms.RemoveAt(platforms.Count-1); }
                     if(!ok)continue;
-                    if(!TryGraphFloorConnection(step,out up,out down)||
-                        !TryFindJump(step,target,out JumpArc f)||!TryFindJump(target,step,out JumpArc r))continue;
                     AddPlatform(step,true);recovery=step;
                     protectedJumps.Add(up);protectedJumps.Add(down);
                     protectedJumps.Add(f);protectedJumps.Add(r);connected=true;

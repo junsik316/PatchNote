@@ -1784,7 +1784,8 @@ public partial class RoomMaker : MonoBehaviour
         float bMin = b.MinX + half, bMax = b.MaxX - half;
         if (aMin >= aMax || bMin >= bMax) return false;
         float gap = Mathf.Max(0f, Mathf.Max(a.MinX - b.MaxX, b.MinX - a.MaxX));
-        if (gap > SafeHorizontalReach(rise)) return false;
+        float safeReach = SafeHorizontalReach(rise);
+        if (gap > safeReach) return false;
         float ac = (aMin + aMax) * .5f, bc = (bMin + bMax) * .5f;
         float nearA = Mathf.Clamp(bc, aMin, aMax), nearB = Mathf.Clamp(ac, bMin, bMax);
         float[] takeoffs = { nearA, ac, (nearA + ac) * .5f, aMin, aMax };
@@ -1802,7 +1803,7 @@ public partial class RoomMaker : MonoBehaviour
                 {
                     float vx = (y - x) / duration;
                     if (Mathf.Abs(vx) > movement.RunSpeed * JumpSafetyFactor ||
-                        Mathf.Abs(y - x) > SafeHorizontalReach(rise)) continue;
+                        Mathf.Abs(y - x) > safeReach) continue;
                     var proposed = new JumpArc(x, vx, duration, a.TopY + 1f,
                         secondAt, movement.jumpVelocity, movement.gravity);
                     if (!JumpIsClear(proposed, from, to)) continue;
