@@ -261,3 +261,118 @@ public static class RoomPlacementChecks
                 string.Join("\n", failures.GetRange(i, Math.Min(20, failures.Count - i))));
     }
 }
+
+ 
+// Uses saved search-space coordinates, not the live fallback tilemap.
+public sealed class RoomReservationDebugWindow : EditorWindow
+{
+    int selected;
+    bool ring=true,chord=true,other=true,jumps=true,ports=true,rejected=true,platforms=true;
+    bool registered;
+    [MenuItem("PatchNote/Diagnostics/Inspect room reservation snapshots")]
+    public static void Open()=>GetWindow<RoomReservationDebugWindow>("Room reservations");
+
+    void OnEnable()
+    {
+        if(!registered){SceneView.duringSceneGui+=DrawScene;registered=true;}
+    }
+    void OnDisable()
+    {
+        if(registered){SceneView.duringSceneGui-=DrawScene;registered=false;}
+    }
+    RoomGraphPlatformPlacer.Snapshot Current()
+    {
+        var list=RoomPlacementChecks.DebugEntries;
+        if(list.Count==0)return null;
+        selected=Mathf.Clamp(selected,0,list.Count-1);
+        return list[selected].Snapshot;
+    }
+    void OnGUI()
+    {
+        var list=RoomPlacementChecks.DebugEntries;
+        if(list.Count==0)
+        {
+            EditorGUILayout.HelpBox("Enable Graph Capture Debug Snapshot on the source RoomMaker, then run room placement checks. Snapshots are kept in memory until the next run or domain reload.",MessageType.Info);
+            return;
+        }
+        var labels=new string[list.Count];
+        for(int i=0;i<labels.Length;i++)labels[i]=list[i].Label;
+        selected=EditorGUILayout.Popup("Room",Mathf.Clamp(selected,0,labels.Length-1),labels);
+        var s=Current();
+        EditorGUILayout.LabelField("Seed / attempt",s.Seed+" / "+(s.Attempt+1));
+        EditorGUILayout.LabelField("Failed segment",s.FailedJob.ToString());
+        EditorGUILayout.HelpBox(s.Failure??"Placement search succeeded (before floor/extras).",MessageType.None);
+        ring=EditorGUILayout.Toggle("Ring reservation",ring);
+        chord=EditorGUILayout.Toggle("Chord reservation",chord);
+        other=EditorGUILayout.Toggle("Other reservation",other);
+        jumps=EditorGUILayout.Toggle("Verified jump paths",jumps);
+        ports=EditorGUILayout.Toggle("Connection ports",ports);
+        rejected=EditorGUILayout.Toggle("Rejected samples",rejected);
+        platforms=EditorGUILayout.Toggle("Platform bounds",platforms);
+        EditorGUILayout.HelpBox("The overlay is centered at the scene origin for inspection. It does not replace or modify the live room.",MessageType.Info);
+        if(GUILayout.Button("Frame snapshot in Scene View"))
+        {
+            Bounds b=SnapshotBounds(s);
+            var view=SceneView.lastActiveSceneView;
+            if(view!=null){view.in2DMode=true;view.LookAt(Vector3.zero,Quaternion.identity,Mathf.Max(10,b.size.magnitude*.65f),true);}
+        }
+        if(GUI.changed)SceneView.RepaintAll();
+    }
+    static Bounds SnapshotBounds(RoomGraphPlatformPlacer.Snapshot s)
+    {
+        bool first=true;Bounds b=new Bounds(Vector3.zero,Vector3.one);
+        void Include(RectInt r)
+        {
+            var v=new Bounds(new Vector3(r.x+r.width*.5f,r.y+r.height*.5f,0),new Vector3(r.width,r.height,0));
+            if(first){b=v;first=false;}else b.Encapsulate(v);
+        }
+        foreach(var r in s.Platforms)Include(r);
+        foreach(var r in s.Anchors)Include(r);
+        foreach(var r in s.Regions)Include(r.Bounds);
+        foreach(var r in s.Rejected)Include(r);
+        return b;
+    }
+    static void DrawRect(RectInt r,Vector3 offset,Color color,bool fill)
+    {
+        var a=new Vector3(r.xMin,r.yMin,0)-offset;
+        var b=new Vector3(r.xMax,r.yMin,0)-offset;
+        var c=new Vector3(r.xMax,r.yMax,0)-offset;
+        var d=new Vector3(r.xMin,r.yMax,0)-offset;
+        var v=new[]{a,b,c,d};
+        Handles.DrawSolidRectangleWithOutline(v,fill?new Color(color.r,color.g,color.b,.10f):Color.clear,color);
+    }
+    void DrawScene(SceneView view)
+    {
+        var s=Current();if(s==null)return;
+        Vector3 offset=SnapshotBounds(s).center;
+        Color old=Handles.color;
+        foreach(var r in s.Regions)
+        {
+            bool isChord=r.Kind==TerrainRouteKind.Chord,isRing=r.Kind==TerrainRouteKind.Ring;
+            if(isChord?!chord:isRing?!ring:!other)continue;
+            Color c=isChord?new Color(.72f,.45f,1f):isRing?new Color(.25f,.65f,1f):new Color(.25f,.8f,.8f);
+            if(s.ResolvedJobs.Contains(r.JobId))c.a=.25f;else c.a=.65f;
+            DrawRect(r.Bounds,offset,c,true);
+        }
+        if(platforms)
+        {
+            foreach(var r in s.Platforms)DrawRect(r,offset,new Color(.8f,.8f,.8f,.9f),true);
+            foreach(var r in s.Anchors)DrawRect(r,offset,Color.yellow,false);
+        }
+        if(jumps)
+        {
+            Handles.color=Color.green;
+            foreach(var line in s.Jumps)
+                for(int i=1;i<line.Length;i++)
+                    Handles.DrawLine((Vector3)line[i-1]-offset,(Vector3)line[i]-offset);
+        }
+        if(ports)
+        {
+            Handles.color=Color.yellow;
+            foreach(var p in s.Ports)Handles.DrawWireDisc((Vector3)p-offset,Vector3.forward,.35f);
+        }
+        if(rejected)
+            foreach(var r in s.Rejected)DrawRect(r,offset,new Color(1,.25f,.25f,.5f),false);
+        Handles.color=old;
+    }
+}
