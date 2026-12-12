@@ -17,6 +17,8 @@ public partial class RoomMaker : MonoBehaviour
         NoiseCarved // Added at end to preserve saved enum values.
     }
 
+    public enum GeneratedBlockKind { None, Structural, Destructible }
+
     [System.Serializable]
     public class Platform
     {
@@ -36,6 +38,9 @@ public partial class RoomMaker : MonoBehaviour
         // Legacy platforms have no profile and keep their original geometry.
         public int graphNodeId = -1;
         public int[] surfaceOffsets;
+        // Number of removed bottom tiles in each column (saved, local).
+        public int[] bottomTrim;
+        public GeneratedBlockKind generatedBlockKind;
         public MapTree.Node targetNode;
         public List<int> enemyRuleSlots = new List<int>();
         public string structureKind;
@@ -1784,7 +1789,7 @@ public partial class RoomMaker : MonoBehaviour
     private bool JumpIsClear(JumpArc arc, Platform from, Platform to)
     {
         int steps = Mathf.Max(60, Mathf.CeilToInt(arc.duration / 0.025f));
-        for (int i = 1; i < steps; i++)
+        for (int i = 0; i <= steps; i++)
         {
             Rect body = PlayerRectAt(arc, arc.duration * i / steps);
             if (body.xMin < 1f || body.xMax > Mapsize.x - 1f ||
@@ -1827,7 +1832,7 @@ public partial class RoomMaker : MonoBehaviour
         {
             int steps = Mathf.Max(60,
                 Mathf.CeilToInt(jump.duration / 0.025f));
-            for (int i = 1; i < steps; i++)
+            for (int i = 0; i <= steps; i++)
             {
                 Rect body = PlayerRectAt(jump, jump.duration * i / steps);
                 if (IntersectsPlatform(body, candidate))
@@ -1868,7 +1873,7 @@ public partial class RoomMaker : MonoBehaviour
             return false;
 
         if (p.surfaceOffsets != null && p.surfaceOffsets.Length == p.width)
-            return y <= RoomTerrainGeometry.TopAt(p, x);
+            return RoomTerrainGeometry.HasProfileTile(p, x, y);
 
         int depth = p.position.y - y;
         if (p.shape == PlatformShape.NoiseCarved)
@@ -2017,7 +2022,8 @@ public partial class RoomMaker : MonoBehaviour
         foreach (Platform p in platforms)
         {
             if (p == platforms[0] || p.type == Platform.PlatformType.Door ||
-                p.enemyRuleSlots.Count != 0 || p.width < 4) continue;
+                p.enemyRuleSlots.Count != 0 || p.width < 4 ||
+                p.generatedBlockKind != GeneratedBlockKind.None) continue;
             float value = (p.mainRouteIds.Count == 0 ? 25f : 0f) +
                 Vector2Int.Distance(p.position, platforms[0].position) * 0.25f;
             if (value > score) { score = value; best = p; }
@@ -2044,7 +2050,12 @@ public partial class RoomMaker : MonoBehaviour
             for (int y = box.yMin; y < box.yMax; y++)
                 for (int x = box.xMin; x < box.xMax; x++)
                     if (PlatformHasTile(p, x, y))
-                        tilemap.SetTile(new Vector3Int(x, y, 0), tileset.ground);
+                    {
+                        var tile = p.generatedBlockKind == GeneratedBlockKind.Structural && GraphStructuralTile != null ?
+                            GraphStructuralTile : p.generatedBlockKind == GeneratedBlockKind.Destructible && GraphDestructibleTile != null ?
+                            GraphDestructibleTile : tileset.ground;
+                        tilemap.SetTile(new Vector3Int(x, y, 0), tile);
+                    }
         }
     }
 
@@ -2185,6 +2196,8 @@ public partial class RoomMaker : MonoBehaviour
             Platform copy = new Platform(p.position, p.width, p.type,
                 p.thickness, p.shape, p.noiseSeed);
             copy.graphNodeId = p.graphNodeId;
+            copy.generatedBlockKind = p.generatedBlockKind;
+            copy.bottomTrim = p.bottomTrim == null ? null : (int[])p.bottomTrim.Clone();
             copy.surfaceOffsets = p.surfaceOffsets == null ? null : (int[])p.surfaceOffsets.Clone();
             copy.elements = new List<Platform.PlatformElement>(p.elements);
             copy.targetNode = p.targetNode;
@@ -2209,6 +2222,8 @@ public partial class RoomMaker : MonoBehaviour
             Platform copy = new Platform(saved.position, saved.width,
                 saved.type, saved.thickness, saved.shape, saved.noiseSeed);
             copy.graphNodeId = saved.graphNodeId;
+            copy.generatedBlockKind = saved.generatedBlockKind;
+            copy.bottomTrim = saved.bottomTrim == null ? null : (int[])saved.bottomTrim.Clone();
             copy.surfaceOffsets = saved.surfaceOffsets == null ? null : (int[])saved.surfaceOffsets.Clone();
             copy.elements = new List<Platform.PlatformElement>(saved.elements);
             copy.targetNode = saved.targetNode;

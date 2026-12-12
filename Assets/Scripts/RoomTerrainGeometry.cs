@@ -18,6 +18,55 @@ public static class RoomTerrainGeometry
             p.surfaceOffsets.Length == p.width && i >= 0 && i < p.width ? p.surfaceOffsets[i] : 0);
     }
 
+    // Saved local column profiles are the shared collision/render source.
+    public static bool HasProfileTile(RoomMaker.Platform p, int x, int y)
+    {
+        RectInt b = p.Bounds;
+        if (x < b.xMin || x >= b.xMax || y < b.yMin || y >= b.yMax) return false;
+        int top = TopAt(p, x), i = x - b.xMin;
+        int trim = p.bottomTrim != null && p.bottomTrim.Length == p.width ?
+            Mathf.Clamp(p.bottomTrim[i], 0, Mathf.Max(0, top - b.yMin)) : 0;
+        return y <= top && y >= b.yMin + trim;
+    }
+
+    public static float ValueNoise(int seed, float x)
+    {
+        int a = Mathf.FloorToInt(x);
+        float t = x - a;
+        t = t*t*(3f-2f*t);
+        float l = (float)new SeededRandom(SeedUtility.Derive(seed,a)).NextDouble();
+        float r = (float)new SeededRandom(SeedUtility.Derive(seed,a+1)).NextDouble();
+        return Mathf.Lerp(l,r,t);
+    }
+
+    // Remove tiles only from the underside. Every column keeps its top
+    // layers and a common horizontal solid row; no detached fragments.
+    // Bounds and offsets are already fixed before collision validation.
+    public static void CarveUnderside(RoomMaker.Platform p, int seed,
+        float strength, float scale, int topLayers)
+    {
+        if (p.type == RoomMaker.Platform.PlatformType.Door || p.thickness <= 1) return;
+        if (p.surfaceOffsets == null || p.surfaceOffsets.Length != p.width)
+            p.surfaceOffsets = new int[p.width];
+        int bottom = 1-p.thickness, lowest = 0;
+        foreach (int h in p.surfaceOffsets) lowest = Mathf.Min(lowest,h);
+        p.bottomTrim = new int[p.width];
+        float s = Mathf.Clamp01(strength);
+        scale = Mathf.Max(.01f,scale);
+        topLayers = Mathf.Clamp(topLayers,1,3);
+        for (int i=0;i<p.width;i++)
+        {
+            int cap = Mathf.Max(0,Mathf.Min(lowest-bottom,
+                p.surfaceOffsets[i]-bottom+1-topLayers));
+            float u = p.width<=1 ? .5f : i/(float)(p.width-1);
+            float edge = Mathf.Abs(2f*u-1f);
+            float n = .6f*ValueNoise(seed,i*scale*.5f) +
+                .4f*ValueNoise(SeedUtility.Derive(seed,1),i*scale);
+            float depth = .10f+.50f*edge*edge+.40f*n;
+            p.bottomTrim[i] = Mathf.Clamp(Mathf.RoundToInt(cap*s*depth),0,cap);
+        }
+    }
+
     public static List<Surface> Surfaces(RoomMaker.Platform p)
     {
         var result = new List<Surface>();
@@ -44,7 +93,8 @@ public static class RoomTerrainGeometry
     }
 
     public static RoomMaker.Platform Generate(TerrainGraphNode n, int attempt, int minWidth,
-        int maxWidth, int doorWidth, int startWidth, int landingWidth, int safeRise, int encounterWidth)
+        int maxWidth, int doorWidth, int startWidth, int landingWidth, int safeRise, int encounterWidth,
+        float carveStrength = .7f, float carveScale = .37f, int solidTopLayers = 2)
     {
         var rng = new SeededRandom(SeedUtility.Attempt(n.TerrainSeed, attempt));
         int unit = Mathf.Max(3, landingWidth);
@@ -86,14 +136,24 @@ public static class RoomTerrainGeometry
         if (n.Role == TerrainNodeRole.Door) width = Mathf.Max(doorWidth, unit);
         if (n.Role == TerrainNodeRole.Start) width = Mathf.Max(startWidth, unit);
         if (h.Length == 1) widths[0] = width;
+        int undersideSeed = SeedUtility.Derive(n.TerrainSeed, SeedDomain.Underside);
+        var undersideRandom = new SeededRandom(SeedUtility.Attempt(undersideSeed, attempt));
+        bool natural = n.Role != TerrainNodeRole.Start && n.Role != TerrainNodeRole.Door;
+        // A modest deeper base provides room for carving. The larger bounds
+        // are included in the original placement/clearance checks.
+        int thickness = peak + (natural && carveStrength > 0f ?
+            Mathf.Max(3, undersideRandom.Next(4,7)-attempt) : 2);
         var p = new RoomMaker.Platform(Vector2Int.zero, width,
             n.Role == TerrainNodeRole.Door ? RoomMaker.Platform.PlatformType.Door :
-            RoomMaker.Platform.PlatformType.Normal, peak + 2, RoomMaker.PlatformShape.Solid, n.TerrainSeed);
+            RoomMaker.Platform.PlatformType.Normal, thickness, RoomMaker.PlatformShape.Solid, n.TerrainSeed);
         p.graphNodeId = n.Id;
         p.surfaceOffsets = new int[width];
         int col = 0;
         for (int i = 0; i < h.Length; i++)
             for (int k = 0; k < widths[i]; k++) p.surfaceOffsets[col++] = h[i] - peak;
+        if (natural && carveStrength > 0f)
+            CarveUnderside(p, SeedUtility.Attempt(undersideSeed,attempt),
+                carveStrength,carveScale,solidTopLayers);
         return p;
     }
 }

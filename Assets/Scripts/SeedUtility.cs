@@ -6,7 +6,8 @@ public enum SeedDomain
     Map = 100, MapBranches = 110, MapRoomTypes = 120, MapExtraConnections = 130, Room = 200, Topology = 300, GraphStructure = 310,
     NodeAttributes = 320, NodeDifficulty = 321, NodeTerrainType = 322, DifficultyBudget = 330,
     Layout = 400, Terrain = 500, Route = 600, Encounter = 700,
-    Reward = 800, Attempt = 900
+    Reward = 800, Attempt = 900, Underside = 510,
+    SupplementaryField = 1000, Structures = 1010, SupplementaryPlatforms = 1020
 }
 
 public static class SeedUtility
