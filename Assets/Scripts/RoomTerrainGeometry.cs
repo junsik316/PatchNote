@@ -92,9 +92,83 @@ public static class RoomTerrainGeometry
         return best;
     }
 
+    // Width requirements in tiles. These are conservative design priors,
+    // not a new enemy budget or a change to the current formation AI.
+    public static int EnemyLaneWidth(EnemyArchetype type)
+    {
+        switch(type)
+        {
+            case EnemyArchetype.Charger: return 16;
+            case EnemyArchetype.Skirmisher: return 8;
+            case EnemyArchetype.Armored: return 8;
+            case EnemyArchetype.Guardian: return 6;
+            case EnemyArchetype.Boss: return 20;
+            default: return 6;
+        }
+    }
+
+    public static int EncounterWidth(IList<EnemyArchetype> enemies, int edgePadding, float formationGap)
+    {
+        if(enemies==null||enemies.Count==0)return 0;
+        int lane=0,occupied=0;
+        foreach(var type in enemies)
+        {
+            lane=Mathf.Max(lane,EnemyLaneWidth(type));
+            occupied+=type==EnemyArchetype.Armored||type==EnemyArchetype.Guardian?3:2;
+        }
+        // One shared maneuver lane, bodies, spacing and player room.
+        // Do not sum the full maneuver lane once for every enemy.
+        int padding=Mathf.Max(1,edgePadding)*2;
+        return Mathf.Max(enemies.Count*4+4,
+            Mathf.Max(lane+padding,occupied+Mathf.CeilToInt(Mathf.Max(0,formationGap)*Mathf.Max(0,enemies.Count-1))+padding+4));
+    }
+
+    // Assign incident connections to contiguous height runs. The center
+    // arena keeps its combat width; other runs can serve entry and transit.
+    // Directions are not known yet: this is a capacity allocation, not a
+    // hard assignment of a graph edge to a world-space landing point.
+    public static int[] PlanSurfaceWidths(TerrainGraphNode n,int[] heights,int[] baseline,
+        int landingWidth,int encounterWidth,int degree,int entryWidth,int edgeMargin)
+    {
+        int[] result=(int[])baseline.Clone();
+        int unit=Mathf.Max(3,landingWidth);
+        int combat=0;
+        for(int i=1;i<heights.Length;i++)
+            if(heights[i]>heights[combat])combat=i;
+        if(n.Role==TerrainNodeRole.Hub)
+            encounterWidth=Mathf.Max(encounterWidth,18+3*Mathf.Max(0,n.Difficulty-3));
+        result[combat]=Mathf.Max(result[combat],encounterWidth);
+        for(int i=0;i<result.Length;i++)result[i]=Mathf.Max(result[i],unit);
+        // Ordinary degree-two nodes need only the usual two landing ends.
+        // A junction has additional access demand. Spread it over runs
+        // rather than adding the full demand to each plateau.
+        if(degree>=3)
+        {
+            int[] ports=new int[result.Length];
+            for(int k=0;k<degree;k++)
+            {
+                int i=degree==1?combat:Mathf.RoundToInt(k*(result.Length-1f)/(degree-1));
+                ports[i]++;
+            }
+            int per=Mathf.Max(unit,entryWidth);
+            int margin=Mathf.Max(0,edgeMargin);
+            for(int i=0;i<result.Length;i++)
+                if(ports[i]>0)
+                    result[i]=Mathf.Max(result[i],ports[i]*per+margin);
+            // A shared arena can double as landing space. Require at least
+            // the total connection capacity without double counting it.
+            int target=degree*per+margin;
+            int sum=0;foreach(int w in result)sum+=w;
+            int missing=Mathf.Max(0,target-sum);
+            result[combat]+=missing;
+        }
+        return result;
+    }
+
     public static RoomMaker.Platform Generate(TerrainGraphNode n, int attempt, int minWidth,
         int maxWidth, int doorWidth, int startWidth, int landingWidth, int safeRise, int encounterWidth,
-        float carveStrength = .7f, float carveScale = .37f, int solidTopLayers = 2)
+        float carveStrength = .7f, float carveScale = .37f, int solidTopLayers = 2,
+        int degree = 0, int connectionEntryWidth = 6, int connectionEdgeMargin = 6)
     {
         var rng = new SeededRandom(SeedUtility.Attempt(n.TerrainSeed, attempt));
         int unit = Mathf.Max(3, landingWidth);
@@ -119,23 +193,14 @@ public static class RoomTerrainGeometry
         }
         int peak = 0;
         foreach (int y in h) peak = Mathf.Max(peak, y);
-        int[] widths = new int[h.Length];
-        int width = 0;
-        bool reserved = false;
-        for (int i = 0; i < h.Length; i++)
-        {
-            widths[i] = Mathf.Max(unit, baseWidth / h.Length) + rng.Next(0, 3);
-            if (!reserved && h[i] == peak)
-            {
-                widths[i] = Mathf.Max(widths[i], encounterWidth);
-                if (n.Role == TerrainNodeRole.Hub) widths[i] = Mathf.Max(widths[i], 18);
-                reserved = true;
-            }
-            width += widths[i];
-        }
-        if (n.Role == TerrainNodeRole.Door) width = Mathf.Max(doorWidth, unit);
-        if (n.Role == TerrainNodeRole.Start) width = Mathf.Max(startWidth, unit);
-        if (h.Length == 1) widths[0] = width;
+        int[] baseline = new int[h.Length];
+        for(int k=0;k<h.Length;k++)
+            baseline[k]=Mathf.Max(unit,baseWidth/h.Length)+rng.Next(0,3);
+        if(n.Role==TerrainNodeRole.Door||n.Role==TerrainNodeRole.Start)
+            baseline[0]=Mathf.Max(unit,n.Role==TerrainNodeRole.Door?doorWidth:startWidth);
+        int[] widths=PlanSurfaceWidths(n,h,baseline,unit,encounterWidth,degree,
+            connectionEntryWidth,connectionEdgeMargin);
+        int width=0;foreach(int w in widths)width+=w;
         int undersideSeed = SeedUtility.Derive(n.TerrainSeed, SeedDomain.Underside);
         var undersideRandom = new SeededRandom(SeedUtility.Attempt(undersideSeed, attempt));
         bool natural = n.Role != TerrainNodeRole.Start && n.Role != TerrainNodeRole.Door;

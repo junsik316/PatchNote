@@ -11,7 +11,9 @@ public partial class RoomMaker
     [Min(100)] public int GraphPlacementChecks = 1800;
     [Range(0, 16)] public int GraphMaxRouteBridges = 8;
     [Range(8, 128)] public int GraphAnchorRelaxIterations = 64;
-    public const int GraphPlacementVersion = 4;
+    [Min(1)] public int GraphConnectionEntryWidth = 6;
+    [Min(0)] public int GraphConnectionEdgeMargin = 6;
+    public const int GraphPlacementVersion = 5;
 
     private void ResetGraphPlacement()
     {
@@ -74,6 +76,27 @@ public partial class RoomMaker
         { data.graphPlacementFailure = e.Message; return false; }
         data.terrainGraph = graph;
         var slots = AllocateGraphEncounters(graph);
+        var degrees = new int[graph.Nodes.Count];
+        foreach(var edge in graph.Edges){degrees[edge.A]++;degrees[edge.B]++;}
+        var encounterWidths = new int[graph.Nodes.Count];
+        var spawner = mapManager.enemySpawner;
+        if(spawner != null)
+        {
+            foreach(var n in graph.Nodes)
+            {
+                var types = new List<EnemyArchetype>();
+                foreach(int index in slots[n.Id])
+                {
+                    if(index<0||index>=spawner.spawnRules.Count)continue;
+                    var rule=spawner.spawnRules[index];
+                    if(rule.enemyPrefab==null)continue;
+                    types.Add(rule.enemyPrefab.UsesPrefabProfile?
+                        rule.enemyPrefab.Archetype:rule.archetype);
+                }
+                encounterWidths[n.Id]=RoomTerrainGeometry.EncounterWidth(types,
+                    spawner.edgePadding,spawner.formationGap);
+            }
+        }
         int safeRise = MaximumSafeRise();
         int landingWidth = Mathf.CeilToInt(PlayerWidth + 2f * CollisionMargin) + 2;
         int attempts = Mathf.Clamp(GraphPlacementAttempts, 1, 5);
@@ -84,12 +107,13 @@ public partial class RoomMaker
             int widest = 0;
             foreach (var n in graph.Nodes)
             {
-                int encounterWidth = slots[n.Id].Count == 0 ? 0 :
-                    slots[n.Id].Count * 4 + 4;
+                int encounterWidth = Mathf.Max(encounterWidths[n.Id],
+                    slots[n.Id].Count == 0 ? 0 : slots[n.Id].Count * 4 + 4);
                 var p = RoomTerrainGeometry.Generate(n, attempt,
                     NormalPlatformMinWidth, NormalPlatformMaxWidth, DoorPlatformWidth,
                     StartPlatformWidth, landingWidth, safeRise, encounterWidth,
-                    CarvingStrength, CarvingNoiseScale, SolidTopLayers);
+                    CarvingStrength, CarvingNoiseScale, SolidTopLayers,
+                    degrees[n.Id],GraphConnectionEntryWidth,GraphConnectionEdgeMargin);
                 if (n.Role == TerrainNodeRole.Door)
                     p.targetNode = currentNode.connections[n.DoorIndex];
                 if (slots[n.Id].Count > 0)
@@ -100,6 +124,8 @@ public partial class RoomMaker
                 shapes[n.Id] = p;
                 widest = Mathf.Max(widest, p.width);
             }
+            // Widths are final before anchor optimization. All profiles
+            // still pass the existing internal and external jump checks.
             // Finite search envelope is a computational budget, not the final room size.
             int extent = (shapes.Length + 2) *
                 (widest + Mathf.CeilToInt(SafeHorizontalReach(0f)) + PlatformMargin + 8);
