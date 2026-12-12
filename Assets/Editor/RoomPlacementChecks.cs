@@ -83,7 +83,7 @@ public static class RoomPlacementChecks
         var failures = new List<string>();
         var reasons = new Dictionary<string, int>();
         long totalTicks = 0;
-        int structures = 0, extras = 0;
+        int structures = 0, extras = 0, bridges = 0;
         bool cancelled = false;
         var go = new GameObject("Temporary room placement diagnostics");
         go.hideFlags = HideFlags.HideAndDontSave;
@@ -131,7 +131,8 @@ public static class RoomPlacementChecks
                             foreach (var p in data.platforms)
                             {
                                 if (!string.IsNullOrEmpty(p.structureKind)) structures++;
-                                if (p.graphNodeId < 0 && p.structureGroup == 0 &&
+                                if (p.graphNodeId < 0 && p.mainRouteIds.Count > 0) bridges++;
+                                if (p.graphNodeId < 0 && p.mainRouteIds.Count == 0 && p.structureGroup == 0 &&
                                     p.generatedBlockKind == RoomMaker.GeneratedBlockKind.None) extras++;
                             }
                         }
@@ -178,7 +179,7 @@ public static class RoomPlacementChecks
         double avgMs = all.Total == 0 ? 0 : totalTicks * 1000.0 / Stopwatch.Frequency / all.Total;
         report.Append($" | mean generation={avgMs:F1}ms");
         if (all.Normal > 0)
-            report.Append($" | mean structures={structures/(double)all.Normal:F2}, mean supplementary={extras/(double)all.Normal:F2}");
+            report.Append($" | mean structures={structures/(double)all.Normal:F2}, mean supplementary={extras/(double)all.Normal:F2}, mean route bridges={bridges/(double)all.Normal:F2}");
         foreach (var pair in attempts) report.Append($"\n  successful attempt {pair.Key}: {pair.Value}");
         var keys = new List<string>(groups.Keys); keys.Sort(StringComparer.Ordinal);
         foreach (var key in keys) report.Append("\n  ").Append(key).Append(": ").Append(groups[key].Summary());

@@ -9,7 +9,8 @@ public partial class RoomMaker
     [Min(1)] public int GraphMinDoorSpacing = 18;
     [Range(1, 5)] public int GraphPlacementAttempts = 3;
     [Min(100)] public int GraphPlacementChecks = 1800;
-    public const int GraphPlacementVersion = 2;
+    [Range(0, 16)] public int GraphMaxRouteBridges = 8;
+    public const int GraphPlacementVersion = 3;
 
     private void ResetGraphPlacement()
     {
@@ -99,22 +100,22 @@ public partial class RoomMaker
                 widest = Mathf.Max(widest, p.width);
             }
             // Finite search envelope is a computational budget, not the final room size.
-            int step = Mathf.Max(8, NormalPlatformMaxWidth + Mathf.CeilToInt(SafeHorizontalReach(0f) * .35f));
-            var hints = RoomGraphPlatformPlacer.LayoutHints(graph, step, attempt);
             int extent = (shapes.Length + 2) *
                 (widest + Mathf.CeilToInt(SafeHorizontalReach(0f)) + PlatformMargin + 8);
             Mapsize = new Vector2Int(extent * 2, (shapes.Length + 3) *
                 (safeRise + widest + 8) + TopEmptyMargin);
             var marks = new Dictionary<Platform, int>();
-            bool success = RoomGraphPlatformPlacer.TryPlace(graph, shapes, hints,
-                extent, floorTileY, Mathf.Max(1, GraphMinDoorSpacing), safeRise,
-                PlayerWidth + 2f * CollisionMargin, SafeHorizontalReach, attempt,
-                Mathf.Clamp(GraphPlacementChecks, 100, 20000),
+            bool success = RoomGraphPlatformPlacer.TryPlace(graph, shapes,
+                extent, floorTileY, FloorClearanceRow, Mathf.Max(1, GraphMinDoorSpacing), safeRise,
+                PlayerWidth + 2f * CollisionMargin, Mathf.CeilToInt(PlayerHeight + CollisionMargin),
+                SafeHorizontalReach, attempt, Mathf.Clamp(GraphPlacementChecks, 100, 20000),
+                Mathf.Clamp(GraphMaxRouteBridges, 0, 16),
                 (id, p, neighbours) => AcceptGraphPlatform(p, neighbours, marks),
-                p => UndoGraphPlatform(p, marks), out int checks);
+                p => UndoGraphPlatform(p, marks), out int checks,
+                out var physicalRoutes, out string placementReason);
             if (!success)
             {
-                data.graphPlacementFailure = "placement search exhausted, checks=" + checks;
+                data.graphPlacementFailure = placementReason + ", checks=" + checks;
                 continue;
             }
 
@@ -126,12 +127,10 @@ public partial class RoomMaker
             entryTopY = entry.position.y;
             for (int i = 0; i < graph.Routes.Count; i++)
             {
-                var route = new List<Platform>();
-                foreach (int id in graph.Routes[i].NodeIds) route.Add(shapes[id]);
-                MarkRoute(route, i);
+                MarkRoute(physicalRoutes[i], i);
             }
             CompactGeneratedBounds();
-            if (!ValidateGraphTerrain(graph, shapes, out string reason))
+            if (!ValidateGraphTerrain(graph, shapes, physicalRoutes, out string reason))
             {
                 data.graphPlacementFailure = reason;
                 continue;
@@ -209,12 +208,14 @@ public partial class RoomMaker
         return true;
     }
 
-    private bool ValidateGraphTerrain(RoomTerrainGraph graph, Platform[] shapes, out string reason)
+    private bool ValidateGraphTerrain(RoomTerrainGraph graph, Platform[] shapes,
+        List<List<Platform>> physicalRoutes, out string reason)
     {
         reason = null;
         if (!RoomTerrainGraphGenerator.Validate(graph, currentNode.connections.Count, out reason))
             return false;
-        if (platforms.Count != graph.Nodes.Count || platforms[0] != shapes[graph.EntryNodeId])
+        if (platforms.Count < graph.Nodes.Count || platforms[0] != shapes[graph.EntryNodeId] ||
+            physicalRoutes.Count != graph.Routes.Count)
         { reason = "missing graph platforms or entry"; return false; }
         bool floorConnected = false;
         var doors = new List<Platform>();
@@ -240,10 +241,39 @@ public partial class RoomMaker
             }
         }
         if (!floorConnected) { reason = "missing floor recovery"; return false; }
-        foreach (var e in graph.Edges)
-            if (!TryFindJump(shapes[e.A], shapes[e.B], out _) ||
-                !TryFindJump(shapes[e.B], shapes[e.A], out _))
-            { reason = "physical edge failed: " + e.A + "-" + e.B; return false; }
+        // Every original route must appear in order in its physical chain.
+        // Any inserted connector subdivides an original logical edge;
+        // every actual consecutive pair is validated in both directions.
+        var represented = new HashSet<Platform>(shapes);
+        for (int i = 0; i < physicalRoutes.Count; i++)
+        {
+            var path = physicalRoutes[i];
+            var logical = graph.Routes[i].NodeIds;
+            int next = 0;
+            if (path.Count < logical.Count || path[0] != shapes[logical[0]] ||
+                path[path.Count-1] != shapes[logical[logical.Count-1]])
+            { reason = "physical route endpoints " + i; return false; }
+            for (int j = 0; j < path.Count; j++)
+            {
+                var p = path[j];
+                if (!platforms.Contains(p)) { reason = "missing route platform " + i; return false; }
+                if (p.graphNodeId >= 0)
+                {
+                    if (next >= logical.Count || p != shapes[logical[next++]])
+                    { reason = "logical route order " + i; return false; }
+                }
+                else if (!represented.Add(p) || !IsInsideRoom(p) ||
+                    p.type != Platform.PlatformType.Normal || p.surfaceOffsets == null ||
+                    p.surfaceOffsets.Length != p.width)
+                { reason = "invalid bridge in route " + i; return false; }
+                if (j > 0 && (!TryFindJump(path[j-1], p, out _) ||
+                    !TryFindJump(p, path[j-1], out _)))
+                { reason = "physical route edge " + i + ":" + j; return false; }
+            }
+            if (next != logical.Count) { reason = "missing logical node " + i; return false; }
+        }
+        if (represented.Count != platforms.Count)
+        { reason = "unrepresented physical platform"; return false; }
         return true;
     }
 
