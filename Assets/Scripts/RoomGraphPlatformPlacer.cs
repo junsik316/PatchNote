@@ -1,11 +1,42 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 // Doors and shared junctions are fixed first. Each route is then realized
 // independently, from both ends, using actual surface reach envelopes.
 public static class RoomGraphPlatformPlacer
 {
+    public sealed class Reservation
+    {
+        public int JobId,RouteId;
+        public TerrainRouteKind Kind;
+        public RectInt Bounds;
+    }
+    public sealed class Snapshot
+    {
+        public int Seed,Attempt,FailedJob=-1;
+        public string Failure;
+        public readonly List<RectInt> Platforms=new List<RectInt>();
+        public readonly List<RectInt> Anchors=new List<RectInt>();
+        public readonly List<Reservation> Regions=new List<Reservation>();
+        public readonly List<Vector2> Ports=new List<Vector2>();
+        public readonly List<Vector2[]> Jumps=new List<Vector2[]>();
+        public readonly List<RectInt> Rejected=new List<RectInt>();
+        public readonly List<int> ResolvedJobs=new List<int>();
+    }
+    public sealed class Report
+    {
+        public int Regions,Jobs,RelaxedJobs;
+        public long Area,Overlap,PlanArea,ReleasedArea;
+        public long CollisionPositions,ReachPositions,ReservationRejects,ReservationPenalties,
+            Samples,CommitRejects,ProtectedRejects,JumpRejects,BoundsRejects,ClearanceRejects;
+        public long AnchorTicks,ReservationTicks,CandidateTicks,ValidationTicks;
+        public int FailedJob=-1;
+        public Snapshot DebugSnapshot;
+        public string Summary()=> $"regions={Regions} union={Area} overlap={Overlap} plan={PlanArea} released={ReleasedArea} samples={Samples} reach-pruned={ReachPositions} collision-pruned={CollisionPositions} reservation-rejects={ReservationRejects} reservation-penalties={ReservationPenalties} commit-rejects={CommitRejects} protected={ProtectedRejects} jump={JumpRejects} bounds={BoundsRejects} clearance={ClearanceRejects} relaxed={RelaxedJobs}";
+    }
+
     private struct Candidate { public Vector2Int Position; public float Score; }
 
     private static float RouteSpan(TerrainGraphRoute route, RoomMaker.Platform[] shapes, float gap)
@@ -19,15 +50,16 @@ public static class RoomGraphPlatformPlacer
     public static bool TryPlace(RoomTerrainGraph graph, RoomMaker.Platform[] shapes,
         int rootX,int originY,int minBottom,int doorSpacing,int safeRise,
         float bodySpan,int headClearance,Func<float,float> safeReach,
-        int attempt,int maxChecks,int maxBridges,int relaxIterations,
+        int attempt,int maxChecks,int maxBridges,int relaxIterations,bool useReservations,float reservationPenalty,bool capture,Report report,Func<List<Vector2[]>> captureJumps,
         Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,
         Action<RoomMaker.Platform> undo,Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,out int checks,
         out List<List<RoomMaker.Platform>> physicalRoutes,out string failure)
     {
         var s=new Search(graph,shapes,rootX,originY,minBottom,doorSpacing,safeRise,
-            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect);
+            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps);
         bool ok=s.Run();
         checks=s.Checks;physicalRoutes=s.Routes;failure=s.Failure;
+        s.Finish(ok);
         if(!ok)s.Rollback(0);
         return ok;
     }
@@ -63,17 +95,31 @@ public static class RoomGraphPlatformPlacer
         }
         readonly List<Job> jobs=new List<Job>();
         Vector2 ringCenter;
+        readonly bool useReservations,capture;
+        readonly float reservationPenalty;
+        readonly Report report;
+        readonly Func<List<Vector2[]>> captureJumps;
+        readonly List<Reservation> reservations=new List<Reservation>();
+        readonly HashSet<int> resolved=new HashSet<int>();
+        readonly List<RectInt> anchorBounds=new List<RectInt>();
+        readonly List<Vector2> ports=new List<Vector2>();
+        readonly List<RectInt> rejected=new List<RectInt>();
+        readonly Dictionary<int,Vector2[]> jobPorts=new Dictionary<int,Vector2[]>();
+        int activeJob=-1,bestDepth=-1;
+        Snapshot deepest;
 
         public Search(RoomTerrainGraph graph,RoomMaker.Platform[] shapes,int rootX,int originY,
             int minBottom,int doorSpacing,int rise,float body,int head,Func<float,float> safeReach,
             int attempt,int budget,int maxBridges,int relaxIterations,
             Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,Action<RoomMaker.Platform> undo,
-            Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect)
+            Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,bool useReservations,float reservationPenalty,bool capture,Report report,Func<List<Vector2[]>> captureJumps)
         {
             g=graph;this.shapes=shapes;this.rootX=rootX;this.originY=originY;this.minBottom=minBottom;
             this.doorSpacing=doorSpacing;this.rise=rise;this.body=body;this.head=head;
             this.attempt=attempt;this.budget=budget;this.maxBridges=maxBridges;
             this.accept=accept;this.undo=undo;this.connect=connect;this.relaxIterations=relaxIterations;
+            this.useReservations=useReservations;this.reservationPenalty=reservationPenalty;
+            this.capture=capture;this.report=report;this.captureJumps=captureJumps;
             reach=new float[2*rise+1];
             for(int y=-rise;y<=rise;y++)reach[y+rise]=Mathf.Min(safeReach(y),safeReach(-y));
             gap=Mathf.Max(2f,Mathf.Min(reach[rise]*.32f,9f));
@@ -319,7 +365,7 @@ public static class RoomGraphPlatformPlacer
             ringCenter/=Mathf.Max(1,g.Context.DoorCount);
             foreach(int id in anchors)
             {
-                var p=shapes[id];hints[id]=p.position;
+                var p=shapes[id];hints[id]=p.position;anchorBounds.Add(p.Bounds);
                 foreach(var q in placed)
                     if(p.type==RoomMaker.Platform.PlatformType.Door&&q.type==RoomMaker.Platform.PlatformType.Door&&
                         Vector2Int.Distance(p.position,q.position)<doorSpacing)
@@ -330,17 +376,143 @@ public static class RoomGraphPlatformPlacer
             return true;
         }
 
+        // Facing surface port: use the standing interval closest to the
+        // intended approach, not the center of a potentially very wide hub.
+        Vector2 Port(RoomMaker.Platform p,Vector2 center,Vector2 toward)
+        {
+            Vector2 best=center+Vector2.up;
+            float score=float.PositiveInfinity;
+            float half=body*.5f;
+            foreach(var s in surfaces[p])
+            {
+                if(s.Width<=body)continue;
+                float x=Mathf.Clamp(toward.x-center.x,s.MinX+half,s.MaxX-half);
+                Vector2 v=center+new Vector2(x,s.TopY+1);
+                float d=(v-toward).sqrMagnitude;
+                if(d<score){score=d;best=v;}
+            }
+            return best;
+        }
+
+        void BuildReservations()
+        {
+            long start=Stopwatch.GetTimestamp();
+            foreach(var job in jobs)
+            {
+                var path=Expanded(job.Route,job.Id,0);
+                var goals=PathHints(path,job.Route,0);
+                Vector2 a=Port(path[0],goals[0],goals[1]);
+                Vector2 b=Port(path[path.Count-1],goals[path.Count-1],goals[path.Count-2]);
+                jobPorts[job.Id]=new[]{a,b};
+                ports.Add(a);ports.Add(b);
+                if(!useReservations)continue;
+                for(int i=1;i<path.Count;i++)
+                {
+                    Vector2 from=Port(path[i-1],goals[i-1],goals[i]);
+                    Vector2 to=Port(path[i],goals[i],goals[i-1]);
+                    // Approximate only the flight lane, not the entire
+                    // route bounding box. Intersections of air lanes are OK.
+                    float lift=Mathf.Max(2,Mathf.Min(rise*.55f,Vector2.Distance(from,to)*.30f));
+                    int steps=Mathf.Clamp(Mathf.CeilToInt(Vector2.Distance(from,to)/2f),3,40);
+                    for(int k=0;k<=steps;k++)
+                    {
+                        float t=k/(float)steps;
+                        Vector2 v=Vector2.Lerp(from,to,t)+Vector2.up*(4*t*(1-t)*lift);
+                        int x0=Mathf.FloorToInt(v.x-body*.5f-1),x1=Mathf.CeilToInt(v.x+body*.5f+1);
+                        int y0=Mathf.FloorToInt(v.y),y1=Mathf.CeilToInt(v.y+head+1);
+                        reservations.Add(new Reservation{JobId=job.Id,RouteId=job.RouteIndex,Kind=job.Route.Kind,
+                            Bounds=new RectInt(x0,y0,Mathf.Max(1,x1-x0),Mathf.Max(1,y1-y0))});
+                    }
+                }
+            }
+            report.Regions=reservations.Count;report.Jobs=jobs.Count;
+            // Tile union and inter-job overlap, independent of duplicate
+            // samples belonging to the same job.
+            var cells=new Dictionary<Vector2Int,int>();
+            var overlaps=new HashSet<Vector2Int>();
+            int lx=int.MaxValue,ly=int.MaxValue,hx=int.MinValue,hy=int.MinValue;
+            foreach(var a in anchorBounds)
+            {lx=Mathf.Min(lx,a.xMin);ly=Mathf.Min(ly,a.yMin);hx=Mathf.Max(hx,a.xMax);hy=Mathf.Max(hy,a.yMax);}
+            foreach(var r in reservations)
+            {
+                var b=r.Bounds;
+                lx=Mathf.Min(lx,b.xMin);ly=Mathf.Min(ly,b.yMin);hx=Mathf.Max(hx,b.xMax);hy=Mathf.Max(hy,b.yMax);
+                for(int y=b.yMin;y<b.yMax;y++)for(int x=b.xMin;x<b.xMax;x++)
+                {
+                    var cell=new Vector2Int(x,y);
+                    if(cells.TryGetValue(cell,out int owner)){if(owner!=r.JobId)overlaps.Add(cell);}
+                    else cells.Add(cell,r.JobId);
+                }
+            }
+            report.Area=cells.Count;report.Overlap=overlaps.Count;
+            report.PlanArea=lx<=hx&&ly<=hy?(long)(hx-lx)*(hy-ly):0;
+            report.ReservationTicks+=Stopwatch.GetTimestamp()-start;
+        }
+
+        int ReservationHits(RectInt b,int owner)
+        {
+            int count=0;
+            foreach(var r in reservations)
+                if(r.JobId!=owner&&!resolved.Contains(r.JobId)&&b.Overlaps(r.Bounds))count++;
+            return count;
+        }
+
+        void RememberRejected(RectInt b)
+        {
+            if(capture&&rejected.Count<96)rejected.Add(b);
+        }
+
+        Snapshot Capture()
+        {
+            var s=new Snapshot{Seed=g.Seed,Attempt=attempt,FailedJob=activeJob,Failure=Failure};
+            foreach(var p in placed)s.Platforms.Add(p.Bounds);
+            s.Anchors.AddRange(anchorBounds);s.Regions.AddRange(reservations);
+            s.Ports.AddRange(ports);s.ResolvedJobs.AddRange(resolved);s.Rejected.AddRange(rejected);
+            if(captureJumps!=null)s.Jumps.AddRange(captureJumps());
+            return s;
+        }
+
+        void RecordDepth()
+        {
+            if(!capture||placed.Count<=bestDepth)return;
+            bestDepth=placed.Count;deepest=Capture();
+        }
+
+        public void Finish(bool success)
+        {
+            // Count the union of resolved lanes minus the still-active union.
+            // Exact protected jumps are separate; this is released provisional area.
+            var active=new HashSet<Vector2Int>();
+            foreach(var r in reservations)
+                if(!resolved.Contains(r.JobId))
+                    for(int y=r.Bounds.yMin;y<r.Bounds.yMax;y++)
+                        for(int x=r.Bounds.xMin;x<r.Bounds.xMax;x++)active.Add(new Vector2Int(x,y));
+            report.ReleasedArea=report.Area-active.Count;
+            if(capture)
+            {
+                var s=success?Capture():deepest??Capture();
+                s.Failure=Failure;s.FailedJob=report.FailedJob;
+                s.Rejected.Clear();s.Rejected.AddRange(rejected);
+                report.DebugSnapshot=s;
+            }
+        }
+
         public bool Run()
         {
             routeDeadline=budget;
-            if(!PlaceAnchors())return false;
+            long anchorStart=Stopwatch.GetTimestamp();
+            bool anchored=PlaceAnchors();report.AnchorTicks+=Stopwatch.GetTimestamp()-anchorStart;
+            if(!anchored)return false;
+            BuildReservations();
             for(int i=0;i<g.Routes.Count;i++)Routes.Add(new List<RoomMaker.Platform>());
             var used=new int[g.Routes.Count];
             for(int i=0;i<jobs.Count;i++)
             {
                 var job=jobs[i];var route=job.Route;
+                activeJob=job.Id;bestDepth=-1;deepest=null;rejected.Clear();RecordDepth();
                 if(!ConnectRoute(job,i,maxBridges-used[job.RouteIndex],out var path))
-                {Failure="route "+job.RouteIndex+" "+route.Kind+" segment "+job.Id+" connection exhausted";return false;}
+                {report.FailedJob=job.Id;Failure="route "+job.RouteIndex+" "+route.Kind+" segment "+job.Id+" connection exhausted";return false;}
+                resolved.Add(job.Id);
                 used[job.RouteIndex]+=path.Count-route.NodeIds.Count;
                 var full=Routes[job.RouteIndex];
                 for(int k=full.Count==0?0:1;k<path.Count;k++)full.Add(path[k]);
@@ -352,8 +524,11 @@ public static class RoomGraphPlatformPlacer
         {
             if(Checks>=budget||Checks>=routeDeadline)return false;
             Checks++;
-            if(!accept(p.graphNodeId,p,neighbours))return false;
-            placed.Add(p);placedSet.Add(p);return true;
+            long start=Stopwatch.GetTimestamp();
+            bool ok=accept(p.graphNodeId,p,neighbours);
+            report.ValidationTicks+=Stopwatch.GetTimestamp()-start;
+            if(!ok){report.CommitRejects++;RememberRejected(p.Bounds);return false;}
+            placed.Add(p);placedSet.Add(p);if(activeJob>=0)RecordDepth();return true;
         }
 
         public void Rollback(int mark)
@@ -429,7 +604,7 @@ public static class RoomGraphPlatformPlacer
                 else
                 {
                     float sign=Vector2.Dot((a+b)*.5f-ringCenter,normal)<0?-1:1;
-                    bend=sign*Mathf.Max(3,rise*.7f);
+                    bend=sign*Mathf.Max(3,rise*(g.Topology==RoomTopologyType.ChordedRing?1.05f:.7f));
                 }
                 bend*=1f+.16f*(variant%3);
             }
@@ -479,12 +654,22 @@ public static class RoomGraphPlatformPlacer
                 int extra=Mathf.Min(bridgeLimit,baseExtra+v);
                 var candidate=Expanded(route,job.Id,extra);
                 var goals=PathHints(candidate,route,v);
+                if(jobPorts.TryGetValue(job.Id,out var pp))
+                    for(int k=1;k<goals.Length-1;k++)
+                    {
+                        float t=k/(float)(goals.Length-1);
+                        goals[k]+=Vector2.Lerp(pp[0]-goals[0],pp[1]-goals[goals.Length-1],t)*.45f;
+                    }
+                if(useReservations&&v==2)report.RelaxedJobs++;
                 routeDeadline=Mathf.Min(end,Checks+Mathf.Max(20,(end-Checks)/Mathf.Max(1,variants-v)));
                 bool ok;
                 if(candidate.Count==2)
                 {
                     Checks++;
+                    long start=Stopwatch.GetTimestamp();
                     ok=CanReach(first,last)&&connect(first,last);
+                    report.ValidationTicks+=Stopwatch.GetTimestamp()-start;
+                    if(!ok)report.CommitRejects++;
                 }
                 else ok=Grow(candidate,goals,1,candidate.Count-2,v%2==0,job.Id,v);
                 if(ok){path=candidate;routeDeadline=budget;return true;}
@@ -559,6 +744,11 @@ public static class RoomGraphPlatformPlacer
             return result;
         }
 
+        static long CountPositions(List<Interval> intervals)
+        {
+            long n=0;foreach(var r in intervals)n+=(long)r.Max-r.Min+1;return n;
+        }
+
         static List<Interval> Subtract(List<Interval> source,int min,int max)
         {
             var result=new List<Interval>();
@@ -574,6 +764,7 @@ public static class RoomGraphPlatformPlacer
         List<Candidate> Candidates(RoomMaker.Platform p,RoomMaker.Platform near,RoomMaker.Platform far,
             Vector2 goal,int remaining,List<RoomMaker.Platform> path,int lo,int hi,int route,int variant,int index)
         {
+            long started=Stopwatch.GetTimestamp();
             var result=new List<Candidate>();
             int minY=Mathf.Max(minBottom+p.thickness-1,near.position.y-rise+MinSurface(near)-MaxSurface(p));
             int maxY=near.position.y+rise-MinSurface(p);
@@ -597,7 +788,10 @@ public static class RoomGraphPlatformPlacer
                 if(Mathf.Abs(y-far.position.y)>remainingY)continue;
                 var ranges=ReachIntervals(near,p,y);
                 if(remaining==0)ranges=Intersect(ranges,ReachIntervals(far,p,y));
+                long reachable=CountPositions(ranges);
                 ranges=Intersect(ranges,new List<Interval>{new Interval(minX,maxX)});
+                report.ReachPositions+=reachable-CountPositions(ranges);
+                long beforeCollision=CountPositions(ranges);
                 // Remove occupied X ranges on this row without scanning each tile.
                 foreach(var q in placed)
                 {
@@ -608,6 +802,7 @@ public static class RoomGraphPlatformPlacer
                     ranges=Subtract(ranges,forbiddenMin,forbiddenMax);
                     if(ranges.Count==0)break;
                 }
+                report.CollisionPositions+=beforeCollision-CountPositions(ranges);
                 foreach(var r in ranges)
                 {
                     var seen=new HashSet<int>();
@@ -620,10 +815,17 @@ public static class RoomGraphPlatformPlacer
                             r.Min+(r.Max-r.Min)/2:rng.Next(r.Min,r.Max+1);
                         if(!seen.Add(x))continue;
                         p.position=new Vector2Int(x,y);
+                        report.Samples++;
+                        int hits=useReservations?ReservationHits(p.Bounds,route):0;
+                        // First variants protect other unresolved lanes.
+                        // Later variants permit overlap at a score cost;
+                        // all actual protected jumps remain hard constraints.
+                        if(hits>0&&variant<2){report.ReservationRejects++;RememberRejected(p.Bounds);continue;}
+                        if(hits>0)report.ReservationPenalties++;
                         float noise=RoomTerrainGeometry.ValueNoise(SeedUtility.Derive(seed,y),x*.21f);
                         float d=Vector2.Distance(p.position,goal);
                         float progress=Vector2.Distance(p.position,far.position)/(remaining+1);
-                        result.Add(new Candidate{Position=p.position,Score=d+progress*.25f+noise*2f});
+                        result.Add(new Candidate{Position=p.position,Score=d+progress*.25f+noise*2f+Mathf.Min(hits,12)*reservationPenalty});
                     }
                 }
             }
@@ -633,6 +835,7 @@ public static class RoomGraphPlatformPlacer
                 c=a.Position.x.CompareTo(b.Position.x);return c!=0?c:a.Position.y.CompareTo(b.Position.y);
             });
             if(result.Count>48)result.RemoveRange(48,result.Count-48);
+            report.CandidateTicks+=Stopwatch.GetTimestamp()-started;
             return result;
         }
 
