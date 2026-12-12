@@ -20,7 +20,10 @@ public partial class RoomMaker
     public bool GraphOptimizeCollision = true;
     public bool GraphOptimizeJumpMotion = true;
     public bool GraphCacheJumpResults = false;
-    public const int GraphPlacementVersion = 7;
+    public bool GraphRouteRecovery = true;
+    [Range(0,4)] public int GraphRouteRecoveryPasses = 3;
+    [Min(0)] public int GraphRouteRecoveryChecks = 600;
+    public const int GraphPlacementVersion = 8;
     public const int GraphCollisionOptimizationRevision = 3;
 
     // Physics-only templates, scoped to one generation attempt. They can
@@ -336,7 +339,10 @@ public partial class RoomMaker
                 Mathf.Max(0f,GraphReservationPenalty),GraphCaptureDebugSnapshot,currentGraphReport,
                 GraphCaptureDebugSnapshot? (System.Func<List<Vector2[]>>)CaptureGraphJumps:null,
                 (id, p, neighbours) => AcceptGraphPlatform(p, neighbours, marks),
-                p => UndoGraphPlatform(p, marks), ProtectGraphConnection, out checks,
+                p => UndoGraphPlatform(p, marks), ProtectGraphConnection,
+                ()=>protectedJumps.Count,TrimGraphArcs,
+                GraphRouteRecovery?Mathf.Clamp(GraphRouteRecoveryPasses,0,4):0,
+                Mathf.Clamp(GraphRouteRecoveryChecks,0,20000),out checks,
                 out physicalRoutes, out placementReason);
             }
             finally { graphCollision=null; }
@@ -353,6 +359,7 @@ public partial class RoomMaker
             LastGraphDiagnostic.FloorTicks+=Stopwatch.GetTimestamp()-phaseStart;
             if (!floorOK)
             {
+                currentGraphReport.JobFailures.Add("phase=floor recovery failed");
                 data.graphPlacementFailure = "floor recovery connection failed";
                 if(LastGraphDiagnostic.Snapshot!=null)LastGraphDiagnostic.Snapshot.Failure=data.graphPlacementFailure;
                 continue;
@@ -374,6 +381,7 @@ public partial class RoomMaker
             LastGraphDiagnostic.FinalValidationTicks+=Stopwatch.GetTimestamp()-phaseStart;
             if (!valid)
             {
+                currentGraphReport.JobFailures.Add("phase=final validation reason="+reason);
                 data.graphPlacementFailure = reason;
                 if(LastGraphDiagnostic.Snapshot!=null)LastGraphDiagnostic.Snapshot.Failure=reason;
                 continue;
@@ -542,6 +550,12 @@ public partial class RoomMaker
         platformPositions.Clear();
         foreach(var p in platforms)platformPositions.Add(p.position);
         return true;
+    }
+
+    private void TrimGraphArcs(int mark)
+    {
+        TrimProtectedIndex(mark);
+        protectedJumps.RemoveRange(mark,protectedJumps.Count-mark);
     }
 
     private void UndoGraphPlatform(Platform p, Dictionary<Platform,int> marks)

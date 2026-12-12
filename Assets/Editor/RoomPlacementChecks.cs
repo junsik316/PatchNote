@@ -48,6 +48,7 @@ public static class RoomPlacementChecks
         public long MotionHits,MotionMisses,LandingHits,LandingMisses,ReachHits,ReachMisses,
             DuplicateEndpoints,MotionArcs,MotionBuilt,MotionUsed;
         public long SliceQueries,SliceFull,SliceReturned;
+        public long Rollbacks,Reopened,RecoveryPasses,RecoveryChecks,Recovered,Empty,Direct,Deadlines;
         public void Add(RoomGraphPlatformPlacer.Report r)
         {
             Attempts++;Regions+=r.Regions;Jobs+=r.Jobs;Relaxed+=r.RelaxedJobs;
@@ -62,8 +63,11 @@ public static class RoomPlacementChecks
             DuplicateEndpoints+=r.DuplicateEndpoints;MotionArcs+=r.MotionArcTrials;
             MotionBuilt+=r.MotionSamplesBuilt;MotionUsed+=r.MotionSamplesUsed;
             SliceQueries+=r.SliceQueries;SliceFull+=r.SliceFullEntries;SliceReturned+=r.SliceReturnedEntries;
+            Rollbacks+=r.RouteRollbacks;Reopened+=r.ReopenedJobs;RecoveryPasses+=r.RecoveryPasses;
+            RecoveryChecks+=r.RecoveryChecks;Recovered+=r.Recovered?1:0;
+            Empty+=r.EmptyCandidateLists;Direct+=r.DirectReachRejects;Deadlines+=r.DeadlineStops;
         }
-        public string Summary()=> $"attempts={Attempts} mean regions={Regions/(double)Math.Max(1,Attempts):F1} mean union={Area/(double)Math.Max(1,Attempts):F1} tiles² area ratio={RateLong(Area,Plan):F2}% overlap={RateLong(Overlap,Area):F2}% released={RateLong(Released,Area):F2}% relaxed jobs={Relaxed}/{Jobs} samples={Samples} reservation rejects={Rejects} penalties={Penalties} reach-pruned positions={Reach} collision-pruned positions={Collision} commit rejects={Commit} (protected={Protected}, jump={Jump}, bounds={Bounds}, clearance={Clearance}) jump cache={CacheHits}/{CacheHits+CacheMisses} ({RateLong(CacheHits,CacheHits+CacheMisses):F2}%) indexed arcs={IndexedArcs} | motion cache={MotionHits}/{MotionHits+MotionMisses} ({RateLong(MotionHits,MotionHits+MotionMisses):F2}%) landing cache={LandingHits}/{LandingHits+LandingMisses} reach cache={ReachHits}/{ReachHits+ReachMisses} duplicate endpoints={DuplicateEndpoints} motion arcs={MotionArcs} samples built/used={MotionBuilt}/{MotionUsed} | slices queries={SliceQueries} returned/full={SliceReturned}/{SliceFull} ({RateLong(SliceReturned,SliceFull):F2}%)";
+        public string Summary()=> $"attempts={Attempts} mean regions={Regions/(double)Math.Max(1,Attempts):F1} mean union={Area/(double)Math.Max(1,Attempts):F1} tiles² area ratio={RateLong(Area,Plan):F2}% overlap={RateLong(Overlap,Area):F2}% released={RateLong(Released,Area):F2}% relaxed jobs={Relaxed}/{Jobs} samples={Samples} reservation rejects={Rejects} penalties={Penalties} reach-pruned positions={Reach} collision-pruned positions={Collision} commit rejects={Commit} (protected={Protected}, jump={Jump}, bounds={Bounds}, clearance={Clearance}) jump cache={CacheHits}/{CacheHits+CacheMisses} ({RateLong(CacheHits,CacheHits+CacheMisses):F2}%) indexed arcs={IndexedArcs} | motion cache={MotionHits}/{MotionHits+MotionMisses} ({RateLong(MotionHits,MotionHits+MotionMisses):F2}%) landing cache={LandingHits}/{LandingHits+LandingMisses} reach cache={ReachHits}/{ReachHits+ReachMisses} duplicate endpoints={DuplicateEndpoints} motion arcs={MotionArcs} samples built/used={MotionBuilt}/{MotionUsed} | slices queries={SliceQueries} returned/full={SliceReturned}/{SliceFull} ({RateLong(SliceReturned,SliceFull):F2}%) | recovery passes={RecoveryPasses} rollbacks={Rollbacks} reopened jobs={Reopened} recovered searches={Recovered} recovery checks={RecoveryChecks} empty candidate lists={Empty} direct reach rejects={Direct} deadline stops={Deadlines}";
         private static double RateLong(long a,long b)=>b==0?0:100.0*a/b;
     }
 
@@ -80,6 +84,91 @@ public static class RoomPlacementChecks
 
     [MenuItem("PatchNote/Diagnostics/Run room placement checks (1000)")]
     public static void Run1000() => Run(1000);
+
+    [Serializable] private sealed class FailureCase
+    {
+        public int world,stage,room,seed;
+        public string topology,reason,details;
+    }
+    [Serializable] private sealed class FailureFile
+    {
+        public List<FailureCase> cases=new List<FailureCase>();
+    }
+    private const string FailurePath="Library/PatchNote.RoomPlacementFailures.json";
+    private const string BaselineFailurePath="Library/PatchNote.RoomPlacementBaselineFailures.json";
+
+    [MenuItem("PatchNote/Diagnostics/Capture v7.2 failure baseline (1000)")]
+    public static void CaptureBaseline()=>Run(1000,true);
+
+    [MenuItem("PatchNote/Diagnostics/Replay v7.2 failure baseline")]
+    public static void ReplayBaseline()=>ReplayFailures(BaselineFailurePath);
+
+    [MenuItem("PatchNote/Diagnostics/Replay latest failed rooms")]
+    public static void ReplayLatest()=>ReplayFailures(FailurePath);
+
+    private static void ReplayFailures(string path)
+    {
+        var source=FindSource();
+        if(EditorApplication.isPlayingOrWillChangePlaymode||source==null||source.mapTree==null||source.mapManager==null||!source.UseGraphTerrainGeneration)
+        {Debug.LogError("[FailureReplay] Open gameplay scene in Edit Mode and select RoomMaker.");return;}
+        if(!System.IO.File.Exists(path)){Debug.LogWarning("[FailureReplay] No saved failure file: "+path);return;}
+        var file=JsonUtility.FromJson<FailureFile>(System.IO.File.ReadAllText(path));
+        if(file==null||file.cases==null){Debug.LogError("[FailureReplay] Invalid failure file.");return;}
+        var go=new GameObject("Temporary failed room replay");go.hideFlags=HideFlags.HideAndDontSave;go.SetActive(false);
+        int normal=0,fallback=0,error=0,skipped=0,processed=0;
+        DebugEntries.Clear();
+        try
+        {
+            var map=go.AddComponent<MapTree>();EditorUtility.CopySerialized(source.mapTree,map);
+            var maker=go.AddComponent<RoomMaker>();EditorUtility.CopySerialized(source,maker);
+            maker.mapTree=map;maker.mapManager=source.mapManager;maker.LogRoomGeneration=false;
+            maker.GraphCaptureDebugSnapshot=true;
+            maker.tilemap=null;maker.tileset=null;maker.doorPrefab=null;
+            int world=int.MinValue,stage=int.MinValue;
+            foreach(var c in file.cases)
+            {
+                if(EditorUtility.DisplayCancelableProgressBar("Replay failed rooms",$"{processed}/{file.cases.Count}",processed/(float)Math.Max(1,file.cases.Count)))break;
+                processed++;
+                if(world!=c.world||stage!=c.stage)
+                {world=c.world;stage=c.stage;map.GenerateMap(map.CaptureGenerationContext(world,stage));}
+                var node=map.GetRooms().Find(n=>n.roomId==c.room&&n.roomSeed==c.seed);
+                if(node==null||node.type==MapTree.NodeType.boss)
+                {skipped++;Debug.LogWarning($"[FailureReplay] seed mismatch world={world} stage={stage} room={c.room} seed={c.seed}");continue;}
+                try
+                {
+                    var data=maker.GenerateRoomForDiagnostics(node);
+                    bool valid=data.isGenerated&&data.platforms.Count>0;
+                    string result;
+                    if(valid&&data.layoutType==RoomMaker.RoomLayoutType.GraphTerrain){normal++;result="normal";}
+                    else if(valid&&data.layoutType==RoomMaker.RoomLayoutType.SafeFallback){fallback++;result="fallback";}
+                    else{error++;result="error";}
+                    var d=maker.LastGraphDiagnostic;
+                    Debug.Log($"[FailureReplay] world={world} stage={stage} room={c.room} seed={c.seed} topology={c.topology} result={result} previous={c.reason}\n{FailureDetails(d)}");
+                    if(d!=null&&d.Snapshot!=null&&DebugEntries.Count<128)
+                        DebugEntries.Add(new DebugEntry{Label=$"replay world={world} stage={stage} room={c.room} {result}",Snapshot=d.Snapshot});
+                }
+                catch(Exception e){error++;Debug.LogError($"[FailureReplay] seed={c.seed} {e}");}
+            }
+        }
+        finally
+        {
+            EditorUtility.ClearProgressBar();UnityEngine.Object.DestroyImmediate(go);
+            Debug.Log($"[FailureReplay] processed={processed}/{file.cases.Count} normal={normal} fallback={fallback} error={error} skipped={skipped}");
+        }
+    }
+
+    private static string FailureDetails(RoomMaker.GraphDiagnostic d)
+    {
+        if(d==null)return "no graph diagnostic";
+        var s=new StringBuilder();
+        for(int i=0;i<d.Attempts.Count;i++)
+        {
+            var r=d.Attempts[i];
+            s.Append($"attempt={i+1} recovered={r.Recovered} rollback={r.RouteRollbacks} reopened={r.ReopenedJobs} recoveryChecks={r.RecoveryChecks} ").Append(r.Summary()).Append('\n');
+            foreach(var entry in r.JobFailures)s.Append("  ").Append(entry).Append('\n');
+        }
+        return s.ToString();
+    }
 
     [MenuItem("PatchNote/Diagnostics/Compare collision implementations (100)")]
     public static void CompareCollision100()=>CompareCollision(0);
@@ -106,6 +195,7 @@ public static class RoomPlacementChecks
             var maker=go.AddComponent<RoomMaker>();EditorUtility.CopySerialized(source,maker);
             maker.mapTree=map;maker.mapManager=source.mapManager;maker.LogRoomGeneration=false;
             maker.GraphCaptureDebugSnapshot=false;
+            maker.GraphRouteRecovery=false;
             maker.tilemap=null;maker.tileset=null;maker.doorPrefab=null;
             for(int world=0;total<100;world++)
             {
@@ -200,7 +290,7 @@ public static class RoomPlacementChecks
         counts.Add(result);
     }
 
-    private static void Run(int requested)
+    private static void Run(int requested,bool baseline=false)
     {
         if (EditorApplication.isPlayingOrWillChangePlaymode)
         { Debug.LogError("[RoomPlacementChecks] Run in Edit Mode."); return; }
@@ -219,6 +309,7 @@ public static class RoomPlacementChecks
         var groups = new Dictionary<string, Counts>();
         var attempts = new SortedDictionary<int, int>();
         var failures = new List<string>();
+        var failureFile=new FailureFile();
         var reasons = new Dictionary<string, int>();
         long totalTicks = 0;
         var perf=new Dictionary<string,Perf>();
@@ -242,9 +333,10 @@ public static class RoomPlacementChecks
             maker.mapTree = map;
             maker.mapManager = source.mapManager;
             maker.LogRoomGeneration = false;
+            if(baseline)maker.GraphRouteRecovery=false;
             // No renderer references should be used by the shared data path.
             maker.tilemap = null; maker.tileset = null; maker.doorPrefab = null;
-            Debug.Log($"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion}, anchor iterations={maker.GraphAnchorRelaxIterations}, reservations={maker.GraphReserveJumpSpaces}, penalty={maker.GraphReservationPenalty}, snapshots={maker.GraphCaptureDebugSnapshot}, optimized collision={maker.GraphOptimizeCollision}, optimization revision={RoomMaker.GraphCollisionOptimizationRevision}, motion templates={maker.GraphOptimizeJumpMotion}, result cache={maker.GraphCacheJumpResults}, supplementary slicing={maker.GraphSliceSupplementary}, slice size={maker.GraphSliceCellSize}");
+            Debug.Log($"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion}, anchor iterations={maker.GraphAnchorRelaxIterations}, reservations={maker.GraphReserveJumpSpaces}, penalty={maker.GraphReservationPenalty}, snapshots={maker.GraphCaptureDebugSnapshot}, optimized collision={maker.GraphOptimizeCollision}, optimization revision={RoomMaker.GraphCollisionOptimizationRevision}, motion templates={maker.GraphOptimizeJumpMotion}, result cache={maker.GraphCacheJumpResults}, supplementary slicing={maker.GraphSliceSupplementary}, slice size={maker.GraphSliceCellSize}, route recovery={maker.GraphRouteRecovery}, recovery passes={maker.GraphRouteRecoveryPasses}, recovery checks/pass={maker.GraphRouteRecoveryChecks}, baseline={baseline}");
             for (int world = 0; all.Total < requested && !cancelled; world++)
             {
                 int stage = 1 + world % 3;
@@ -325,6 +417,8 @@ public static class RoomPlacementChecks
                     if (result != 0)
                     {
                         reason = reason ?? "unknown failure";
+                        failureFile.cases.Add(new FailureCase{world=world,stage=stage,room=node.roomId,seed=node.roomSeed,
+                            topology=topology,reason=reason,details=FailureDetails(diagnostic)});
                         failures.Add($"world={world} stage={stage} room={node.roomId} roomSeed={node.roomSeed} topology={topology} doors={node.connections.Count} result={(result == 1 ? "SafeFallback" : "ERROR")} reason={reason}");
                         // Aggregate exhausted-search messages independently of check count.
                         int sep = reason.IndexOf(", checks=", StringComparison.Ordinal);
@@ -345,6 +439,19 @@ public static class RoomPlacementChecks
             UnityEngine.Object.DestroyImmediate(go);
         }
 
+        // Keep a completed baseline intact even when later replays or
+        // cancelled runs occur. Files live under Library, not Assets.
+        if(!cancelled&&all.Total==requested)
+        {
+            try
+            {
+                string path=baseline?BaselineFailurePath:FailurePath;
+                System.IO.Directory.CreateDirectory("Library");
+                System.IO.File.WriteAllText(path,JsonUtility.ToJson(failureFile,true));
+                Debug.Log($"[RoomPlacementChecks] saved failure cases={failureFile.cases.Count} path={path}");
+            }
+            catch(Exception e){Debug.LogWarning("[RoomPlacementChecks] cannot save failures: "+e.Message);}
+        }
         var report = new StringBuilder("[RoomPlacementChecks] ");
         report.Append(cancelled ? "Cancelled" : all.Total == requested ? "Completed" : "Incomplete");
         report.Append(" | ").Append(all.Summary());
@@ -367,6 +474,8 @@ public static class RoomPlacementChecks
         for (int i = 0; i < failures.Count; i += 20)
             Debug.Log("[RoomPlacementChecks] Failure seeds\n" +
                 string.Join("\n", failures.GetRange(i, Math.Min(20, failures.Count - i))));
+        foreach(var c in failureFile.cases)
+            Debug.Log($"[RoomPlacementChecks] Failure analysis world={c.world} stage={c.stage} room={c.room} seed={c.seed} topology={c.topology}\n{c.details}");
     }
 }
 

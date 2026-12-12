@@ -452,3 +452,15 @@ v7.1 사용자 실측: 정상 935/1000, fallback 65, error 0, 평균 268.87ms, �
 - 빈 면적 6x6 격자의 기존 정의 유지, 해당 셀과 겹치는 점유 영역만 검색. 후보 평가의 거리/밀도 범위는 max(18,DensityMinEdgeDistance)+1, 기존 가중치의 포화 범위에 근거한다. 부모 검색은 후보 전체 Bounds에서 좌우 per-jump designer cap*maxJumpCount+1, 상하 MaximumSafeRise()+1만큼 확장한 보수적 범위. 실제 표면별 왕복 도달 검사는 유지. 가중치용 도달 부모 수는 3에서 포화하므로 조기 종료 가능. 실제 부모 목록은 기존 거리 및 발판 순 정렬 후 최대 8개 유지. 자연 발판 보행 보호 역시 해당 후보와 겹칠 수 있는 확장 점유 영역만 조회 후 정확한 검사.
 - 전체 필드에서의 랜덤 샘플 및 부모 랜덤 선택, 난수 순서, 점수와 후보 상한은 변경하지 않는다. 확정 지형 표면 프로필은 이 단계 내에만 캐싱한다. 확정 추가 발판과 예약은 즉시 등록. 기존 고체/보호 점프 인덱스를 컴팩션 뒤 새로 구축하여 보조 발판과 건축물 충돌에도 사용한다. 건축물 임시 host/blocks는 고체 인덱스에만 임시 등록하고 finally에서 역순 제거, 성공 후 확정 등록. 기존 결과 캐시는 이 단계에서 사용하지 않는다. 종료 시 모든 인덱스 폐기. 바닥 복귀 단계와 런타임 카드/동적 구조물은 후속.
 - Compare supplementary slicing (100)으로 동일 시드 v7.1 설정 대비 저장 결과 및 평균 시간 비교. 기존 두 비교 메뉴는 v7.1 설정을 유지. slices queries 및 returned/full은 쿼리에서 반환된 실제 겹치는 엔트리 수/전체 등록 엔트리 수의 합계이며 정확 검사 횟수나 시간 절감률은 아니다. 1000방 재측정 필요. GraphPlacementVersion 7 유지, 최적화 revision 3.
+
+
+### 29. v8 경로 체크포인트와 실패 분석 (코드 반영, Unity 검증 대기)
+
+v7.2 사용자 실측: 100방 parity 0 불일치, 201.03→160.06ms. 1000방 935 정상/65 fallback/0 error, 평균 184.89ms, 중앙값 64.19ms, P95 872.19ms, P99 1684.77ms, 최대 4570.06ms, supplementary 33.89ms. 공간 질의 3105936, 반환 16792901/전체 52811503(31.80%). 기존 성공/실패 및 후보 탈락 집계 동일. 실측 성능은 기준선이며 100% 정상 생성 목표가 우선이다.
+
+- GraphPlacementVersion 8. GraphRouteRecovery 기본 true, GraphRouteRecoveryPasses=3, GraphRouteRecoveryChecks=600. 초기 배치의 후보/예산은 유지. 실패한 job에서 직전 1개, 다음 복구에서는 직전 2개, 이후 직전 3개까지 포함한 suffix를 순서대로 롤백하고 재탐색한다. 앵커는 유지하며 복구 pass의 힌트 굴곡과 시드 후보 순서를 바꾼다. pass당 추가 검사 예산을 허용하고 최대 횟수는 제한한다. 기존 성공 시도는 그대로, 이전 실패 후 복구 성공한 방은 이후 시도 대신 새 결과를 저장할 수 있다.
+- 체크포인트: 배치 리스트 길이, 보호 점프 개수, 원래 route의 물리 발판 목록 길이, 사용한 연결 발판 수. 역순 rollback으로 solid/protected index와 기존 marks를 복원하고 직접 앵커 연결의 보호 궤적도 별도 trim. resolved 예약 해제 상태, route prefix, bridge budget 복원. 기존 하드 검증 유지. 현재는 순차 suffix rollback이며 충돌 소유자 추적, 실제 제약 기반 전방 검사, 앵커 이동, 바닥/최종 검증 실패에 대한 부분 복구는 후속.
+- 실패 job마다 pass/순서/논리 노드/양 끝 위치/검사 예산/샘플/도달 및 충돌 위치 제거/예약·보호·점프·경계·여유 탈락/빈 후보 목록/직접 도달 실패/탐색 중단/남은 bridge 수를 기록한다. 이들은 관측 카운터이지 원인 확정 또는 특정 방해 발판 식별은 아니다. 복구 경로와 floor/final 실패도 기록. 회복된 search는 최종 방 성공과 구분한다.
+- Editor 메뉴 Capture v7.2 failure baseline (1000)은 복구를 끄고 기준 실패를 Library/PatchNote.RoomPlacementBaselineFailures.json에 저장. 기존 1000/100 실행은 최신 실패 파일에 저장. 완료한 테스트만 파일을 갱신. Replay v7.2 failure baseline / Replay latest failed rooms는 world/stage/room/seed를 확인하고 현재 Inspector 설정으로 재생성, 결과와 분석 및 SceneView 스냅샷 제공. 설정 변경 시 비교가 달라질 수 있으며 전체 1000회 회귀는 필수. 기존 collision parity 메뉴는 복구를 끄고 동일 조건 비교. Unity 컴파일/실행 미검증.
+
+후속 개발 순서(사용자 확정): 지형 무결성(1000/1000 정상) → 적 배치 → CombatArea → 원거리 적 → 플레이어 대치 시 진형 이벤트 → 공포 시스템 → 건축물 → 플레이어 무기 → 무기별 카드 → 공격 판정/지형 충돌 등 조작감 개선. 진행을 막는 버그는 필요한 시점에 수정한다.

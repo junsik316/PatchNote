@@ -444,3 +444,11 @@
 - [x] 보조 지형의 공간 슬라이싱 및 고체/보호 점프 인덱스 재구축, 임시 구조물 역순 롤백 코드 작성.
 - [ ] Compare supplementary slicing (100), 1000방 회귀 및 성능 측정. 바닥 단계 인덱싱 별도 검토.
 - [ ] 실패 시드별 경로/앵커 재조정 및 ChordedRing/Convergence 우선 개선. 상세 ROOM_GENERATION_DESIGN §27~28.
+
+### v8 지형 무결성 및 실패 분석 (코드 반영, 검증 대기)
+- [x] 사용자 v7.2 100/1000 Edit Mode 검증: parity 0, 935/1000 정상, 평균 184.89ms, supplementary 33.89ms.
+- [x] job 체크포인트/역순 suffix rollback/유한 복구 예산/실패 분석 및 Library 실패 시드 재생성 코드 작성.
+- [ ] Capture v7.2 failure baseline (1000) → Replay v7.2 failure baseline → Run room placement checks (1000). 정상 1000/1000, fallback=0, error=0 목표.
+- [ ] 방해 지형 소유자 추적 및 전방 검사/앵커 재배치 등 추가 복구. 실제 플레이 검증 별도.
+
+개발 순서: 지형 무결성 → 적 배치 → CombatArea → 원거리 적 → 대치 진형 이벤트 → 공포 → 건축물 → 플레이어 무기 → 무기별 카드 → 공격 판정/지형 충돌/조작감 패치.

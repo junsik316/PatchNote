@@ -37,6 +37,10 @@ public static class RoomGraphPlatformPlacer
             DuplicateEndpoints,MotionArcTrials,MotionSamplesBuilt,MotionSamplesUsed;
         public long SliceQueries,SliceFullEntries,SliceReturnedEntries;
         public int FailedJob=-1;
+        public int RouteRollbacks,ReopenedJobs,RecoveryPasses,RecoveryChecks;
+        public bool Recovered;
+        public long EmptyCandidateLists,DirectReachRejects,DeadlineStops;
+        public readonly List<string> JobFailures=new List<string>();
         public Snapshot DebugSnapshot;
         public string Summary()=> $"regions={Regions} union={Area} overlap={Overlap} plan={PlanArea} released={ReleasedArea} samples={Samples} reach-pruned={ReachPositions} collision-pruned={CollisionPositions} reservation-rejects={ReservationRejects} reservation-penalties={ReservationPenalties} commit-rejects={CommitRejects} protected={ProtectedRejects} jump={JumpRejects} bounds={BoundsRejects} clearance={ClearanceRejects} relaxed={RelaxedJobs}";
     }
@@ -56,13 +60,15 @@ public static class RoomGraphPlatformPlacer
         float bodySpan,int headClearance,Func<float,float> safeReach,
         int attempt,int maxChecks,int maxBridges,int relaxIterations,bool useReservations,float reservationPenalty,bool capture,Report report,Func<List<Vector2[]>> captureJumps,
         Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,
-        Action<RoomMaker.Platform> undo,Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,out int checks,
+        Action<RoomMaker.Platform> undo,Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,
+        Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,out int checks,
         out List<List<RoomMaker.Platform>> physicalRoutes,out string failure)
     {
         var s=new Search(graph,shapes,rootX,originY,minBottom,doorSpacing,safeRise,
-            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps);
+            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks);
         bool ok=s.Run();
         checks=s.Checks;physicalRoutes=s.Routes;failure=s.Failure;
+        report.RecoveryChecks=s.RecoveryWork;
         s.Finish(ok);
         if(!ok)s.Rollback(0);
         return ok;
@@ -72,7 +78,16 @@ public static class RoomGraphPlatformPlacer
     {
         readonly RoomTerrainGraph g;
         readonly RoomMaker.Platform[] shapes;
-        readonly int rootX,originY,minBottom,doorSpacing,rise,head,attempt,budget,maxBridges,relaxIterations;
+        readonly int rootX,originY,minBottom,doorSpacing,rise,head,attempt,maxBridges,relaxIterations;
+        int budget;
+        readonly int baseBudget,recoveryPasses,recoveryChecks;
+        readonly Func<int> arcMark;
+        readonly Action<int> trimArcs;
+        int recoveryPass;
+        sealed class Checkpoint
+        {
+            public int Placed,Arcs,RouteCount,Used;
+        }
         readonly float body,gap;
         readonly Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept;
         readonly Action<RoomMaker.Platform> undo;
@@ -85,6 +100,7 @@ public static class RoomGraphPlatformPlacer
         readonly Vector2[] hints;
         public readonly List<List<RoomMaker.Platform>> Routes=new List<List<RoomMaker.Platform>>();
         public int Checks;
+        public int RecoveryWork;
         public string Failure;
         int routeDeadline;
         sealed class Job
@@ -116,11 +132,14 @@ public static class RoomGraphPlatformPlacer
             int minBottom,int doorSpacing,int rise,float body,int head,Func<float,float> safeReach,
             int attempt,int budget,int maxBridges,int relaxIterations,
             Func<int,RoomMaker.Platform,List<RoomMaker.Platform>,bool> accept,Action<RoomMaker.Platform> undo,
-            Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,bool useReservations,float reservationPenalty,bool capture,Report report,Func<List<Vector2[]>> captureJumps)
+            Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,bool useReservations,float reservationPenalty,bool capture,Report report,Func<List<Vector2[]>> captureJumps,
+            Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks)
         {
             g=graph;this.shapes=shapes;this.rootX=rootX;this.originY=originY;this.minBottom=minBottom;
             this.doorSpacing=doorSpacing;this.rise=rise;this.body=body;this.head=head;
-            this.attempt=attempt;this.budget=budget;this.maxBridges=maxBridges;
+            this.attempt=attempt;this.budget=budget;this.baseBudget=budget;this.maxBridges=maxBridges;
+            this.arcMark=arcMark;this.trimArcs=trimArcs;
+            this.recoveryPasses=recoveryPasses;this.recoveryChecks=recoveryChecks;
             this.accept=accept;this.undo=undo;this.connect=connect;this.relaxIterations=relaxIterations;
             this.useReservations=useReservations;this.reservationPenalty=reservationPenalty;
             this.capture=capture;this.report=report;this.captureJumps=captureJumps;
@@ -510,17 +529,65 @@ public static class RoomGraphPlatformPlacer
             BuildReservations();
             for(int i=0;i<g.Routes.Count;i++)Routes.Add(new List<RoomMaker.Platform>());
             var used=new int[g.Routes.Count];
-            for(int i=0;i<jobs.Count;i++)
+            var checkpoints=new Checkpoint[jobs.Count];
+            int i=0;
+            while(i<jobs.Count)
             {
                 var job=jobs[i];var route=job.Route;
-                activeJob=job.Id;bestDepth=-1;deepest=null;rejected.Clear();RecordDepth();
-                if(!ConnectRoute(job,i,maxBridges-used[job.RouteIndex],out var path))
-                {report.FailedJob=job.Id;Failure="route "+job.RouteIndex+" "+route.Kind+" segment "+job.Id+" connection exhausted";return false;}
-                resolved.Add(job.Id);
-                used[job.RouteIndex]+=path.Count-route.NodeIds.Count;
                 var full=Routes[job.RouteIndex];
-                for(int k=full.Count==0?0:1;k<path.Count;k++)full.Add(path[k]);
+                var cp=new Checkpoint{Placed=placed.Count,Arcs=arcMark(),
+                    RouteCount=full.Count,Used=used[job.RouteIndex]};
+                checkpoints[i]=cp;
+                activeJob=job.Id;bestDepth=-1;deepest=null;rejected.Clear();RecordDepth();
+                int before=Checks;
+                long samples=report.Samples,reachPrunes=report.ReachPositions,collision=report.CollisionPositions,
+                    reserved=report.ReservationRejects,protectedRejects=report.ProtectedRejects,
+                    jumps=report.JumpRejects,bounds=report.BoundsRejects,clearance=report.ClearanceRejects,
+                    empty=report.EmptyCandidateLists,direct=report.DirectReachRejects,deadline=report.DeadlineStops;
+                if(ConnectRoute(job,i,maxBridges-used[job.RouteIndex],out var path))
+                {
+                    resolved.Add(job.Id);
+                    used[job.RouteIndex]+=path.Count-route.NodeIds.Count;
+                    for(int k=full.Count==0?0:1;k<path.Count;k++)full.Add(path[k]);
+                    i++;continue;
+                }
+
+                report.FailedJob=job.Id;
+                Failure="route "+job.RouteIndex+" "+route.Kind+" segment "+job.Id+" connection exhausted";
+                var a=shapes[route.NodeIds[0]];var b=shapes[route.NodeIds[route.NodeIds.Count-1]];
+                report.JobFailures.Add($"pass={recoveryPass} order={i}/{jobs.Count} job={job.Id} route={job.RouteIndex} kind={route.Kind} nodes={string.Join(",",route.NodeIds)} endpoints={a.position}->{b.position} checks={Checks-before} total={Checks}/{budget} samples={report.Samples-samples} reachPruned={report.ReachPositions-reachPrunes} collisionPruned={report.CollisionPositions-collision} reservation={report.ReservationRejects-reserved} protected={report.ProtectedRejects-protectedRejects} jump={report.JumpRejects-jumps} bounds={report.BoundsRejects-bounds} clearance={report.ClearanceRejects-clearance} empty={report.EmptyCandidateLists-empty} directReach={report.DirectReachRejects-direct} deadlineStops={report.DeadlineStops-deadline} bridgesLeft={maxBridges-used[job.RouteIndex]}");
+                if(recoveryPass>=recoveryPasses||recoveryChecks<=0)return false;
+
+                // Reopen a bounded suffix, from one preceding segment to
+                // progressively more. Every checkpoint stores the actual
+                // route prefix and arc mark, including direct anchor arcs.
+                recoveryPass++;
+                int target=Mathf.Max(0,i-recoveryPass);
+                for(int k=i;k>=target;k--)
+                {
+                    var oldJob=jobs[k];var old=checkpoints[k];
+                    Rollback(old.Placed);
+                    trimArcs(old.Arcs);
+                    var list=Routes[oldJob.RouteIndex];
+                    for(int n=list.Count-1;n>=old.RouteCount;n--)
+                        if(list[n].graphNodeId<0)surfaces.Remove(list[n]);
+                    if(list.Count>old.RouteCount)list.RemoveRange(old.RouteCount,list.Count-old.RouteCount);
+                    used[oldJob.RouteIndex]=old.Used;
+                    resolved.Remove(oldJob.Id);
+                    checkpoints[k]=null;
+                }
+                report.RouteRollbacks++;report.ReopenedJobs+=i-target+1;
+                report.RecoveryPasses=recoveryPass;
+                // The original pass retains its full existing budget.
+                // Each recovery pass receives a fixed additional allowance;
+                // unused original work is not charged twice.
+                budget=baseBudget+recoveryChecks*recoveryPass;
+                routeDeadline=budget;
+                report.JobFailures.Add($"rollback pass={recoveryPass} fromOrder={i} toOrder={target} nextBudget={budget}");
+                i=target;
             }
+            report.Recovered=recoveryPass>0;
+            report.FailedJob=-1;Failure=null;
             return true;
         }
 
@@ -528,6 +595,7 @@ public static class RoomGraphPlatformPlacer
         {
             if(Checks>=budget||Checks>=routeDeadline)return false;
             Checks++;
+            if(recoveryPass>0)RecoveryWork++;
             long start=Stopwatch.GetTimestamp();
             bool ok=accept(p.graphNodeId,p,neighbours);
             report.ValidationTicks+=Stopwatch.GetTimestamp()-start;
@@ -657,7 +725,18 @@ public static class RoomGraphPlatformPlacer
             {
                 int extra=Mathf.Min(bridgeLimit,baseExtra+v);
                 var candidate=Expanded(route,job.Id,extra);
-                var goals=PathHints(candidate,route,v);
+                // Preserve the original sequence on the initial pass.
+                // Recovery changes bend and deterministic candidate samples.
+                int variant=v+recoveryPass*7;
+                var goals=PathHints(candidate,route,variant);
+                if(recoveryPass>0&&candidate.Count>2)
+                {
+                    Vector2 d=(Vector2)(last.position-first.position);
+                    Vector2 normal=new Vector2(-d.y,d.x).normalized;
+                    float bend=(recoveryPass%2==0?-1f:1f)*Mathf.Max(3,rise*.65f)*recoveryPass;
+                    for(int k=1;k<goals.Length-1;k++)
+                        goals[k]+=normal*bend*Mathf.Sin(Mathf.PI*k/(goals.Length-1));
+                }
                 if(jobPorts.TryGetValue(job.Id,out var pp))
                     for(int k=1;k<goals.Length-1;k++)
                     {
@@ -670,12 +749,15 @@ public static class RoomGraphPlatformPlacer
                 if(candidate.Count==2)
                 {
                     Checks++;
+                    if(recoveryPass>0)RecoveryWork++;
                     long start=Stopwatch.GetTimestamp();
-                    ok=CanReach(first,last)&&connect(first,last);
+                    bool reachable=CanReach(first,last);
+                    if(!reachable)report.DirectReachRejects++;
+                    ok=reachable&&connect(first,last);
                     report.ValidationTicks+=Stopwatch.GetTimestamp()-start;
                     if(!ok)report.CommitRejects++;
                 }
-                else ok=Grow(candidate,goals,1,candidate.Count-2,v%2==0,job.Id,v);
+                else ok=Grow(candidate,goals,1,candidate.Count-2,variant%2==0,job.Id,variant);
                 if(ok){path=candidate;routeDeadline=budget;return true;}
                 Rollback(mark);
                 foreach(var p in candidate)if(p.graphNodeId<0)surfaces.Remove(p);
@@ -687,16 +769,18 @@ public static class RoomGraphPlatformPlacer
         bool Grow(List<RoomMaker.Platform> path,Vector2[] goals,int l,int r,bool left,int route,int variant)
         {
             if(l>r)return true;
-            if(Checks>=routeDeadline)return false;
+            if(Checks>=routeDeadline){report.DeadlineStops++;return false;}
             int id=left?l:r;
             var p=path[id];var a=path[l-1];var b=path[r+1];
             var near=left?a:b;var far=left?b:a;
             var neighbours=new List<RoomMaker.Platform>{near};
             if(l==r)neighbours.Add(far);
             int mark=placed.Count;
-            foreach(var c in Candidates(p,near,far,goals[id],r-l,path,left?l+1:l,left?r:r-1,route,variant,id))
+            var candidates=Candidates(p,near,far,goals[id],r-l,path,left?l+1:l,left?r:r-1,route,variant,id);
+            if(candidates.Count==0)report.EmptyCandidateLists++;
+            foreach(var c in candidates)
             {
-                if(Checks>=routeDeadline)break;
+                if(Checks>=routeDeadline){report.DeadlineStops++;break;}
                 p.position=c.Position;
                 if(!Commit(p,neighbours))continue;
                 if(Grow(path,goals,left?l+1:l,left?r:r-1,!left,route,variant))return true;
