@@ -90,8 +90,48 @@ public static class RoomTerrainGraphSeedChecks
         Require(rng.NextUInt() == 0x92CA2F0Eu, "fixed PRNG reference vector changed");
         RunRoleChecks();
         RunSurfaceWidthChecks();
+        RunRegionDemandChecks();
         RunWorldChecks();
         Debug.Log("[RoomGraphSeedChecks] Passed " + cases + " topology/door/seed cases plus replay checks.");
+    }
+
+    private static void RunRegionDemandChecks()
+    {
+        foreach(RoomTopologyType topology in Enum.GetValues(typeof(RoomTopologyType)))
+        for(int doors=0;doors<=7;doors++)
+        {
+            if(!RoomTerrainGraphGenerator.Supports(topology,doors))continue;
+            var graph=RoomTerrainGraphGenerator.Generate(topology,doors,3,123);
+            var slots=new System.Collections.Generic.List<int>[graph.Nodes.Count];
+            var widths=new int[slots.Length];
+            foreach(var n in graph.Nodes)
+            {
+                slots[n.Id]=new System.Collections.Generic.List<int>();
+                if(n.Role!=TerrainNodeRole.Door&&n.Role!=TerrainNodeRole.Start)
+                {slots[n.Id].Add(0);widths[n.Id]=16;}
+            }
+            var hierarchy=RoomSpatialHierarchy.FromLogicalGraph(graph,slots);
+            RoomRegionDemandPlanner.Calculate(hierarchy,widths,4,8,12f,3,8,10,6,6);
+            int budget=0,ports=0;
+            foreach(var region in hierarchy.Regions)
+            {
+                var d=region.Demand;
+                budget+=region.DifficultyBudget;ports+=d.PortCount;
+                Require(d.MinimumWidth>=4&&d.MinimumHeight>=5&&
+                    d.PreferredWidth>=d.MinimumWidth&&d.PreferredHeight>=d.MinimumHeight,
+                    "region demand bounds");
+                Require(d.PortCount==region.Ports.Count&&d.MinimumWidth>=d.ContinuousCombatWidth,
+                    "region demand capacity");
+                Require(!region.IsCombat||d.CombatSurfaceWidth>=16,"region combat demand");
+            }
+            Require(budget==graph.DifficultySpent&&ports==2*graph.Edges.Count,
+                "region logical accounting");
+            Require(hierarchy.PhysicalNodes.Count==0&&hierarchy.Links.Count==0,
+                "region demand created physical graph");
+            string first=JsonUtility.ToJson(hierarchy);
+            RoomRegionDemandPlanner.Calculate(hierarchy,widths,4,8,12f,3,8,10,6,6);
+            Require(first==JsonUtility.ToJson(hierarchy),"region demand replay");
+        }
     }
 
     private static void RunSurfaceWidthChecks()
