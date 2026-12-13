@@ -91,8 +91,49 @@ public static class RoomTerrainGraphSeedChecks
         RunRoleChecks();
         RunSurfaceWidthChecks();
         RunRegionDemandChecks();
+        RunSharedTerrainCandidateChecks();
         RunWorldChecks();
         Debug.Log("[RoomGraphSeedChecks] Passed " + cases + " topology/door/seed cases plus replay checks.");
+    }
+
+    private static void RunSharedTerrainCandidateChecks()
+    {
+        var hierarchy=new RoomSpatialHierarchy();
+        for(int i=0;i<2;i++)
+        {
+            var r=new RoomSpatialHierarchy.SpatialRegion{Id=i,Role=TerrainNodeRole.Normal,
+                SharedWindowFeasible=true,Demand=new RoomRegionDemand
+                {MinimumLandingWidth=4,PortLandingWidth=6,ContinuousCombatWidth=0}};
+            r.Cells.Add(new RectInt(i*4,0,16,12));
+            r.Ports.Add(new RoomSpatialHierarchy.RegionPort{TargetRegionId=1-i});
+            hierarchy.Regions.Add(r);
+        }
+        RoomRegionPortPlanner.Allocate(hierarchy,3);
+        RoomSharedTerrainPlanner.Analyze(hierarchy,3);
+        Require(hierarchy.SharedTerrainCandidates.Count==1&&
+            hierarchy.SharedTerrainCandidates[0].Kind==RoomSpatialHierarchy.SharedTerrainKind.CommonSurface,
+            "common surface candidate");
+        hierarchy.Regions[1].Cells[0]=new RectInt(13,0,16,12);
+        RoomRegionPortPlanner.Allocate(hierarchy,3);
+        RoomSharedTerrainPlanner.Analyze(hierarchy,3);
+        Require(hierarchy.SharedTerrainCandidates.Count==1&&
+            hierarchy.SharedTerrainCandidates[0].Kind==RoomSpatialHierarchy.SharedTerrainKind.SpanningSurface,
+            "spanning surface candidate");
+        hierarchy.Regions[1].Cells[0]=new RectInt(13,10,16,12);
+        RoomRegionPortPlanner.Allocate(hierarchy,3);
+        RoomSharedTerrainPlanner.Analyze(hierarchy,3);
+        Require(hierarchy.SharedTerrainCandidates.Count==1&&
+            hierarchy.SharedTerrainCandidates[0].Kind==RoomSpatialHierarchy.SharedTerrainKind.Compound,
+            "compound candidate");
+        hierarchy.Regions[0].EncounterSlots.Add(0);
+        hierarchy.Regions[1].EncounterSlots.Add(1);
+        RoomSharedTerrainPlanner.Analyze(hierarchy,3);
+        Require(hierarchy.SharedTerrainCandidates.Count==0,"independent combat ownership");
+        hierarchy.Regions[0].EncounterSlots.Clear();
+        hierarchy.Regions[1].EncounterSlots.Clear();
+        hierarchy.Regions[1].Role=TerrainNodeRole.Door;
+        RoomSharedTerrainPlanner.Analyze(hierarchy,3);
+        Require(hierarchy.SharedTerrainCandidates.Count==0,"terminal sharing forbidden");
     }
 
     private static void RunRegionDemandChecks()
@@ -235,6 +276,24 @@ public static class RoomTerrainGraphSeedChecks
             RoomRegionOverlapPlanner.PlanBest(graph,hierarchy,12f,8);
             RoomRegionPortPlanner.Allocate(hierarchy,3);
             Require(allocated==JsonUtility.ToJson(hierarchy),"port allocation upstream replay");
+            RoomSharedTerrainPlanner.Analyze(hierarchy,3);
+            foreach(var candidate in hierarchy.SharedTerrainCandidates)
+            {
+                var aRegion=hierarchy.Regions[candidate.RegionA];
+                var bRegion=hierarchy.Regions[candidate.RegionB];
+                Require(aRegion.Ports.Exists(p=>p.TargetRegionId==bRegion.Id&&
+                    p.ConnectionId==candidate.ConnectionId),"candidate must preserve logical adjacency");
+                Require(!(aRegion.IsCombat&&bRegion.IsCombat)&&
+                    candidate.OverlapRatio>0f&&candidate.OverlapRatio<=1f,
+                    "candidate ownership or overlap");
+            }
+            string candidates=JsonUtility.ToJson(hierarchy);
+            RoomSharedTerrainPlanner.Analyze(hierarchy,3);
+            Require(candidates==JsonUtility.ToJson(hierarchy),"shared terrain replay");
+            RoomRegionPortPlanner.Allocate(hierarchy,3);
+            Require(hierarchy.SharedTerrainCandidates.Count==0,"stale terrain candidates");
+            Require(hierarchy.PhysicalNodes.Count==0&&hierarchy.Links.Count==0,
+                "candidate planning created physical nodes");
         }
     }
 
