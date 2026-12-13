@@ -484,3 +484,7 @@
 - [ ] Unity compile and replay 5 v8.3 failures with and without snapshots. Run 1000-room regression and compare total/anchor/preview/jump timings, success counts and bridge rendering/traversal. No empirical performance gain established yet.
 
 - [x] Consolidate room placement diagnostics: retire v7/v8–v8.2 legacy comparisons and baselines, retain v8.3 replay and current regression, add latest replay without snapshots. Historical JSON and graph seed checks untouched.
+
+### v8.7
+- [x] Joint main/trunk entrance preview and reversible seeded route growth, attempt-local verified jump witness reuse, soft inter-route entrance reservations and bounded slack borrowing. Default recovery only; optional initial attempts.
+- [ ] Compile in Unity, replay latest 3 and v8.3 original 5 without snapshots, run 1000-room regression; compare entrance reuse and commit timing, verify no lost normal seeds. Extend to initial attempts only after measurements.

@@ -51,6 +51,9 @@ public static class RoomGraphPlatformPlacer
         public long SplitForwardProbes;
         public int SplitRelaxations,SplitPreviewLayouts,SplitPreviewLinks,SplitPreviewPassed;
         public long SplitPreviewTicks;
+        public bool CaptureEntranceWitnesses,ReuseEntranceWitnesses;
+        public int EntrancePreviewLinks,EntrancePreviewPassed,EntranceSeeds,EntranceRoutes,EntranceSuccesses,EntranceRollbacks,EntranceChecks,EntranceBorrowChecks;
+        public long EntrancePreviewTicks,EntranceArcHits,EntranceArcRejects;
         public int AnchorSpaceStage,AnchorSpaceEvaluations,AnchorSpaceMoves;
         public long AnchorSpaceProbes;
         public int AnchorSpaceBeforeAssigned,AnchorSpaceAfterAssigned,AnchorSpaceDemands;
@@ -84,12 +87,12 @@ public static class RoomGraphPlatformPlacer
         Action<RoomMaker.Platform> undo,Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,
         Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,
         int ownerPasses,int ownerChecks,int flexibleStage,int anchorSpaceStage,int anchorSpacePasses,
-        int splitStage,int splitNode,Func<RoomMaker.Platform,bool> inside,
+        int splitStage,int splitNode,Func<RoomMaker.Platform,bool> inside,bool jointEntrances,
         Func<List<RoomMaker.Platform>,List<(RoomMaker.Platform,RoomMaker.Platform)>,bool[]> preview,out int checks,
         out List<List<RoomMaker.Platform>> physicalRoutes,out string failure)
     {
         var s=new Search(graph,shapes,rootX,originY,minBottom,doorSpacing,safeRise,
-            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks,ownerPasses,ownerChecks,flexibleStage,anchorSpaceStage,anchorSpacePasses,splitStage,splitNode,inside,preview);
+            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks,ownerPasses,ownerChecks,flexibleStage,anchorSpaceStage,anchorSpacePasses,splitStage,splitNode,inside,jointEntrances,preview);
         bool ok=s.Run();
         if(ok)s.CompleteSplitRoutes();
         checks=s.Checks;physicalRoutes=s.Routes;failure=s.Failure;
@@ -116,6 +119,9 @@ public static class RoomGraphPlatformPlacer
         readonly Func<RoomMaker.Platform,bool> inside;
         readonly Func<List<RoomMaker.Platform>,List<(RoomMaker.Platform,RoomMaker.Platform)>,bool[]> preview;
         readonly Dictionary<int,int> splitPressure=new Dictionary<int,int>();
+        readonly bool jointEntrances;
+        readonly Dictionary<int,Vector2Int?[]> entranceSeeds=new Dictionary<int,Vector2Int?[]>();
+        readonly List<Reservation> entranceFootprints=new List<Reservation>();
         readonly Dictionary<TerrainGraphRoute,Vector2?[]> approachGoals=new Dictionary<TerrainGraphRoute,Vector2?[]>();
         readonly Dictionary<int,RoomMaker.Platform> spaceBridges=new Dictionary<int,RoomMaker.Platform>();
         readonly Func<int> arcMark;
@@ -172,7 +178,7 @@ public static class RoomGraphPlatformPlacer
             Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,bool useReservations,float reservationPenalty,bool capture,Report report,Func<List<Vector2[]>> captureJumps,
             Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,
             int ownerPasses,int ownerChecks,int flexibleStage,int anchorSpaceStage,int anchorSpacePasses,
-            int splitStage,int splitNode,Func<RoomMaker.Platform,bool> inside,
+            int splitStage,int splitNode,Func<RoomMaker.Platform,bool> inside,bool jointEntrances,
             Func<List<RoomMaker.Platform>,List<(RoomMaker.Platform,RoomMaker.Platform)>,bool[]> preview)
         {
             g=graph;this.shapes=shapes;this.rootX=rootX;this.originY=originY;this.minBottom=minBottom;
@@ -182,7 +188,7 @@ public static class RoomGraphPlatformPlacer
             this.recoveryPasses=recoveryPasses;this.recoveryChecks=recoveryChecks;
             this.ownerPasses=ownerPasses;this.ownerChecks=ownerChecks;this.flexibleStage=flexibleStage;
             this.anchorSpaceStage=anchorSpaceStage;this.anchorSpacePasses=anchorSpacePasses;this.inside=inside;
-            this.splitStage=splitStage;this.splitNode=splitNode;this.preview=preview;
+            this.splitStage=splitStage;this.splitNode=splitNode;this.preview=preview;this.jointEntrances=jointEntrances;
             this.accept=accept;this.undo=undo;this.connect=connect;this.relaxIterations=relaxIterations;
             this.useReservations=useReservations;this.reservationPenalty=reservationPenalty;
             this.capture=capture;this.report=report;this.captureJumps=captureJumps;
@@ -436,6 +442,15 @@ public static class RoomGraphPlatformPlacer
             if(HasSplit&&!PrepareSplit(anchors))
             {Failure="no valid connective bridge layout";return false;}
             if(anchorSpaceStage>0&&!HasSplit)OptimizeAnchorSpace(anchors);
+            else if(jointEntrances&&!HasSplit&&AnchorLayoutFits(anchors))
+            {
+                var original=new Vector2Int[shapes.Length];
+                foreach(int id in anchors)original[id]=shapes[id].position;
+                var eval=EvaluateAnchorSpace(anchors,original);
+                PrepareJointEntrances(eval,anchors);
+                foreach(var p in spaceBridges.Values)surfaces.Remove(p);
+                spaceBridges.Clear();
+            }
             UpdateRingCenter();
             foreach(int id in anchors)
             {
@@ -703,9 +718,78 @@ public static class RoomGraphPlatformPlacer
                 c=pb.CompareTo(pa);return c!=0?c:a.Id.CompareTo(b.Id);
             });
             report.JobFailures.Add("split job order="+string.Join(",",jobs.ConvertAll(j=>j.Id)));
+            if(jointEntrances)PrepareJointEntrances(best.Evaluation,anchors);
             foreach(var p in spaceBridges.Values)surfaces.Remove(p);
             spaceBridges.Clear();
             return true;
+        }
+
+        bool JointRoute(Job job)=>jointEntrances&&(job.Route.Kind==TerrainRouteKind.Main||job.Route.Kind==TerrainRouteKind.Trunk);
+
+        sealed class EntranceTrial
+        {
+            public Job Job;
+            public RoomMaker.Platform Platform;
+            public int End,FirstLink,LinkCount;
+            public Vector2Int Position;
+        }
+
+        // Recheck the selected layout, with every proposed main-route
+        // entrance present at once. Only real logical intermediates are
+        // retained: generated connector identities vary across variants.
+        void PrepareJointEntrances(SpaceEvaluation eval,List<int> anchors)
+        {
+            var geometry=new List<RoomMaker.Platform>();
+            foreach(int id in anchors)geometry.Add(shapes[id]);
+            var links=new List<(RoomMaker.Platform,RoomMaker.Platform)>();
+            var old=new Dictionary<RoomMaker.Platform,Vector2Int>();
+            var trials=new List<EntranceTrial>();
+            foreach(var choice in eval.Choices)
+            {
+                var d=choice.Demand;var ids=d.Job.Route.NodeIds;int last=ids.Count-1;
+                if(!JointRoute(d.Job)||last<2||choice.Option==null)continue;
+                var p=shapes[ids[d.End==0?1:last-1]];
+                if(old.ContainsKey(p)||geometry.Contains(p))continue;
+                var source=shapes[ids[d.End==0?0:last]];
+                var other=shapes[ids[d.End==0?last:0]];
+                old.Add(p,p.position);geometry.Add(p);p.position=choice.Option.Position;
+                var trial=new EntranceTrial{Job=d.Job,Platform=p,End=d.End,Position=p.position,FirstLink=links.Count,LinkCount=d.Both?2:1};
+                links.Add((source,p));if(d.Both)links.Add((p,other));
+                trials.Add(trial);
+            }
+            // For a three-edge segment, the two proposed entrances are
+            // also its complete internal chain. Preview that link as well.
+            foreach(var job in jobs)
+            {
+                if(!JointRoute(job)||job.Route.NodeIds.Count!=4)continue;
+                var a=shapes[job.Route.NodeIds[1]];var b=shapes[job.Route.NodeIds[2]];
+                if(old.ContainsKey(a)&&old.ContainsKey(b))links.Add((a,b));
+            }
+            if(links.Count==0)return;
+            long stamp=Stopwatch.GetTimestamp();bool[] result;
+            report.CaptureEntranceWitnesses=true;
+            try{result=preview(geometry,links);}
+            finally
+            {
+                report.CaptureEntranceWitnesses=false;
+                foreach(var kv in old)kv.Key.position=kv.Value;
+                report.EntrancePreviewTicks+=Stopwatch.GetTimestamp()-stamp;
+            }
+            report.EntrancePreviewLinks+=links.Count;
+            foreach(bool ok in result)if(ok)report.EntrancePreviewPassed++;
+            foreach(var trial in trials)
+            {
+                bool ok=true;
+                for(int k=0;k<trial.LinkCount;k++)if(trial.FirstLink+k>=result.Length||!result[trial.FirstLink+k])ok=false;
+                if(!ok)continue;
+                if(!entranceSeeds.TryGetValue(trial.Job.Id,out var pair))entranceSeeds.Add(trial.Job.Id,pair=new Vector2Int?[2]);
+                pair[trial.End]=trial.Position;
+                if(trial.Job.Route.NodeIds.Count==3)pair[1]=trial.Position;
+                var p=trial.Platform;Vector2Int pos=p.position;p.position=trial.Position;
+                entranceFootprints.Add(new Reservation{JobId=trial.Job.Id,RouteId=trial.Job.RouteIndex,Kind=trial.Job.Route.Kind,Bounds=SpaceFootprint(p)});
+                p.position=pos;report.EntranceSeeds++;
+            }
+            report.JobFailures.Add($"joint entrance preview={report.EntrancePreviewPassed}/{report.EntrancePreviewLinks} verified platforms={report.EntranceSeeds} routes={entranceSeeds.Count}");
         }
 
         // Preserve the rigid walkable compound during coordinate search.
@@ -958,7 +1042,7 @@ public static class RoomGraphPlatformPlacer
                 float f=demand.Direct?1f:Mathf.Clamp01(free/5f);
                 sum+=f;min=Mathf.Min(min,f);
                 if(demand.Direct||selected!=null)eval.Assigned++;
-                if(HasSplit)eval.Choices.Add(new SpaceChoice{Demand=demand,Option=selected,Free=free});
+                if(HasSplit||jointEntrances)eval.Choices.Add(new SpaceChoice{Demand=demand,Option=selected,Free=free});
                 if(selected==null)continue;
                 occupied.Add(selected.Footprint);
                 assignedCost+=selected.Cost;
@@ -1028,6 +1112,7 @@ public static class RoomGraphPlatformPlacer
             report.AnchorSpaceAfterAssigned=best.Assigned;
             report.AnchorSpaceDemands=best.Demands;
             report.JobFailures.Add($"anchor space stage={anchorSpaceStage} splitStage={splitStage} evaluations={report.AnchorSpaceEvaluations} probes={report.AnchorSpaceProbes} moves={report.AnchorSpaceMoves} score={report.AnchorSpaceBeforeScore:F3}->{best.Score:F3} assigned={report.AnchorSpaceBeforeAssigned}->{best.Assigned}/{best.Demands}");
+            if(jointEntrances&&valid)PrepareJointEntrances(best,anchors);
             foreach(var p in spaceBridges.Values)surfaces.Remove(p);
             spaceBridges.Clear();
         }
@@ -1382,6 +1467,58 @@ public static class RoomGraphPlatformPlacer
             return weight;
         }
 
+        // Try the verified landing pair as a reversible prefix/suffix of
+        // the actual route. All commits use the current solid and arc index.
+        // A failed trial restores the same checkpoint before normal search.
+        bool TrySeededRoute(Job job,int end,out List<RoomMaker.Platform> path)
+        {
+            path=null;
+            if(!entranceSeeds.TryGetValue(job.Id,out var pair)||Checks>=end)return false;
+            var candidate=Expanded(job.Route,job.Id,0);
+            int l=1,r=candidate.Count-2;
+            if(l>r)return false;
+            int mark=placed.Count,arcs=arcMark(),before=Checks;
+            report.EntranceRoutes++;
+            routeDeadline=end;bool ok=false;
+            report.ReuseEntranceWitnesses=true;
+            try
+            {
+                if(pair[0].HasValue)
+                {
+                    var p=candidate[l];p.position=pair[0].Value;
+                    var near=candidate[0];var neighbours=new List<RoomMaker.Platform>{near};
+                    if(l==r)neighbours.Add(candidate[r+1]);
+                    if(!Commit(p,neighbours))return false;
+                    l++;
+                }
+                if(l<=r&&pair[1].HasValue)
+                {
+                    var p=candidate[r];p.position=pair[1].Value;
+                    var neighbours=new List<RoomMaker.Platform>{candidate[r+1]};
+                    if(l==r)neighbours.Add(candidate[l-1]);
+                    if(!Commit(p,neighbours))return false;
+                    r--;
+                }
+                // When the two entrances are adjacent, the second Commit
+                // has already validated both neighbors, including their shared edge.
+                if(l<=r)
+                {
+                    var goals=PathHints(candidate,job.Route,0);
+                    goals[l-1]=candidate[l-1].position;goals[r+1]=candidate[r+1].position;
+                    for(int i=l;i<=r;i++)goals[i]=Vector2.Lerp(goals[i],Vector2.Lerp(goals[l-1],goals[r+1],(i-l+1)/(float)(r-l+2)),.65f);
+                    if(!Grow(candidate,goals,l,r,true,job.Id,2+recoveryPass*7))return false;
+                }
+                ok=true;path=candidate;report.EntranceSuccesses++;return true;
+            }
+            finally
+            {
+                report.ReuseEntranceWitnesses=false;
+                report.EntranceChecks+=Checks-before;
+                if(!ok){Rollback(mark);trimArcs(arcs);report.EntranceRollbacks++;}
+                routeDeadline=budget;
+            }
+        }
+
         bool ConnectRoute(Job job,int order,int bridgeLimit,out List<RoomMaker.Platform> path)
         {
             path=null;
@@ -1392,6 +1529,13 @@ public static class RoomGraphPlatformPlacer
             if(flexibleStage>0&&!HasSplit)local=Mathf.Min(available,local+Mathf.Min(local/2,available-local));
             if(HasSplit&&order==jobs.Count-1)local=available;
             int end=Mathf.Min(budget,Checks+local);
+            if(JointRoute(job)&&entranceSeeds.ContainsKey(job.Id))
+            {
+                // Use at most a quarter of the local allowance (96 checks)
+                // and leave the rest for ordinary alternatives.
+                int seedEnd=Mathf.Min(end,Checks+Mathf.Min(96,Mathf.Max(1,local/4)));
+                if(TrySeededRoute(job,seedEnd,out path))return true;
+            }
             int baseExtra=0;
             var first=shapes[route.NodeIds[0]];var last=shapes[route.NodeIds[route.NodeIds.Count-1]];
             float span=0,vertical=0;
@@ -1447,6 +1591,26 @@ public static class RoomGraphPlatformPlacer
                 if(ok){path=candidate;routeDeadline=budget;return true;}
                 Rollback(mark);
                 foreach(var p in candidate)if(p.graphNodeId<0&&p.connectiveGroup==0)surfaces.Remove(p);
+            }
+            // A local deadline can leave substantial global slack. Permit
+            // one bounded extra variant while reserving a minimum allowance
+            // for every not-yet-processed job. The global cap never changes.
+            if(JointRoute(job)&&Checks>=end)
+            {
+                int spare=budget-Checks-64*(jobs.Count-order-1);
+                if(spare>=32)
+                {
+                    int before=Checks,extra=Mathf.Min(bridgeLimit,baseExtra+1);
+                    var candidate=Expanded(route,job.Id,extra);
+                    int variant=variants+recoveryPass*7+2;
+                    var goals=PathHints(candidate,route,variant);
+                    routeDeadline=Checks+Mathf.Min(96,spare);
+                    bool ok=candidate.Count>2&&Grow(candidate,goals,1,candidate.Count-2,true,job.Id,variant);
+                    report.EntranceBorrowChecks+=Checks-before;
+                    if(ok){path=candidate;routeDeadline=budget;return true;}
+                    Rollback(mark);
+                    foreach(var p in candidate)if(p.graphNodeId<0&&p.connectiveGroup==0)surfaces.Remove(p);
+                }
             }
             routeDeadline=budget;
             return false;
@@ -1610,7 +1774,11 @@ public static class RoomGraphPlatformPlacer
                                 Mathf.Abs(p.position.y-near.position.y)/(float)Mathf.Max(1,rise));
                             challenge=Mathf.Abs(usage-target)*2f;
                         }
-                        result.Add(new Candidate{Position=p.position,Score=d+progress*.25f+noise*2f+Mathf.Min(hits,12)*reservationPenalty+challenge});
+                        float entranceCost=0f;
+                        if(jointEntrances)
+                            foreach(var reservedEntrance in entranceFootprints)
+                                if(reservedEntrance.JobId!=route&&!resolved.Contains(reservedEntrance.JobId)&&p.Bounds.Overlaps(reservedEntrance.Bounds))entranceCost+=reservationPenalty*2f;
+                        result.Add(new Candidate{Position=p.position,Score=d+progress*.25f+noise*2f+Mathf.Min(hits,12)*reservationPenalty+challenge+entranceCost});
                     }
                 }
             }

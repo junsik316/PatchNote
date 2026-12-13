@@ -42,7 +42,9 @@ public partial class RoomMaker
     [Min(100)] public int GraphSplitPlacementChecks = 1200;
     [Range(0,2)] public int GraphSplitRecoveryPasses = 1;
     [Min(0)] public int GraphSplitRecoveryChecks = 300;
-    public const int GraphPlacementVersion = 14;
+    public bool GraphJointEntranceRecovery = true;
+    public bool GraphJointEntrancesOnInitialAttempts = false;
+    public const int GraphPlacementVersion = 15;
     public const int GraphCollisionOptimizationRevision = 3;
 
     // Physics-only templates, scoped to one generation attempt. They can
@@ -67,6 +69,9 @@ public partial class RoomMaker
         public MotionSamples(int count){Times=new float[count];Bodies=new Rect[count];}
     }
     private JumpMotionCache graphMotion;
+    // Attempt-local, keyed by exact object identity and absolute positions.
+    // A witness never substitutes for a fresh solid collision check.
+    private Dictionary<(Platform,Vector2Int,Platform,Vector2Int),JumpArc> graphEntranceWitnesses;
 
     private MotionSamples GetMotionSamples(JumpArc arc)
     {
@@ -329,7 +334,7 @@ public partial class RoomMaker
     private bool TryGenerateGraphTerrain(RoomData data)
     {
         try {return TryGenerateGraphTerrainCore(data);}
-        finally {graphMotion=null;graphCollision=null;currentGraphReport=null;}
+        finally {graphMotion=null;graphEntranceWitnesses=null;graphCollision=null;currentGraphReport=null;}
     }
 
     private bool TryGenerateGraphTerrainCore(RoomData data)
@@ -398,6 +403,7 @@ public partial class RoomMaker
                 anchorSpaceStage==0?originalIndex:attempts+(anchorSpaceStage-1)%flexibleAttempts;
             int flexibleStage=seedAttempt<attempts?0:seedAttempt-attempts+1;
             graphMotion=null;
+            graphEntranceWitnesses=null;
             ResetGraphPlacement();
             long phaseStart=Stopwatch.GetTimestamp();
             var shapes = new Platform[graph.Nodes.Count+(splitStage>0?2:0)];
@@ -496,7 +502,9 @@ public partial class RoomMaker
                 Mathf.Clamp(splitStage>0?GraphSplitRecoveryChecks:GraphRouteRecoveryChecks,0,20000),
                 ownerRecovery&&splitStage==0?Mathf.Clamp(GraphProtectedOwnerPasses,0,3):0,
                 Mathf.Clamp(GraphProtectedOwnerChecks,0,20000),flexibleStage,anchorSpaceStage,
-                Mathf.Clamp(GraphAnchorSpacePasses,1,3),splitStage,splitNode,IsInsideRoom,PreviewGraphSplitLinks,out checks,
+                Mathf.Clamp(GraphAnchorSpacePasses,1,3),splitStage,splitNode,IsInsideRoom,
+                GraphJointEntranceRecovery&&(splitStage>0||flexibleStage>0||anchorSpaceStage>0||GraphJointEntrancesOnInitialAttempts),
+                PreviewGraphSplitLinks,out checks,
                 out physicalRoutes, out placementReason);
             }
             finally { graphCollision=null; }
@@ -566,6 +574,13 @@ public partial class RoomMaker
 
     private bool FindGraphArc(Platform from,Platform to,out JumpArc arc)
     {
+        if(currentGraphReport!=null&&currentGraphReport.ReuseEntranceWitnesses&&graphEntranceWitnesses!=null&&
+            graphEntranceWitnesses.TryGetValue((from,from.position,to,to.position),out var witness))
+        {
+            if(JumpIsClear(witness,from,to,null))
+            {currentGraphReport.EntranceArcHits++;arc=witness;return true;}
+            currentGraphReport.EntranceArcRejects++;
+        }
         if(!FlexibleArcs||!GraphPreferHighArcs)return TryFindJump(from,to,out arc);
         foreach(var a in RoomTerrainGeometry.Surfaces(from))
         foreach(var b in RoomTerrainGeometry.Surfaces(to))
@@ -950,6 +965,20 @@ public partial class RoomMaker
                         walk.yMin>=floorTileY+1&&walk.yMax<=Mapsize.y-2;
                     foreach(var p in platforms)if(clear&&IntersectsPlatform(walk,p)){clear=false;break;}
                     result[i]=clear;
+                }
+                else if(currentGraphReport!=null&&currentGraphReport.CaptureEntranceWitnesses)
+                {
+                    // Preserve ordinary high-arc preference for flexible stages.
+                    if(FindGraphArc(a,b,out var forward)&&FindGraphArc(b,a,out var reverse))
+                    {
+                        result[i]=true;
+                        if(graphEntranceWitnesses==null)graphEntranceWitnesses=new Dictionary<(Platform,Vector2Int,Platform,Vector2Int),JumpArc>();
+                        if(graphEntranceWitnesses.Count<256)
+                        {
+                            graphEntranceWitnesses[(a,a.position,b,b.position)]=forward;
+                            graphEntranceWitnesses[(b,b.position,a,a.position)]=reverse;
+                        }
+                    }
                 }
                 else result[i]=TryFindJump(a,b,out _)&&TryFindJump(b,a,out _);
             }
