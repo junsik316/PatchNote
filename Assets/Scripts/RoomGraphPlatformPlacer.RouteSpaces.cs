@@ -444,7 +444,12 @@ public static partial class RoomGraphPlatformPlacer
                 foreach(int j in routeNeighbours[i])if(j>i)
                 {
                     if(!CanReach(shapes[i],shapes[j]))unreachable++;
-                    cost+=RouteEdgeCost(i,j);
+                    // A logical edge is a corridor demand, not a single jump.
+                    // Penalize estimated connector demand instead of direct reach.
+                    Vector2 delta=(Vector2)(shapes[i].position-shapes[j].position);
+                    float horizontal=Mathf.Max(0,Mathf.Abs(delta.x)-(shapes[i].width+shapes[j].width)*.5f);
+                    cost+=2f*Mathf.Max(0,horizontal/Mathf.Max(1,reach[rise])-.7f)
+                        +2f*Mathf.Max(0,Mathf.Abs(delta.y)/Mathf.Max(1,rise)-.65f);
                 }
             }
             return cost;
@@ -501,6 +506,96 @@ public static partial class RoomGraphPlatformPlacer
             PublishRouteSpaces(anchors);
         }
 
+        // A region owns an encounter representative plus any physical
+        // traversal platforms needed by its incident connections. Connector
+        // count is determined by geometry, never by the logical node count.
+        bool RegionConnectorFits(RoomMaker.Platform p,List<RoomMaker.Platform> geometry)
+        {
+            if(!inside(p))return false;
+            foreach(var other in geometry)
+                if(Crowded(p,other)||Crowded(other,p))return false;
+            return true;
+        }
+
+        bool BuildRegionConnection(int a,int b,int route,int limit,List<RoomMaker.Platform> geometry,
+            out List<RoomMaker.Platform> chain)
+        {
+            chain=new List<RoomMaker.Platform>{shapes[a]};
+            var from=shapes[a];var to=shapes[b];
+            if(CanReach(from,to)){chain.Add(to);return true;}
+            Vector2 start=from.position,end=to.position;
+            Vector2 delta=end-start;
+            Vector2 normal=delta.sqrMagnitude>.01f?new Vector2(-delta.y,delta.x).normalized:Vector2.up;
+            // Bounded alternate corridor tessellations. Each candidate is
+            // checked against all solids and both directed jump envelopes.
+            for(int count=1;count<=limit;count++)
+            for(int form=0;form<5;form++)
+            {
+                var added=new List<RoomMaker.Platform>();
+                var previous=from;bool ok=true;
+                for(int k=1;k<=count;k++)
+                {
+                    float t=k/(float)(count+1);
+                    Vector2 center=Vector2.Lerp(start,end,t);
+                    float offset=form==0?0:(form%2==1?1:-1)*rise*(form<=2?.35f:.7f);
+                    center+=normal*offset*Mathf.Sin(t*Mathf.PI);
+                    var p=Bridge(route,k-1);
+                    p.position=Tile(center);
+                    // Both incident regions own this transition; encounter
+                    // budget remains entirely on the original representative.
+                    p.terrainRegionIds.Add(a);p.terrainRegionIds.Add(b);
+                    report.RegionConnectorProbes++;
+                    if(!RegionConnectorFits(p,geometry)||!CanReach(previous,p)||!CanReach(p,previous))
+                    {surfaces.Remove(p);ok=false;break;}
+                    geometry.Add(p);added.Add(p);previous=p;
+                }
+                if(ok&&CanReach(previous,to)&&CanReach(to,previous))
+                {chain.AddRange(added);chain.Add(to);return true;}
+                foreach(var p in added){geometry.Remove(p);surfaces.Remove(p);}
+            }
+            return false;
+        }
+
+        bool RealizeRegionTerrain(List<RoomMaker.Platform> geometry,
+            List<(RoomMaker.Platform,RoomMaker.Platform)> links,
+            List<List<RoomMaker.Platform>> routes)
+        {
+            geometry.Clear();geometry.AddRange(shapes);links.Clear();routes.Clear();
+            var chains=new Dictionary<(int,int),List<RoomMaker.Platform>>();
+            // Resolve each undirected logical edge once; repeated route
+            // occurrences reuse the same physical transition.
+            var ordered=new List<TerrainGraphEdge>(g.Edges);
+            ordered.Sort((x,y)=>
+            {
+                int c=Vector2Int.Distance(shapes[y.A].position,shapes[y.B].position)
+                    .CompareTo(Vector2Int.Distance(shapes[x.A].position,shapes[x.B].position));
+                if(c!=0)return c;
+                c=x.A.CompareTo(y.A);return c!=0?c:x.B.CompareTo(y.B);
+            });
+            foreach(var edge in ordered)
+            {
+                int a=Mathf.Min(edge.A,edge.B),b=Mathf.Max(edge.A,edge.B);
+                int remaining=Mathf.Max(0,maxBridges-(geometry.Count-shapes.Length));
+                if(!BuildRegionConnection(a,b,a*shapes.Length+b,Mathf.Min(remaining,6),geometry,out var chain))
+                {report.RegionConnectionFailures++;return false;}
+                chains[(a,b)]=chain;
+                for(int k=1;k<chain.Count;k++)links.Add((chain[k-1],chain[k]));
+            }
+            foreach(var route in g.Routes)
+            {
+                var path=new List<RoomMaker.Platform>{shapes[route.NodeIds[0]]};
+                for(int k=1;k<route.NodeIds.Count;k++)
+                {
+                    int a=route.NodeIds[k-1],b=route.NodeIds[k];
+                    if(!chains.TryGetValue((Mathf.Min(a,b),Mathf.Max(a,b)),out var chain))return false;
+                    if(a<b)for(int j=1;j<chain.Count;j++)path.Add(chain[j]);
+                    else for(int j=chain.Count-2;j>=0;j--)path.Add(chain[j]);
+                }
+                routes.Add(path);
+            }
+            return true;
+        }
+
         public bool RunRegionPlan()
         {
             report.RegionAttempt=true;routeDeadline=budget;
@@ -511,11 +606,12 @@ public static partial class RoomGraphPlatformPlacer
             for(int i=0;i<shapes.Length;i++)routeNeighbours[i]=new List<int>();
             var geometry=new List<RoomMaker.Platform>(shapes);
             var links=new List<(RoomMaker.Platform,RoomMaker.Platform)>();
+            var physical=new List<List<RoomMaker.Platform>>();
             foreach(var e in g.Edges)
             {
                 routeNeighbours[e.A].Add(e.B);routeNeighbours[e.B].Add(e.A);
-                links.Add((shapes[e.A],shapes[e.B]));
             }
+            foreach(var n in g.Nodes)shapes[n.Id].terrainRegionIds.Add(n.Id);
             bool found=false;
             for(int variant=0;variant<6&&!found;variant++)
             {
@@ -524,8 +620,12 @@ public static partial class RoomGraphPlatformPlacer
                 float cost=RegionLayoutCost(out int missing,out int junctions,out int bounds,out int crowded,out int unreachable);
                 report.RegionJunctions=junctions;
                 report.JobFailures.Add($"v10 region form={variant} cost={cost:F2} missingOverlap={missing} junctions={junctions} bounds={bounds} crowdedPairs={crowded} unreachableEdges={unreachable}");
-                if(missing!=0||bounds!=0||crowded!=0||unreachable!=0)continue;
+                if(missing!=0||bounds!=0||crowded!=0)continue;
+                foreach(var p in geometry)if(p.graphNodeId<0)surfaces.Remove(p);
+                if(!RealizeRegionTerrain(geometry,links,physical))continue;
                 report.RegionCoarsePassed++;
+                report.RegionPhysicalPlatforms=geometry.Count;
+                report.JobFailures.Add($"v10 region realization logical={shapes.Length} physical={geometry.Count} connectors={geometry.Count-shapes.Length}");
                 var result=PreviewRoutePlan(geometry,links);
                 int passed=0;foreach(bool ok in result)if(ok)passed++;
                 report.JobFailures.Add($"v10 region exact={passed}/{links.Count}");
@@ -539,20 +639,19 @@ public static partial class RoomGraphPlatformPlacer
             report.ReuseEntranceWitnesses=true;
             try
             {
-                for(int i=0;i<shapes.Length;i++)
+                foreach(var p in geometry)
                 {
                     var neighbours=new List<RoomMaker.Platform>();
-                    foreach(int other in routeNeighbours[i])if(placedSet.Contains(shapes[other]))neighbours.Add(shapes[other]);
-                    if(!Commit(shapes[i],neighbours)){Failure="v10 region commit node "+i;return false;}
+                    foreach(var edge in links)
+                    {
+                        var other=edge.Item1==p?edge.Item2:edge.Item2==p?edge.Item1:null;
+                        if(other!=null&&placedSet.Contains(other)&&!neighbours.Contains(other))neighbours.Add(other);
+                    }
+                    if(!Commit(p,neighbours)){Failure="v10 region commit physical platform";return false;}
                 }
             }
             finally{report.ReuseEntranceWitnesses=false;}
-            foreach(var route in g.Routes)
-            {
-                var path=new List<RoomMaker.Platform>();
-                foreach(int id in route.NodeIds)path.Add(shapes[id]);
-                Routes.Add(path);
-            }
+            Routes.AddRange(physical);
             foreach(var job in jobs)resolved.Add(job.Id);
             return true;
         }
