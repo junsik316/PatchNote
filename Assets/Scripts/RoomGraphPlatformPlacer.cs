@@ -52,6 +52,8 @@ public static partial class RoomGraphPlatformPlacer
         public int SplitRelaxations,SplitPreviewLayouts,SplitPreviewLinks,SplitPreviewPassed;
         public long SplitPreviewTicks;
         public bool RouteSpaceAttempt,RouteSpaceSuccess;
+        public bool SharedHubAttempt,SharedHubSuccess;
+        public int SharedHubMembers,SharedHubDifficultySpent;
         public int RouteSpaceLayouts,RouteSpaceSweeps,RouteSpaceMoves,RouteSpacePreviews,RouteSpaceLinks,RouteSpacePassed,RouteSpaceRepairs;
         public long RouteSpaceScores,RouteSpacePreviewTicks;
         public float RouteSpaceInitialCost,RouteSpaceBestCost;
