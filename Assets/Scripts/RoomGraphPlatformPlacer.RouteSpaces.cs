@@ -319,6 +319,73 @@ public static partial class RoomGraphPlatformPlacer
             public float[] HalfX,HalfY;
         }
         readonly List<RegionLane> regionLanes=new List<RegionLane>();
+        sealed class TerrainRegion
+        {
+            public int Id;
+            public RectInt Bounds;
+            public readonly List<RoomMaker.Platform> Terrain=new List<RoomMaker.Platform>();
+            public readonly Dictionary<int,RoomMaker.Platform> Ports=new Dictionary<int,RoomMaker.Platform>();
+        }
+        readonly Dictionary<int,TerrainRegion> terrainRegions=new Dictionary<int,TerrainRegion>();
+
+        void AllocateTerrainRegions()
+        {
+            terrainRegions.Clear();
+            foreach(var n in g.Nodes)
+            {
+                var p=shapes[n.Id];
+                RectInt bounds=p.Bounds;
+                int px=Mathf.Max(3,Mathf.CeilToInt(reach[rise]*.45f));
+                int py=Mathf.Max(head+2,Mathf.CeilToInt(rise*.8f));
+                bounds.xMin-=px;bounds.xMax+=px;bounds.yMin-=py;bounds.yMax+=py;
+                var region=new TerrainRegion{Id=n.Id,Bounds=bounds};
+                region.Terrain.Add(p);terrainRegions.Add(n.Id,region);
+            }
+            // Partition each corridor at the midpoint between logical
+            // regions. The landing window and half-corridor form a region,
+            // not a demand for a single physical platform.
+            foreach(var lane in regionLanes)
+            {
+                var ids=lane.Job.Route.NodeIds;
+                for(int k=0;k<ids.Count;k++)
+                {
+                    var region=terrainRegions[ids[k]];
+                    Vector2 p=RegionPoint(lane,k);
+                    Vector2 lo=p,hi=p;
+                    if(k>0){var q=(p+RegionPoint(lane,k-1))*.5f;lo=Vector2.Min(lo,q);hi=Vector2.Max(hi,q);}
+                    if(k+1<ids.Count){var q=(p+RegionPoint(lane,k+1))*.5f;lo=Vector2.Min(lo,q);hi=Vector2.Max(hi,q);}
+                    var b=region.Bounds;
+                    b.xMin=Mathf.Min(b.xMin,Mathf.FloorToInt(lo.x-lane.HalfX[k]));
+                    b.xMax=Mathf.Max(b.xMax,Mathf.CeilToInt(hi.x+lane.HalfX[k]));
+                    b.yMin=Mathf.Min(b.yMin,Mathf.FloorToInt(lo.y-lane.HalfY[k]));
+                    b.yMax=Mathf.Max(b.yMax,Mathf.CeilToInt(hi.y+lane.HalfY[k]));
+                    region.Bounds=b;
+                }
+            }
+        }
+
+        static bool RegionContains(RectInt bounds,RectInt solid)
+            =>solid.xMin>=bounds.xMin&&solid.xMax<=bounds.xMax&&solid.yMin>=bounds.yMin&&solid.yMax<=bounds.yMax;
+
+        bool RegionTransitionContains(int a,int b,RoomMaker.Platform p)
+        {
+            var ra=terrainRegions[a].Bounds;var rb=terrainRegions[b].Bounds;
+            // A transition may span the common boundary, but not the
+            // empty corners of the union's bounding rectangle.
+            for(int x=p.Bounds.xMin;x<p.Bounds.xMax;x++)
+                for(int y=p.Bounds.yMin;y<p.Bounds.yMax;y++)
+                    if(!ra.Contains(new Vector2Int(x,y))&&!rb.Contains(new Vector2Int(x,y)))return false;
+            return true;
+        }
+
+        int RegionConnectorBudget(int a,int b)
+        {
+            var ra=terrainRegions[a].Bounds;var rb=terrainRegions[b].Bounds;
+            float span=Vector2Int.Distance(shapes[a].position,shapes[b].position);
+            int step=Mathf.Max(2,Mathf.FloorToInt(Mathf.Min(reach[rise]*.6f,rise*.65f)));
+            // Per-connection spatial budget, independent of legacy bridge cap.
+            return Mathf.Clamp(Mathf.CeilToInt(span/step)+2,2,10);
+        }
         Vector2 RegionPoint(RegionLane lane,int k)
         {
             float t=lane.T[k];
@@ -517,43 +584,98 @@ public static partial class RoomGraphPlatformPlacer
             return true;
         }
 
+        // Search a bounded lattice of landing sites in the two assigned
+        // regions, then find a short chain in the physical reach graph.
+        // The sites are not fixed samples along a representative-to-
+        // representative line. Each link must clear the full solid set.
         bool BuildRegionConnection(int a,int b,int route,int limit,List<RoomMaker.Platform> geometry,
-            out List<RoomMaker.Platform> chain)
+            out List<RoomMaker.Platform> chain,bool forceConnector=false)
         {
             chain=new List<RoomMaker.Platform>{shapes[a]};
             var from=shapes[a];var to=shapes[b];
-            if(CanReach(from,to)){chain.Add(to);return true;}
-            Vector2 start=from.position,end=to.position;
-            Vector2 delta=end-start;
-            Vector2 normal=delta.sqrMagnitude>.01f?new Vector2(-delta.y,delta.x).normalized:Vector2.up;
-            // Bounded alternate corridor tessellations. Each candidate is
-            // checked against all solids and both directed jump envelopes.
-            for(int count=1;count<=limit;count++)
-            for(int form=0;form<5;form++)
+            if(!forceConnector&&CanReach(from,to)&&CanReach(to,from)){chain.Add(to);return true;}
+            if(limit<=0)return false;
+            var ra=terrainRegions[a].Bounds;var rb=terrainRegions[b].Bounds;
+            int x0=Mathf.Min(ra.xMin,rb.xMin),x1=Mathf.Max(ra.xMax,rb.xMax);
+            int y0=Mathf.Min(ra.yMin,rb.yMin),y1=Mathf.Max(ra.yMax,rb.yMax);
+            int dx=Mathf.Max(2,Mathf.CeilToInt((x1-x0)/18f));
+            int dy=Mathf.Max(2,Mathf.CeilToInt((y1-y0)/14f));
+            var positions=new HashSet<Vector2Int>();
+            var sites=new List<RoomMaker.Platform>{from,to};
+            var probe=Bridge(route,0);
+            void AddSite(Vector2Int pos)
             {
-                var added=new List<RoomMaker.Platform>();
-                var previous=from;bool ok=true;
-                for(int k=1;k<=count;k++)
-                {
-                    float t=k/(float)(count+1);
-                    Vector2 center=Vector2.Lerp(start,end,t);
-                    float offset=form==0?0:(form%2==1?1:-1)*rise*(form<=2?.35f:.7f);
-                    center+=normal*offset*Mathf.Sin(t*Mathf.PI);
-                    var p=Bridge(route,k-1);
-                    p.position=Tile(center);
-                    // Both incident regions own this transition; encounter
-                    // budget remains entirely on the original representative.
-                    p.terrainRegionIds.Add(a);p.terrainRegionIds.Add(b);
-                    report.RegionConnectorProbes++;
-                    if(!RegionConnectorFits(p,geometry)||!CanReach(previous,p)||!CanReach(p,previous))
-                    {surfaces.Remove(p);ok=false;break;}
-                    geometry.Add(p);added.Add(p);previous=p;
-                }
-                if(ok&&CanReach(previous,to)&&CanReach(to,previous))
-                {chain.AddRange(added);chain.Add(to);return true;}
-                foreach(var p in added){geometry.Remove(p);surfaces.Remove(p);}
+                if(!positions.Add(pos)||sites.Count>=240)return;
+                probe.position=pos;report.RegionConnectorProbes++;
+                if(!RegionTransitionContains(a,b,probe)||!RegionConnectorFits(probe,geometry))return;
+                var p=Bridge(route,sites.Count);p.position=pos;
+                bool inA=RegionContains(ra,p.Bounds),inB=RegionContains(rb,p.Bounds);
+                if(inA||!inB)p.terrainRegionIds.Add(a);
+                if(inB||!inA)p.terrainRegionIds.Add(b);
+                sites.Add(p);
             }
-            return false;
+            // Near-port samples first; lattice covers the rest of the region.
+            Vector2 start=from.position,end=to.position;
+            for(int k=1;k<=limit;k++)
+                for(int j=1;j<=k;j++)
+                {
+                    var q=Tile(Vector2.Lerp(start,end,j/(float)(k+1)));
+                    AddSite(q);AddSite(q+new Vector2Int(dx,dy));AddSite(q-new Vector2Int(dx,dy));
+                    AddSite(q+new Vector2Int(-dx,dy));AddSite(q+new Vector2Int(dx,-dy));
+                }
+            for(int y=y0;y<y1;y+=dy)for(int x=x0;x<x1;x+=dx)AddSite(new Vector2Int(x,y));
+            surfaces.Remove(probe);
+            // Bounded beam search: retain alternatives so one blocked
+            // landing does not freeze the rest of the connection.
+            var frontier=new List<List<int>>{new List<int>{0}};
+            List<int> answer=null;
+            for(int depth=0;depth<=limit&&frontier.Count>0&&answer==null;depth++)
+            {
+                var next=new List<List<int>>();
+                foreach(var path in frontier)
+                {
+                    int last=path[path.Count-1];var p=sites[last];
+                    if((!forceConnector||path.Count>1)&&CanReach(p,to)&&CanReach(to,p))
+                    {answer=path;break;}
+                    if(depth==limit)continue;
+                    var options=new List<int>();
+                    for(int j=2;j<sites.Count;j++)
+                    {
+                        if(path.Contains(j)||!CanReach(p,sites[j])||!CanReach(sites[j],p))continue;
+                        bool fits=true;
+                        foreach(int prior in path)if(prior>=2&&(Crowded(sites[j],sites[prior])||Crowded(sites[prior],sites[j]))){fits=false;break;}
+                        if(fits)options.Add(j);
+                    }
+                    options.Sort((i,j)=>
+                    {
+                        int c=Vector2Int.Distance(sites[i].position,to.position).CompareTo(Vector2Int.Distance(sites[j].position,to.position));
+                        return c!=0?c:i.CompareTo(j);
+                    });
+                    for(int j=0;j<Mathf.Min(6,options.Count);j++)
+                    {var candidate=new List<int>(path);candidate.Add(options[j]);next.Add(candidate);}
+                }
+                next.Sort((i,j)=>
+                {
+                    int c=Vector2Int.Distance(sites[i[i.Count-1]].position,to.position).CompareTo(Vector2Int.Distance(sites[j[j.Count-1]].position,to.position));
+                    return c!=0?c:i[i.Count-1].CompareTo(j[j.Count-1]);
+                });
+                if(next.Count>12)next.RemoveRange(12,next.Count-12);
+                frontier=next;
+            }
+            var retained=new HashSet<RoomMaker.Platform>();
+            if(answer!=null)
+            {
+                for(int k=1;k<answer.Count;k++)
+                {
+                    var p=sites[answer[k]];geometry.Add(p);chain.Add(p);retained.Add(p);
+                    foreach(int id in p.terrainRegionIds)terrainRegions[id].Terrain.Add(p);
+                }
+                chain.Add(to);
+                terrainRegions[a].Ports[b]=chain[1];terrainRegions[b].Ports[a]=chain[chain.Count-2];
+            }
+            for(int i=2;i<sites.Count;i++)if(!retained.Contains(sites[i]))surfaces.Remove(sites[i]);
+            if(answer==null)report.JobFailures.Add($"region connection {a}-{b} failed sites={sites.Count-2} budget={limit} delta={to.position-from.position}");
+            return answer!=null;
         }
 
         bool RealizeRegionTerrain(List<RoomMaker.Platform> geometry,
@@ -561,6 +683,7 @@ public static partial class RoomGraphPlatformPlacer
             List<List<RoomMaker.Platform>> routes)
         {
             geometry.Clear();geometry.AddRange(shapes);links.Clear();routes.Clear();
+            AllocateTerrainRegions();
             var chains=new Dictionary<(int,int),List<RoomMaker.Platform>>();
             // Resolve each undirected logical edge once; repeated route
             // occurrences reuse the same physical transition.
@@ -575,8 +698,8 @@ public static partial class RoomGraphPlatformPlacer
             foreach(var edge in ordered)
             {
                 int a=Mathf.Min(edge.A,edge.B),b=Mathf.Max(edge.A,edge.B);
-                int remaining=Mathf.Max(0,maxBridges-(geometry.Count-shapes.Length));
-                if(!BuildRegionConnection(a,b,a*shapes.Length+b,Mathf.Min(remaining,6),geometry,out var chain))
+                int remaining=Mathf.Max(0,Mathf.Min(128,g.Edges.Count*6)-(geometry.Count-shapes.Length));
+                if(!BuildRegionConnection(a,b,a*shapes.Length+b,Mathf.Min(remaining,RegionConnectorBudget(a,b)),geometry,out var chain))
                 {report.RegionConnectionFailures++;return false;}
                 chains[(a,b)]=chain;
                 for(int k=1;k<chain.Count;k++)links.Add((chain[k-1],chain[k]));
