@@ -562,7 +562,7 @@ public partial class RoomMaker
             }
             phaseStart=Stopwatch.GetTimestamp();
             CompactGeneratedBounds();
-            bool valid=ValidateGraphTerrain(graph, logicalShapes, physicalRoutes, recovery, out string reason);
+            bool valid=ValidateGraphTerrain(graph, logicalShapes, physicalRoutes, recovery, slots, out string reason);
             LastGraphDiagnostic.FinalValidationTicks+=Stopwatch.GetTimestamp()-phaseStart;
             if (!valid)
             {
@@ -1111,7 +1111,7 @@ public partial class RoomMaker
         foreach(int id in members)logical[id]=shared;
         var map=new int[original.Length];var list=new List<Platform>();
         placement=new RoomTerrainGraph{Topology=graph.Topology,Seed=graph.Seed,Context=graph.Context,
-            LayoutSeed=graph.LayoutSeed,TargetDifficulty=graph.TargetDifficulty};
+            LayoutSeed=graph.LayoutSeed,RouteSeed=graph.RouteSeed,TargetDifficulty=graph.TargetDifficulty};
         foreach(var n in graph.Nodes)
         {
             if(members.Contains(n.Id))continue;
@@ -1143,7 +1143,7 @@ public partial class RoomMaker
     }
 
     private bool ValidateGraphTerrain(RoomTerrainGraph graph, Platform[] shapes,
-        List<List<Platform>> physicalRoutes, Platform recovery, out string reason)
+        List<List<Platform>> physicalRoutes, Platform recovery, List<int>[] expectedSlots, out string reason)
     {
         reason = null;
         if (!RoomTerrainGraphGenerator.Validate(graph, currentNode.connections.Count, out reason))
@@ -1177,6 +1177,11 @@ public partial class RoomMaker
         }
         foreach(var p in logicalPlatforms)
         {
+            var expected=new List<int>();
+            foreach(var n in graph.Nodes)if(shapes[n.Id]==p)expected.AddRange(expectedSlots[n.Id]);
+            var actual=new List<int>(p.enemyRuleSlots);expected.Sort();actual.Sort();
+            if(expected.Count!=actual.Count){reason="graph encounter count mismatch";return false;}
+            for(int k=0;k<expected.Count;k++)if(expected[k]!=actual[k]){reason="graph encounter slot mismatch";return false;}
             if(p.sharedGraphNodeIds.Count==0)continue;
             if(p.graphNodeId!=graph.CenterNodeId||p.type!=Platform.PlatformType.Normal||p.sharedGraphNodeIds.Count<2||p.sharedGraphNodeIds.Count>3)
             {reason="invalid shared hub";return false;}
@@ -1191,6 +1196,9 @@ public partial class RoomMaker
                 difficulty+=graph.Nodes[id].Difficulty-1;
             }
             if(difficulty!=p.sharedDifficultySpent){reason="shared difficulty mismatch";return false;}
+            if(RoomTerrainGeometry.EncounterSurface(p).Width<Mathf.Max(1,p.enemyRuleSlots.Count*4+4))
+            {reason="shared encounter surface too narrow";return false;}
+            if(movement.walkSpeed<=0f){reason="shared platform requires walking";return false;}
         }
         Platform splitRoot=null,splitWing=null,splitDeck=null;
         if(shapes.Length!=graph.Nodes.Count)
