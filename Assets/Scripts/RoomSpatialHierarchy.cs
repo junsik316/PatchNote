@@ -23,6 +23,17 @@ public sealed class RoomSpatialHierarchy
         public TerrainRouteKind Kind;
         public List<int> RegionIds = new List<int>();
         public List<int> PhysicalPath = new List<int>();
+        public float PreferredLength;
+        public List<RouteSpaceSample> SpaceSamples = new List<RouteSpaceSample>();
+        public List<RectInt> CorridorCells = new List<RectInt>();
+    }
+
+    [Serializable]
+    public sealed class RouteSpaceSample
+    {
+        public int RegionId;
+        public Vector2 Center;
+        public RectInt Window;
     }
 
     [Serializable]
