@@ -397,7 +397,7 @@ public partial class RoomMaker
 
     private bool GraphWalkingClear(Platform p,Platform candidate)
     {
-        if(!GraphNaturalParent(p))return true;
+        if(!GraphNaturalParent(p)&&p.connectiveGroup==0)return true;
         foreach(var s in SupplementarySurfaces(p))
         {
             if(s.Width<=PlayerWidth+2f*CollisionMargin)continue;

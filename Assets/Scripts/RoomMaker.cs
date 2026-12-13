@@ -17,7 +17,7 @@ public partial class RoomMaker : MonoBehaviour
         NoiseCarved // Added at end to preserve saved enum values.
     }
 
-    public enum GeneratedBlockKind { None, Structural, Destructible }
+    public enum GeneratedBlockKind { None, Structural, Destructible, WoodBridge }
 
     [System.Serializable]
     public class Platform
@@ -37,6 +37,10 @@ public partial class RoomMaker : MonoBehaviour
         // Logical node identity and local top offsets (zero or negative).
         // Legacy platforms have no profile and keep their original geometry.
         public int graphNodeId = -1;
+        // Positive logical node ID + 1; 0 is ordinary terrain.
+        // 1=root, 2=permanent deck, 3=physical wing. Saved across visits.
+        public int connectiveGroup;
+        public int connectivePart;
         public int[] surfaceOffsets;
         // Number of removed bottom tiles in each column (saved, local).
         public int[] bottomTrim;
@@ -2214,6 +2218,43 @@ public partial class RoomMaker : MonoBehaviour
                     tilemap.SetTile(new Vector3Int(x, y, 0), tileset.ground);
     }
 
+    public TileBase GraphWoodBridgeTile;
+    private Tile runtimeWoodBridgeTile;
+    private Sprite runtimeWoodBridgeSprite;
+    private Texture2D runtimeWoodBridgeTexture;
+
+    // A self-contained placeholder: opaque 16px plank with a bright top,
+    // dark seams and staggered grain. Grid collider matches the solid deck.
+    private TileBase GetWoodBridgeTile()
+    {
+        if(GraphWoodBridgeTile!=null)return GraphWoodBridgeTile;
+        if(runtimeWoodBridgeTile!=null)return runtimeWoodBridgeTile;
+        const int size=16;
+        runtimeWoodBridgeTexture=new Texture2D(size,size,TextureFormat.RGBA32,false);
+        runtimeWoodBridgeTexture.name="Generated Wood Bridge Texture";
+        runtimeWoodBridgeTexture.filterMode=FilterMode.Point;
+        runtimeWoodBridgeTexture.wrapMode=TextureWrapMode.Clamp;
+        var pixels=new Color32[size*size];
+        for(int y=0;y<size;y++)
+        for(int x=0;x<size;x++)
+        {
+            Color32 c=new Color32(157,100,55,255);
+            if(y==15)c=new Color32(218,165,100,255);
+            else if(y==0||y==5||y==10)c=new Color32(91,54,33,255);
+            else if(x==(y<5?4:y<10?11:2))c=new Color32(111,68,38,255);
+            else if((x+3*y)%11==0)c=new Color32(186,126,70,255);
+            else if((x+7*y)%17==0)c=new Color32(132,80,43,255);
+            pixels[y*size+x]=c;
+        }
+        runtimeWoodBridgeTexture.SetPixels32(pixels);runtimeWoodBridgeTexture.Apply();
+        runtimeWoodBridgeSprite=Sprite.Create(runtimeWoodBridgeTexture,new Rect(0,0,size,size),new Vector2(.5f,.5f),size);
+        runtimeWoodBridgeTile=ScriptableObject.CreateInstance<Tile>();
+        runtimeWoodBridgeTile.name="Generated Wood Bridge";
+        runtimeWoodBridgeTile.sprite=runtimeWoodBridgeSprite;
+        runtimeWoodBridgeTile.colliderType=Tile.ColliderType.Grid;
+        return runtimeWoodBridgeTile;
+    }
+
     private void DrawPlatforms()
     {
         foreach (Platform p in platforms)
@@ -2223,7 +2264,8 @@ public partial class RoomMaker : MonoBehaviour
                 for (int x = box.xMin; x < box.xMax; x++)
                     if (PlatformHasTile(p, x, y))
                     {
-                        var tile = p.generatedBlockKind == GeneratedBlockKind.Structural && GraphStructuralTile != null ?
+                        var tile = p.generatedBlockKind == GeneratedBlockKind.WoodBridge ? GetWoodBridgeTile() :
+                            p.generatedBlockKind == GeneratedBlockKind.Structural && GraphStructuralTile != null ?
                             GraphStructuralTile : p.generatedBlockKind == GeneratedBlockKind.Destructible && GraphDestructibleTile != null ?
                             GraphDestructibleTile : tileset.ground;
                         tilemap.SetTile(new Vector3Int(x, y, 0), tile);
@@ -2330,6 +2372,9 @@ public partial class RoomMaker : MonoBehaviour
 
     private void OnDestroy()
     {
+        if(runtimeWoodBridgeTile!=null)Destroy(runtimeWoodBridgeTile);
+        if(runtimeWoodBridgeSprite!=null)Destroy(runtimeWoodBridgeSprite);
+        if(runtimeWoodBridgeTexture!=null)Destroy(runtimeWoodBridgeTexture);
         if (structurePreview != null) Destroy(structurePreview.gameObject);
         foreach (Tile previewTile in structurePreviewTiles.Values)
             if (previewTile != null) Destroy(previewTile);
@@ -2368,6 +2413,8 @@ public partial class RoomMaker : MonoBehaviour
             Platform copy = new Platform(p.position, p.width, p.type,
                 p.thickness, p.shape, p.noiseSeed);
             copy.graphNodeId = p.graphNodeId;
+            copy.connectiveGroup = p.connectiveGroup;
+            copy.connectivePart = p.connectivePart;
             copy.generatedBlockKind = p.generatedBlockKind;
             copy.isFloorRecovery = p.isFloorRecovery;
             copy.bottomTrim = p.bottomTrim == null ? null : (int[])p.bottomTrim.Clone();
@@ -2395,6 +2442,8 @@ public partial class RoomMaker : MonoBehaviour
             Platform copy = new Platform(saved.position, saved.width,
                 saved.type, saved.thickness, saved.shape, saved.noiseSeed);
             copy.graphNodeId = saved.graphNodeId;
+            copy.connectiveGroup = saved.connectiveGroup;
+            copy.connectivePart = saved.connectivePart;
             copy.generatedBlockKind = saved.generatedBlockKind;
             copy.isFloorRecovery = saved.isFloorRecovery;
             copy.bottomTrim = saved.bottomTrim == null ? null : (int[])saved.bottomTrim.Clone();

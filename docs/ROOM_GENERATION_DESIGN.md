@@ -498,3 +498,7 @@ v8.2 사용자 replay: v8.1 실패 18개 중 10 정상, 8 fallback, 0 error/skip
 - 후보가 적은 경로 진입 수요부터 정렬하고 비중첩 여유 footprint를 탐욕 할당. 배정률을 크게 우선(4배), 남은 후보 수의 최저/평균(.4/.3), 목표 접근 방향과 거리, 경로 길이와 원래 앵커 이동 거리를 soft score로 반영. 공간을 무조건 확장하거나 논리 그래프를 수정하지 않음. 전역 점수가 개선되는 위치만 채택(초기 invalid 배치의 유효 위치 우선). 연결 차수 높은 앵커부터 최대 2회 기본 coordinate search, 8방향 후보, step=rise*.6/.3, 고정된 tie 순서. 새 움직임은 검사 점수 기반이며 실제 물리 성공 보장 아님.
 - 선택한 진입 발판 좌표는 PathHints에 .65 가중치의 soft hint로 반영. 예약 영역과 실제 경로 탐색이 동일한 힌트를 사용. 독립적인 surface port 강제나 전 경로 footprint의 전수 검사 아님. 기존 검증, 보호 궤적 교체/undo, 최종 floor/graph 검증 그대로 유지. 아직 commit된 앵커를 움직이지 않으며 실패 후 국소 이동 트랜잭션은 다음 단계.
 - 진단 anchor space attempts/rooms/evaluations/probes/moves/assigned before-after-total/mean score 및 노드별 이동 로그. score/assigned는 휴리스틱이지 물리 성공 지표 아님. Capture/Replay v8.2 failure baseline 메뉴 추가. 이전 baseline 및 collision parity에는 새 모드 비활성. 동일 Inspector 설정에서 v8.2 8개 replay 및 전체 1000 회귀로 검증. Unity 컴파일/실행 미검증.
+
+
+### v8.4 물리 노드 분할과 목재 연결 교량
+- v8.3 실측 995/1000, 평균 374.79ms, P99 8390.14ms, 최대 21146.68ms. 기존 시도 전부 실패한 뒤 차수 5 이상 중심 노드에 최대 2회 분할 복구. 논리 그래프와 기존 적 슬롯 유지. Root/Deck/Wing 물리 그룹, 좌우 방향 및 공간 후보 비교, 동일 높이 연속 보행 검증, 외부 경로 양방향 점프 검증. WoodBridge 전용 블록 및 기본 16px 런타임 목재 타일, Inspector GraphWoodBridgeTile 선택적 교체. 저장/복원 그룹 유지. Unity 실행 검증 대기.
