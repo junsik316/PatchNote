@@ -94,8 +94,59 @@ public static class RoomTerrainGraphSeedChecks
         RunSharedTerrainCandidateChecks();
         RunPhysicalTerrainChecks();
         RunCompoundTerrainChecks();
+        RunRegionNetworkChecks();
         RunWorldChecks();
         Debug.Log("[RoomGraphSeedChecks] Passed " + cases + " topology/door/seed cases plus replay checks.");
+    }
+
+    private static void RunRegionNetworkChecks()
+    {
+        // Shared landing, direct jump, and one transition bridge.
+        foreach(int gap in new[]{0,8,20})
+        {
+            var h=new RoomSpatialHierarchy();
+            var terrain=new System.Collections.Generic.List<RoomMaker.Platform>();
+            var route=new RoomSpatialHierarchy.SpatialRoute{Id=0,Kind=TerrainRouteKind.Main};
+            h.Routes.Add(route);
+            for(int i=0;i<2;i++)
+            {
+                int id=gap==0?0:i;
+                var r=new RoomSpatialHierarchy.SpatialRegion{Id=i,Role=TerrainNodeRole.Normal,
+                    SharedWindowFeasible=true,Demand=new RoomRegionDemand{MinimumLandingWidth=4}};
+                var cell=new RectInt(i*gap,0,12,16);
+                r.Cells.Add(cell);r.PhysicalNodeIds.Add(id);r.RouteIds.Add(0);h.Regions.Add(r);
+                var port=new RoomSpatialHierarchy.RegionPort{TargetRegionId=1-i,ConnectionId=0,
+                    Kind=gap==0?RoomSpatialHierarchy.PortKind.SharedLanding:RoomSpatialHierarchy.PortKind.SeparateLanding};
+                port.PhysicalNodeIds.Add(id);r.Ports.Add(port);
+                route.RegionIds.Add(i);
+                route.SpaceSamples.Add(new RoomSpatialHierarchy.RouteSpaceSample{RegionId=i,Window=cell});
+                if(i==0||gap!=0)
+                {
+                    var p=new RoomMaker.Platform(new Vector2Int(4+i*gap,4),4,RoomMaker.Platform.PlatformType.Normal);
+                    p.surfaceOffsets=new int[4];terrain.Add(p);
+                    h.PhysicalNodes.Add(new RoomSpatialHierarchy.PhysicalNode{Id=id,SavedPlatformIndex=id});
+                }
+                terrain[id].terrainRegionIds.Add(i);h.PhysicalNodes[id].RegionIds.Add(i);
+            }
+            h.EntryPhysicalId=0;
+            int original=terrain.Count;
+            if(gap==20)
+                Require(!RoomRegionNetworkBuilder.TryConnect(h,terrain,123,3,8,dy=>10f,0,out var blocked)&&
+                    terrain.Count==original&&h.PhysicalNodes.Count==original&&
+                    route.PhysicalPath.Count==0&&h.Links.Count==0,"network failure rollback");
+            Require(RoomRegionNetworkBuilder.TryConnect(h,terrain,123,3,8,dy=>10f,4,out var failure),
+                "network connect: "+failure);
+            int expected=gap==0?1:gap==8?2:3;
+            Require(terrain.Count==expected&&h.PhysicalNodes.Count==expected&&
+                h.Links.Count==expected-1&&route.PhysicalPath.Count==expected,
+                "network physical count");
+            Require(route.PhysicalPath[0]==0&&route.PhysicalPath[expected-1]==(gap==0?0:1),
+                "network route endpoints");
+            foreach(var link in h.Links)Require(!link.BidirectionalVerified,"network coarse verification");
+            if(gap==20)Require(h.PhysicalNodes[2].TransitionConnectionId==0&&
+                h.PhysicalNodes[2].RegionIds.Count==0&&terrain[2].enemyRuleSlots.Count==0,
+                "transition ownership");
+        }
     }
 
     private static void RunCompoundTerrainChecks()
