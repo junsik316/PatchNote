@@ -50,7 +50,7 @@ public partial class RoomMaker
     public bool GraphRouteSpaceLegacyJointFallback = false;
     public bool GraphSharedHubPlanning = true; // legacy Inspector name: shared approach platforms
     [Range(2,3)] public int GraphSharedHubMaxNeighbours = 3;
-    public const int GraphPlacementVersion = 19;
+    public const int GraphPlacementVersion = 20;
     public bool GraphRegionPlanning = true;
     public const int GraphCollisionOptimizationRevision = 3;
 
@@ -1190,6 +1190,8 @@ public partial class RoomMaker
                 p.surfaceOffsets == null || p.surfaceOffsets.Length != p.width)
             { reason = "invalid graph platform"; return false; }
             if (!IsInsideRoom(p)) { reason = "platform out of bounds"; return false; }
+            if(currentGraphReport.RegionAttempt&&!p.terrainRegionIds.Contains(n.Id))
+            {reason="missing logical region membership";return false;}
             if (validated.Add(p) && !CollectInternalArcs(p, new List<JumpArc>()))
             { reason = "internal surface connection failed at " + n.Id; return false; }
             if (n.Role == TerrainNodeRole.Door)
@@ -1246,6 +1248,7 @@ public partial class RoomMaker
         var represented = new HashSet<Platform>();
         foreach(var n in graph.Nodes)represented.Add(shapes[n.Id]);
         int splitRoutes=0;
+        var regionTransitions=new Dictionary<Platform,(int,int)>();
         for (int i = 0; i < physicalRoutes.Count; i++)
         {
             var path = physicalRoutes[i];
@@ -1275,6 +1278,20 @@ public partial class RoomMaker
                     bool correct=splitPrefix&&(j==1||j==2)||splitSuffix&&(j==path.Count-2||j==path.Count-3);
                     if(!correct){reason="invalid connective route order "+i;return false;}
                     represented.Add(p);
+                }
+                else if(currentGraphReport.RegionAttempt&&p.terrainRegionIds.Count>0)
+                {
+                    // A physical transition can belong to both adjacent
+                    // logical regions and be reused by their required routes.
+                    if(next<=0||next>=logical.Count||p.terrainRegionIds.Count!=2||
+                        p.enemyRuleSlots.Count!=0||p.type!=Platform.PlatformType.Normal||
+                        !IsInsideRoom(p)||p.surfaceOffsets==null||p.surfaceOffsets.Length!=p.width||
+                        !p.terrainRegionIds.Contains(logical[next-1])||!p.terrainRegionIds.Contains(logical[next]))
+                    {reason="invalid region transition "+i;return false;}
+                    int a=Mathf.Min(logical[next-1],logical[next]),b=Mathf.Max(logical[next-1],logical[next]);
+                    if(regionTransitions.TryGetValue(p,out var owner)&&(owner.Item1!=a||owner.Item2!=b))
+                    {reason="region transition ownership mismatch";return false;}
+                    regionTransitions[p]=(a,b);represented.Add(p);
                 }
                 else if (!represented.Add(p) || !IsInsideRoom(p) ||
                     p.type != Platform.PlatformType.Normal || p.surfaceOffsets == null ||

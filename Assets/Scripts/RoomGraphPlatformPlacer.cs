@@ -55,6 +55,7 @@ public static partial class RoomGraphPlatformPlacer
         public bool RegionAttempt,RegionSuccess;
         public int RegionLayouts,RegionSweeps,RegionMoves,RegionJunctions,RegionCoarsePassed;
         public long RegionScores;
+        public int RegionConnectorProbes,RegionConnectionFailures,RegionPhysicalPlatforms;
         public bool SharedHubAttempt,SharedHubSuccess;
         public int SharedHubMembers,SharedHubDifficultySpent;
         public int RouteSpaceLayouts,RouteSpaceSweeps,RouteSpaceMoves,RouteSpacePreviews,RouteSpaceLinks,RouteSpacePassed,RouteSpaceRepairs;
