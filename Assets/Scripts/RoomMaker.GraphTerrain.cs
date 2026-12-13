@@ -50,7 +50,7 @@ public partial class RoomMaker
     public bool GraphRouteSpaceLegacyJointFallback = false;
     public bool GraphSharedHubPlanning = true; // legacy Inspector name: shared approach platforms
     [Range(2,3)] public int GraphSharedHubMaxNeighbours = 3;
-    public const int GraphPlacementVersion = 20;
+    public const int GraphPlacementVersion = 21;
     public bool GraphRegionPlanning = true;
     public const int GraphCollisionOptimizationRevision = 3;
 
@@ -1283,10 +1283,10 @@ public partial class RoomMaker
                 {
                     // A physical transition can belong to both adjacent
                     // logical regions and be reused by their required routes.
-                    if(next<=0||next>=logical.Count||p.terrainRegionIds.Count!=2||
+                    if(next<=0||next>=logical.Count||p.terrainRegionIds.Count>2||
                         p.enemyRuleSlots.Count!=0||p.type!=Platform.PlatformType.Normal||
                         !IsInsideRoom(p)||p.surfaceOffsets==null||p.surfaceOffsets.Length!=p.width||
-                        !p.terrainRegionIds.Contains(logical[next-1])||!p.terrainRegionIds.Contains(logical[next]))
+                        p.terrainRegionIds.Exists(id=>id!=logical[next-1]&&id!=logical[next]))
                     {reason="invalid region transition "+i;return false;}
                     int a=Mathf.Min(logical[next-1],logical[next]),b=Mathf.Max(logical[next-1],logical[next]);
                     if(regionTransitions.TryGetValue(p,out var owner)&&(owner.Item1!=a||owner.Item2!=b))
