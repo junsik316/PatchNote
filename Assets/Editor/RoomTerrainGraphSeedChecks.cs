@@ -92,8 +92,48 @@ public static class RoomTerrainGraphSeedChecks
         RunSurfaceWidthChecks();
         RunRegionDemandChecks();
         RunSharedTerrainCandidateChecks();
+        RunPhysicalTerrainChecks();
         RunWorldChecks();
         Debug.Log("[RoomGraphSeedChecks] Passed " + cases + " topology/door/seed cases plus replay checks.");
+    }
+
+    private static void RunPhysicalTerrainChecks()
+    {
+        var hierarchy=new RoomSpatialHierarchy();
+        for(int i=0;i<2;i++)
+        {
+            var r=new RoomSpatialHierarchy.SpatialRegion{Id=i,Role=TerrainNodeRole.Normal,
+                SharedWindowFeasible=true,Demand=new RoomRegionDemand
+                {MinimumWidth=6,MinimumLandingWidth=4,PortLandingWidth=6}};
+            r.Cells.Add(new RectInt(i*4,0,16,12));
+            r.Ports.Add(new RoomSpatialHierarchy.RegionPort{TargetRegionId=1-i});
+            hierarchy.Regions.Add(r);
+        }
+        RoomRegionPortPlanner.Allocate(hierarchy,3);
+        RoomSharedTerrainPlanner.Analyze(hierarchy,3);
+        Require(RoomRegionTerrainBuilder.TryBuild(hierarchy,0,123,3,out var terrain,out var failure),
+            "shared physical build: "+failure);
+        Require(terrain.Count==1&&hierarchy.PhysicalNodes.Count==1&&
+            hierarchy.PhysicalNodes[0].RegionIds.Count==2&&terrain[0].graphNodeId==-1&&
+            hierarchy.EntryPhysicalId==0&&hierarchy.Links.Count==0,"shared physical identity");
+        foreach(var r in hierarchy.Regions)
+            Require(r.PhysicalNodeIds.Count==1&&r.Ports[0].PhysicalNodeIds.Count==1,
+                "shared physical membership");
+        var isolated=new RoomSpatialHierarchy();
+        var region=new RoomSpatialHierarchy.SpatialRegion{Id=0,Role=TerrainNodeRole.Start,
+            SharedWindowFeasible=true,Demand=new RoomRegionDemand
+            {MinimumWidth=10,MinimumLandingWidth=4,PortLandingWidth=6}};
+        region.Cells.Add(new RectInt(0,0,18,8));isolated.Regions.Add(region);
+        Require(RoomRegionTerrainBuilder.TryBuild(isolated,0,123,3,out var single,out failure)&&
+            single.Count==1&&single[0].width>=10,"isolated physical entry");
+        var bad=new RoomSpatialHierarchy();
+        var invalid=new RoomSpatialHierarchy.SpatialRegion{Id=0,Role=TerrainNodeRole.Normal,
+            SharedWindowFeasible=true,Demand=new RoomRegionDemand
+            {MinimumLandingWidth=6,PortLandingWidth=6}};
+        invalid.Cells.Add(new RectInt(0,0,2,2));bad.Regions.Add(invalid);
+        Require(!RoomRegionTerrainBuilder.TryBuild(bad,0,123,3,out var rejected,out failure)&&
+            rejected.Count==0&&bad.PhysicalNodes.Count==0&&bad.EntryPhysicalId==-1,
+            "failed realization must be transactional");
     }
 
     private static void RunSharedTerrainCandidateChecks()
