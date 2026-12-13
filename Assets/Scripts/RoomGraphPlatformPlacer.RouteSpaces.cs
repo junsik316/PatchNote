@@ -380,7 +380,6 @@ public static partial class RoomGraphPlatformPlacer
 
         int RegionConnectorBudget(int a,int b)
         {
-            var ra=terrainRegions[a].Bounds;var rb=terrainRegions[b].Bounds;
             float span=Vector2Int.Distance(shapes[a].position,shapes[b].position);
             int step=Mathf.Max(2,Mathf.FloorToInt(Mathf.Min(reach[rise]*.6f,rise*.65f)));
             // Per-connection spatial budget, independent of legacy bridge cap.
@@ -593,7 +592,8 @@ public static partial class RoomGraphPlatformPlacer
         {
             chain=new List<RoomMaker.Platform>{shapes[a]};
             var from=shapes[a];var to=shapes[b];
-            if(!forceConnector&&CanReach(from,to)&&CanReach(to,from)){chain.Add(to);return true;}
+            if(!forceConnector&&CanReach(from,to)&&CanReach(to,from))
+            {chain.Add(to);terrainRegions[a].Ports[b]=to;terrainRegions[b].Ports[a]=from;return true;}
             if(limit<=0)return false;
             var ra=terrainRegions[a].Bounds;var rb=terrainRegions[b].Bounds;
             int x0=Mathf.Min(ra.xMin,rb.xMin),x1=Mathf.Max(ra.xMax,rb.xMax);
