@@ -15,6 +15,8 @@ public static partial class RoomGraphPlatformPlacer
             public Job Job;
             public Vector2[] Center;
             public float HalfWidth,HalfHeight;
+            public float PreferredLength;
+            public Vector2 StartDirection,EndDirection;
             public readonly List<RectInt> Regions=new List<RectInt>();
         }
         readonly List<RouteSpace> routeSpaces=new List<RouteSpace>();
@@ -47,7 +49,12 @@ public static partial class RoomGraphPlatformPlacer
                 float widest=0;
                 foreach(int id in ids){path.Add(shapes[id]);widest=Mathf.Max(widest,shapes[id].width);}
                 var centerline=PathHints(path,job.Route,variant==0?0:variant);
-                var space=new RouteSpace{Job=job,Center=centerline,
+                float length=0;
+                for(int i=1;i<path.Count;i++)
+                    length+=(path[i-1].width+path[i].width)*.5f+Mathf.Max(body+1,reach[rise]*.37f);
+                var space=new RouteSpace{Job=job,Center=centerline,PreferredLength=length,
+                    StartDirection=(centerline[1]-centerline[0]).normalized,
+                    EndDirection=(centerline[centerline.Length-2]-centerline[centerline.Length-1]).normalized,
                     HalfWidth=widest*.5f+body+Mathf.Max(3,reach[rise]*.27f),
                     HalfHeight=head+Mathf.Max(3,rise*.65f)};
                 routeSpaces.Add(space);
@@ -141,6 +148,18 @@ public static partial class RoomGraphPlatformPlacer
                     // prior. Intermediate nodes stay near their broad lane.
                     if(at>0&&at<ids.Count-1)
                         score+=.10f*Vector2.Distance(p.position,space.Center[at])/Mathf.Max(1,space.HalfWidth);
+                    if(at==0||at==ids.Count-1)
+                    {
+                        int near=at==0?1:ids.Count-2;
+                        Vector2 direction=(Vector2)(shapes[ids[near]].position-p.position);
+                        Vector2 expected=at==0?space.StartDirection:space.EndDirection;
+                        if(direction.sqrMagnitude>.01f&&expected.sqrMagnitude>.01f)
+                            score+=.35f*(1f-Vector2.Dot(direction.normalized,expected));
+                        float length=0;
+                        for(int k=1;k<ids.Count;k++)
+                            length+=Vector2Int.Distance(shapes[ids[k-1]].position,shapes[ids[k]].position);
+                        score+=.25f*Mathf.Abs(length-space.PreferredLength)/Mathf.Max(1,space.PreferredLength);
+                    }
                     continue;
                 }
                 // A foreign solid in another route's interior corridor
