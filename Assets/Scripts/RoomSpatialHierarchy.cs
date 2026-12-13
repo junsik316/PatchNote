@@ -19,6 +19,7 @@ public sealed class RoomSpatialHierarchy
     public int MissingSharedRegions;
     public int UnrelatedOverlapArea;
     public int SelectedLayoutVariant = -1;
+    public int SharedPortPairs, SeparatePortPairs, UnresolvedPortPairs;
 
     [Serializable]
     public sealed class SpatialRoute
@@ -69,11 +70,16 @@ public sealed class RoomSpatialHierarchy
         public bool IsCombat => EncounterSlots.Count > 0;
     }
 
+    public enum PortKind { Unresolved, SharedLanding, SeparateLanding }
+
     [Serializable]
     public sealed class RegionPort
     {
         public int TargetRegionId;
         public RectInt LandingArea;
+        public PortKind Kind;
+        public int ConnectionId = -1;
+        public bool ReusesLandingSpace;
         public Vector2 ApproachDirection;
         public List<int> PhysicalNodeIds = new List<int>();
     }
