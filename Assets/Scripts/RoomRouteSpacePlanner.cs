@@ -17,6 +17,10 @@ public static class RoomRouteSpacePlanner
             if(r.Demand==null)throw new InvalidOperationException("Calculate region demands first.");
             regions.Add(r.Id,r);
         }
+        hierarchy.Overlaps.Clear();
+        hierarchy.MissingSharedRegions=0;
+        hierarchy.UnrelatedOverlapArea=0;
+        hierarchy.SelectedLayoutVariant=-1;
         float gap=Mathf.Max(2f,safeReach*.35f);
         float rise=Mathf.Max(1,safeRise);
         var positions=new Dictionary<int,Vector2>();
@@ -110,6 +114,7 @@ public static class RoomRouteSpacePlanner
         foreach(var region in hierarchy.Regions)
         {
             region.Cells.Clear();
+            region.SharedWindowFeasible=false;
             if(region.RouteIds.Count==0)
                 region.Cells.Add(Centered(positions.TryGetValue(region.Id,out var p)?p:Vector2.zero,
                     region.Demand.PreferredWidth,region.Demand.PreferredHeight));
