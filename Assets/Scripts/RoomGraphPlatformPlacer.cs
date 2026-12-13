@@ -49,6 +49,8 @@ public static class RoomGraphPlatformPlacer
         public string SplitShape="none",AttemptFailure;
         public int SplitLinkChecks,AttemptChecks,AttemptBudget;
         public long SplitForwardProbes;
+        public int SplitRelaxations,SplitPreviewLayouts,SplitPreviewLinks,SplitPreviewPassed;
+        public long SplitPreviewTicks;
         public int AnchorSpaceStage,AnchorSpaceEvaluations,AnchorSpaceMoves;
         public long AnchorSpaceProbes;
         public int AnchorSpaceBeforeAssigned,AnchorSpaceAfterAssigned,AnchorSpaceDemands;
@@ -82,11 +84,12 @@ public static class RoomGraphPlatformPlacer
         Action<RoomMaker.Platform> undo,Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,
         Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,
         int ownerPasses,int ownerChecks,int flexibleStage,int anchorSpaceStage,int anchorSpacePasses,
-        int splitStage,int splitNode,Func<RoomMaker.Platform,bool> inside,out int checks,
+        int splitStage,int splitNode,Func<RoomMaker.Platform,bool> inside,
+        Func<List<RoomMaker.Platform>,List<(RoomMaker.Platform,RoomMaker.Platform)>,bool[]> preview,out int checks,
         out List<List<RoomMaker.Platform>> physicalRoutes,out string failure)
     {
         var s=new Search(graph,shapes,rootX,originY,minBottom,doorSpacing,safeRise,
-            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks,ownerPasses,ownerChecks,flexibleStage,anchorSpaceStage,anchorSpacePasses,splitStage,splitNode,inside);
+            bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks,ownerPasses,ownerChecks,flexibleStage,anchorSpaceStage,anchorSpacePasses,splitStage,splitNode,inside,preview);
         bool ok=s.Run();
         if(ok)s.CompleteSplitRoutes();
         checks=s.Checks;physicalRoutes=s.Routes;failure=s.Failure;
@@ -111,6 +114,8 @@ public static class RoomGraphPlatformPlacer
         int DeckId=>g.Nodes.Count+1;
         bool HasSplit=>splitStage>0&&splitNode>=0;
         readonly Func<RoomMaker.Platform,bool> inside;
+        readonly Func<List<RoomMaker.Platform>,List<(RoomMaker.Platform,RoomMaker.Platform)>,bool[]> preview;
+        readonly Dictionary<int,int> splitPressure=new Dictionary<int,int>();
         readonly Dictionary<TerrainGraphRoute,Vector2?[]> approachGoals=new Dictionary<TerrainGraphRoute,Vector2?[]>();
         readonly Dictionary<int,RoomMaker.Platform> spaceBridges=new Dictionary<int,RoomMaker.Platform>();
         readonly Func<int> arcMark;
@@ -167,7 +172,8 @@ public static class RoomGraphPlatformPlacer
             Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,bool useReservations,float reservationPenalty,bool capture,Report report,Func<List<Vector2[]>> captureJumps,
             Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,
             int ownerPasses,int ownerChecks,int flexibleStage,int anchorSpaceStage,int anchorSpacePasses,
-            int splitStage,int splitNode,Func<RoomMaker.Platform,bool> inside)
+            int splitStage,int splitNode,Func<RoomMaker.Platform,bool> inside,
+            Func<List<RoomMaker.Platform>,List<(RoomMaker.Platform,RoomMaker.Platform)>,bool[]> preview)
         {
             g=graph;this.shapes=shapes;this.rootX=rootX;this.originY=originY;this.minBottom=minBottom;
             this.doorSpacing=doorSpacing;this.rise=rise;this.body=body;this.head=head;
@@ -176,7 +182,7 @@ public static class RoomGraphPlatformPlacer
             this.recoveryPasses=recoveryPasses;this.recoveryChecks=recoveryChecks;
             this.ownerPasses=ownerPasses;this.ownerChecks=ownerChecks;this.flexibleStage=flexibleStage;
             this.anchorSpaceStage=anchorSpaceStage;this.anchorSpacePasses=anchorSpacePasses;this.inside=inside;
-            this.splitStage=splitStage;this.splitNode=splitNode;
+            this.splitStage=splitStage;this.splitNode=splitNode;this.preview=preview;
             this.accept=accept;this.undo=undo;this.connect=connect;this.relaxIterations=relaxIterations;
             this.useReservations=useReservations;this.reservationPenalty=reservationPenalty;
             this.capture=capture;this.report=report;this.captureJumps=captureJumps;
@@ -323,13 +329,16 @@ public static class RoomGraphPlatformPlacer
             });
         }
 
-        void Relax(List<int> anchors)
+        bool Compound(int id)=>HasSplit&&(id==splitNode||id==WingId||id==DeckId);
+
+        void Relax(List<int> anchors,bool fixedCompound=false)
         {
             var initial=(Vector2[])hints.Clone();
             var force=new Vector2[hints.Length];
             // Node widths and route lengths differ. Shape hints are a soft
             // prior; per-segment reach, clearance and door spacing dominate.
-            for(int pass=0;pass<relaxIterations;pass++)
+            int iterations=fixedCompound?Mathf.Min(24,relaxIterations):relaxIterations;
+            for(int pass=0;pass<iterations;pass++)
             {
                 Array.Clear(force,0,force.Length);
                 foreach(int id in anchors)force[id]=(initial[id]-hints[id])*.035f;
@@ -364,6 +373,7 @@ public static class RoomGraphPlatformPlacer
                 for(int j=i+1;j<anchors.Count;j++)
                 {
                     int a=anchors[i],b=anchors[j];
+                    if(fixedCompound&&Compound(a)&&Compound(b))continue;
                     Vector2 d=hints[b]-hints[a];
                     float len=d.magnitude;
                     Vector2 dir=len>.001f?d/len:Vector2.right;
@@ -380,8 +390,9 @@ public static class RoomGraphPlatformPlacer
                     }
                     force[a]-=push;force[b]+=push;
                 }
-                float damping=Mathf.Lerp(.85f,.28f,pass/(float)Mathf.Max(1,relaxIterations-1));
-                foreach(int id in anchors)hints[id]+=Vector2.ClampMagnitude(force[id],Mathf.Max(2,rise))*damping;
+                float damping=Mathf.Lerp(.85f,.28f,pass/(float)Mathf.Max(1,iterations-1));
+                foreach(int id in anchors)
+                    if(!fixedCompound||!Compound(id))hints[id]+=Vector2.ClampMagnitude(force[id],Mathf.Max(2,rise))*damping;
             }
         }
 
@@ -424,7 +435,7 @@ public static class RoomGraphPlatformPlacer
             }
             if(HasSplit&&!PrepareSplit(anchors))
             {Failure="no valid connective bridge layout";return false;}
-            if(anchorSpaceStage>0||HasSplit)OptimizeAnchorSpace(anchors);
+            if(anchorSpaceStage>0&&!HasSplit)OptimizeAnchorSpace(anchors);
             UpdateRingCenter();
             foreach(int id in anchors)
             {
@@ -468,7 +479,7 @@ public static class RoomGraphPlatformPlacer
 
         // Balanced assignment by relative approach distance in both axes.
         // The original route objects are never edited.
-        void AssignSplitJobs(List<SplitIncident> incident)
+        void AssignSplitJobs(List<SplitIncident> incident,int keep)
         {
             Vector2 root=shapes[splitNode].position,wing=shapes[WingId].position;
             float Cost(SplitIncident entry)
@@ -482,7 +493,6 @@ public static class RoomGraphPlatformPlacer
                 int c=Cost(a).CompareTo(Cost(b));
                 return c!=0?c:a.Job.Id.CompareTo(b.Job.Id);
             });
-            int keep=(incident.Count+1)/2;
             for(int i=0;i<incident.Count;i++)
             {
                 var entry=incident[i];
@@ -492,20 +502,124 @@ public static class RoomGraphPlatformPlacer
 
         // 0: flat walking deck. 1: staggered three-level jump bridge.
         // 2: separated same-height deck. Solid gaps retain approach lanes.
-        void PositionSplit(Vector2Int center,int sign,int form,int elevation)
+        void PositionSplit(Vector2Int center,int sign,int form,int elevation,int variant)
         {
             var root=shapes[splitNode];var wing=shapes[WingId];var deck=shapes[DeckId];
             int clearance=Mathf.CeilToInt(body*.5f)+1;
             int spacing=form==0?0:form==1?clearance:clearance+Mathf.Max(1,Mathf.RoundToInt(reach[rise]*.20f));
-            int dy=form==1?elevation*Mathf.Max(1,Mathf.RoundToInt(rise*.45f)):0;
+            int dy=form==1?elevation*Mathf.Max(1,Mathf.RoundToInt(rise*(variant==0?.35f:.65f))):0;
+            if(form!=0&&variant>0)spacing+=Mathf.Max(1,Mathf.RoundToInt(reach[rise]*.12f));
             int left=center.x-(root.width+deck.width+wing.width+2*spacing)/2;
             var first=sign>0?root:wing;
             var last=sign>0?wing:root;
             first.position=new Vector2Int(left+first.width/2,center.y-dy);
             left+=first.width+spacing;
-            deck.position=new Vector2Int(left+deck.width/2,center.y);
+            deck.position=new Vector2Int(left+deck.width/2,center.y+(form==1&&variant>0?elevation:0));
             left+=deck.width+spacing;
             last.position=new Vector2Int(left+last.width/2,center.y+dy);
+        }
+
+        sealed class SplitLayout
+        {
+            public Vector2Int[] Positions;
+            public TerrainGraphRoute[] Routes;
+            public SpaceEvaluation Evaluation;
+            public int Form,Keep;
+            public float Score;
+        }
+
+        // Re-seed the original non-compound anchors relative to their newly
+        // assigned endpoints, then solve the entire layout against those
+        // endpoints and all three fixed bridge pieces.
+        void RelaxSplitLayout(List<int> anchors,List<SplitIncident> incident,Vector2Int[] original)
+        {
+            foreach(var entry in incident)
+            {
+                int target=entry.Job.Route.NodeIds[entry.End];
+                Vector2Int shift=shapes[target].position-original[splitNode];
+                shapes[entry.Other].position=original[entry.Other]+shift;
+            }
+            foreach(int id in anchors)hints[id]=shapes[id].position;
+            Relax(anchors,true);
+            report.SplitRelaxations++;
+            foreach(int id in anchors)
+                if(!Compound(id))shapes[id].position=new Vector2Int(Mathf.RoundToInt(hints[id].x),Mathf.RoundToInt(hints[id].y));
+            // Rounding correction moves the free anchor, never the bridge.
+            for(int pass=0;pass<12;pass++)
+            {
+                bool changed=false;
+                for(int i=0;i<anchors.Count;i++)
+                for(int j=i+1;j<anchors.Count;j++)
+                {
+                    int a=anchors[i],b=anchors[j];
+                    if(Compound(a)&&Compound(b))continue;
+                    var p=shapes[a];var q=shapes[b];
+                    bool doors=p.type==RoomMaker.Platform.PlatformType.Door&&q.type==RoomMaker.Platform.PlatformType.Door;
+                    if(!Crowded(p,q)&&!Crowded(q,p)&&(!doors||Vector2Int.Distance(p.position,q.position)>=doorSpacing))continue;
+                    Vector2 d=(Vector2)(q.position-p.position);
+                    Vector2 dir=d.sqrMagnitude>.01f?d.normalized:Vector2.right;
+                    var shift=new Vector2Int(Mathf.RoundToInt(dir.x*2),Mathf.RoundToInt(dir.y*2));
+                    if(!Compound(a))p.position-=shift;
+                    if(!Compound(b))q.position+=shift;
+                    changed=true;
+                }
+                if(!changed)break;
+            }
+        }
+
+        void RestoreSplitLayout(SplitLayout layout,List<int> anchors)
+        {
+            foreach(int id in anchors)shapes[id].position=layout.Positions[id];
+            for(int i=0;i<jobs.Count;i++)jobs[i].Route=layout.Routes[i];
+        }
+
+        // Exact current-geometry jump checks on a small shortlist. All
+        // allocated first landings coexist during the preview; no geometry
+        // or protected arcs are committed by the callback.
+        bool PreviewSplitLayout(SplitLayout layout,List<int> anchors,out int passed,out int total,out Dictionary<int,int> pressure)
+        {
+            RestoreSplitLayout(layout,anchors);
+            var geometry=new List<RoomMaker.Platform>();
+            foreach(int id in anchors)geometry.Add(shapes[id]);
+            var links=new List<(RoomMaker.Platform,RoomMaker.Platform)>();
+            var owners=new List<int>();
+            links.Add((shapes[splitNode],shapes[DeckId]));owners.Add(-1);
+            links.Add((shapes[DeckId],shapes[WingId]));owners.Add(-1);
+            var old=new Dictionary<RoomMaker.Platform,Vector2Int>();
+            pressure=new Dictionary<int,int>();
+            foreach(var choice in layout.Evaluation.Choices)
+            {
+                var d=choice.Demand;var ids=d.Job.Route.NodeIds;int last=ids.Count-1;
+                var source=shapes[ids[d.End==0?0:last]];
+                var other=shapes[ids[d.End==0?last:0]];
+                if(d.Direct){links.Add((source,other));owners.Add(d.Job.Id);continue;}
+                if(choice.Option==null){pressure[d.Job.Id]=100;continue;}
+                var p=last==1?spaceBridges[d.Job.Id]:shapes[ids[d.End==0?1:last-1]];
+                if(!old.ContainsKey(p)){old.Add(p,p.position);geometry.Add(p);}
+                p.position=choice.Option.Position;
+                links.Add((source,p));owners.Add(d.Job.Id);
+                if(d.Both){links.Add((p,other));owners.Add(d.Job.Id);}
+                int free=Mathf.Min(20,choice.Free);
+                pressure.TryGetValue(d.Job.Id,out int prev);
+                pressure[d.Job.Id]=Mathf.Max(prev,20-free);
+            }
+            long stamp=Stopwatch.GetTimestamp();
+            bool[] result;
+            try{result=preview(geometry,links);}
+            finally
+            {
+                foreach(var kv in old)kv.Key.position=kv.Value;
+                report.SplitPreviewTicks+=Stopwatch.GetTimestamp()-stamp;
+            }
+            report.SplitPreviewLayouts++;
+            total=links.Count-2;passed=0;
+            report.SplitPreviewLinks+=links.Count;
+            for(int i=0;i<result.Length;i++)
+            {
+                if(result[i]){report.SplitPreviewPassed++;if(i>=2)passed++;}
+                else if(i>=2){pressure.TryGetValue(owners[i],out int prev);pressure[owners[i]]=prev+40;}
+            }
+            return result.Length==links.Count&&result[0]&&result[1];
         }
 
         bool PrepareSplit(List<int> anchors)
@@ -526,40 +640,71 @@ public static class RoomGraphPlatformPlacer
             var original=new Vector2Int[shapes.Length];
             foreach(int id in anchors)original[id]=id==WingId||id==DeckId?origin:shapes[id].position;
             var root=shapes[splitNode];var wing=shapes[WingId];var deck=shapes[DeckId];
-            int half=(root.width+wing.width+deck.width)/2;
-            int step=Mathf.Max(3,rise);
-            int[] xs={0,-step,step,-half,half};
-            int[] ys={0,-step,step};
-            SpaceEvaluation best=null;int bestSign=0,bestForm=0,bestElevation=1;
-            float bestScore=float.NegativeInfinity;
-            Vector2Int chosen=origin;
-            // 4 geometries (flat, rise, fall, segmented) * 2 orientations
-            // * 15 translations = at most 120 inexpensive layout trials.
+            int balanced=(incident.Count+1)/2;
+            var shortlist=new List<SplitLayout>();
+            // At most 24 full relaxations: four forms, two orientations,
+            // three allocations. Alternate relative gaps/heights by attempt.
             foreach(int form in new[]{0,1,2})
             foreach(int elevation in form==1?new[]{1,-1}:new[]{1})
             foreach(int sign in new[]{1,-1})
-            foreach(int y in ys)
-            foreach(int x in xs)
+            for(int keep=Mathf.Max(2,balanced-1);keep<=Mathf.Min(incident.Count-2,balanced+1);keep++)
             {
-                var center=origin+new Vector2Int(x,y);
-                PositionSplit(center,sign,form,elevation);
+                foreach(int id in anchors)shapes[id].position=original[id];
+                PositionSplit(origin,sign,form,elevation,(splitStage-1)%2);
                 report.SplitLayouts++;
-                if(!AnchorLayoutFits(anchors))continue;
                 if(form!=0&&(!CanReach(root,deck)||!CanReach(deck,wing)))continue;
-                AssignSplitJobs(incident);
+                AssignSplitJobs(incident,keep);
+                RelaxSplitLayout(anchors,incident,original);
+                if(!AnchorLayoutFits(anchors))continue;
                 var trial=EvaluateAnchorSpace(anchors,original);
-                // Prefer available entrances over mere shape diversity.
-                // A tiny tie preference favors the simpler walking deck.
-                float score=trial.Score-(form==0?0f:.015f);
-                if(best!=null&&score<=bestScore+.0001f)continue;
-                best=trial;bestScore=score;bestSign=sign;bestForm=form;bestElevation=elevation;chosen=center;
+                float imbalance=Mathf.Abs(keep/(float)Mathf.Max(1,root.width)-(incident.Count-keep)/(float)Mathf.Max(1,wing.width));
+                float score=trial.Score-.15f*imbalance-(form==0?0f:.015f);
+                var layout=new SplitLayout{Positions=new Vector2Int[shapes.Length],
+                    Routes=new TerrainGraphRoute[jobs.Count],Evaluation=trial,Form=form,Keep=keep,Score=score};
+                foreach(int id in anchors)layout.Positions[id]=shapes[id].position;
+                for(int i=0;i<jobs.Count;i++)layout.Routes[i]=jobs[i].Route;
+                int at=shortlist.FindIndex(x=>score>x.Score+.0001f);
+                if(at<0)shortlist.Add(layout);else shortlist.Insert(at,layout);
+                if(shortlist.Count>4)shortlist.RemoveAt(shortlist.Count-1);
             }
-            if(best==null)return false;
-            PositionSplit(chosen,bestSign,bestForm,bestElevation);
-            AssignSplitJobs(incident);
-            report.SplitShape=bestForm==0?"flat":bestForm==1?"staggered":"segmented";
-            report.SplitWingRoutes=incident.Count/2;
-            report.JobFailures.Add($"connective bridge node={splitNode} degree={incident.Count} form={report.SplitShape} external root={incident.Count-report.SplitWingRoutes} wing={report.SplitWingRoutes} root={root.position} deck={deck.position} wingPosition={wing.position} deckWidth={deck.width} layoutScore={bestScore:F3} assigned={best.Assigned}/{best.Demands}");
+            SplitLayout best=null;float bestScore=float.NegativeInfinity;
+            int bestPassed=0,bestTotal=0;
+            foreach(var layout in shortlist)
+            {
+                bool internalOK=PreviewSplitLayout(layout,anchors,out int passed,out int total,out var pressure);
+                report.JobFailures.Add($"split preview form={layout.Form} root={layout.Keep} wing={incident.Count-layout.Keep} internal={internalOK} external={passed}/{total} score={layout.Score:F3}");
+                if(!internalOK)continue;
+                // Count verified links, not only the fraction of the
+                // subset for which approximate landings were allocated.
+                float score=layout.Score+4f*passed/Mathf.Max(1,layout.Evaluation.Demands*2);
+                if(best!=null&&score<=bestScore+.0001f)continue;
+                best=layout;bestScore=score;bestPassed=passed;bestTotal=total;
+                splitPressure.Clear();foreach(var kv in pressure)splitPressure.Add(kv.Key,kv.Value);
+            }
+            if(best==null){report.JobFailures.Add("split preview: no valid internal bridge in shortlist");return false;}
+            RestoreSplitLayout(best,anchors);
+            UpdateRingCenter();
+            foreach(var kv in best.Evaluation.Goals)approachGoals.Add(kv.Key,kv.Value);
+            report.AnchorSpaceBeforeScore=best.Evaluation.Score;report.AnchorSpaceAfterScore=best.Evaluation.Score;
+            report.AnchorSpaceBeforeAssigned=best.Evaluation.Assigned;report.AnchorSpaceAfterAssigned=best.Evaluation.Assigned;
+            report.AnchorSpaceDemands=best.Evaluation.Demands;
+            report.SplitShape=best.Form==0?"flat":best.Form==1?"staggered":"segmented";
+            report.SplitWingRoutes=incident.Count-best.Keep;
+            report.JobFailures.Add($"connective bridge node={splitNode} form={report.SplitShape} external root={best.Keep} wing={report.SplitWingRoutes} root={root.position} deck={deck.position} wingPosition={wing.position} preview={bestPassed}/{bestTotal} score={bestScore:F3}");
+            // Route assembly currently appends segments in order. Reorder
+            // only if every logical route is represented by a single job.
+            var seen=new HashSet<int>();bool single=true;
+            foreach(var job in jobs)if(!seen.Add(job.RouteIndex)){single=false;break;}
+            if(single)jobs.Sort((a,b)=>
+            {
+                int c=(b.Route.Kind==TerrainRouteKind.Chord).CompareTo(a.Route.Kind==TerrainRouteKind.Chord);
+                if(c!=0)return c;
+                splitPressure.TryGetValue(a.Id,out int pa);splitPressure.TryGetValue(b.Id,out int pb);
+                c=pb.CompareTo(pa);return c!=0?c:a.Id.CompareTo(b.Id);
+            });
+            report.JobFailures.Add("split job order="+string.Join(",",jobs.ConvertAll(j=>j.Id)));
+            foreach(var p in spaceBridges.Values)surfaces.Remove(p);
+            spaceBridges.Clear();
             return true;
         }
 
@@ -603,8 +748,15 @@ public static class RoomGraphPlatformPlacer
             public bool Both,Direct;
             public readonly List<SpaceOption> Options=new List<SpaceOption>();
         }
+        sealed class SpaceChoice
+        {
+            public SpaceDemand Demand;
+            public SpaceOption Option;
+            public int Free;
+        }
         sealed class SpaceEvaluation
         {
+            public readonly List<SpaceChoice> Choices=new List<SpaceChoice>();
             public float Score;
             public int Assigned,Demands;
             public readonly Dictionary<TerrainGraphRoute,Vector2?[]> Goals=new Dictionary<TerrainGraphRoute,Vector2?[]>();
@@ -726,12 +878,6 @@ public static class RoomGraphPlatformPlacer
                     float angle=v.sqrMagnitude>.01f&&expected.sqrMagnitude>.01f?
                         1f-Vector2.Dot(v.normalized,expected.normalized):0f;
                     float cost=Vector2.Distance(position,desired)/Mathf.Max(1,side+extra)+angle*.35f;
-                    if(HasSplit&&last>=3)
-                    {
-                        int nextIndex=end==0?2:last-2;
-                        float forward=ForwardSpace(p,shapes[ids[nextIndex]],opposite,goals[nextIndex],anchors,last==3);
-                        cost+=(1f-forward)*.75f;
-                    }
                     demand.Options.Add(new SpaceOption{Position=position,Footprint=SpaceFootprint(p),Cost=cost});
                 }
             }
@@ -741,6 +887,25 @@ public static class RoomGraphPlatformPlacer
                 int c=a.Cost.CompareTo(b.Cost);if(c!=0)return c;
                 c=a.Position.x.CompareTo(b.Position.x);return c!=0?c:a.Position.y.CompareTo(b.Position.y);
             });
+            if(HasSplit&&last>=3)
+            {
+                // Only four cheapest first landings receive the expensive
+                // second-landing probe. Retain only these candidates for
+                // split scoring so unprobed options cannot win unfairly.
+                if(demand.Options.Count>4)demand.Options.RemoveRange(4,demand.Options.Count-4);
+                int nextIndex=end==0?2:last-2;
+                try
+                {
+                    foreach(var option in demand.Options)
+                    {
+                        p.position=option.Position;
+                        float forward=ForwardSpace(p,shapes[ids[nextIndex]],opposite,goals[nextIndex],anchors,last==3);
+                        option.Cost+=(1f-forward)*.75f;
+                    }
+                }
+                finally{p.position=original;}
+                demand.Options.Sort((a,b)=>{int c=a.Cost.CompareTo(b.Cost);if(c!=0)return c;c=a.Position.x.CompareTo(b.Position.x);return c!=0?c:a.Position.y.CompareTo(b.Position.y);});
+            }
             return demand;
         }
 
@@ -793,6 +958,7 @@ public static class RoomGraphPlatformPlacer
                 float f=demand.Direct?1f:Mathf.Clamp01(free/5f);
                 sum+=f;min=Mathf.Min(min,f);
                 if(demand.Direct||selected!=null)eval.Assigned++;
+                if(HasSplit)eval.Choices.Add(new SpaceChoice{Demand=demand,Option=selected,Free=free});
                 if(selected==null)continue;
                 occupied.Add(selected.Footprint);
                 assignedCost+=selected.Cost;
@@ -1058,6 +1224,9 @@ public static class RoomGraphPlatformPlacer
                 recoveryPass++;
                 if(guided){ownerPass++;report.OwnerGuidedRollbacks++;}
                 int target=guided?blockerOrder:Mathf.Max(0,i-recoveryPass);
+                // In a bounded split attempt spend the single recovery on
+                // the actual prior blocker, if present, not just its neighbor.
+                if(HasSplit&&!guided&&blockerOrder>=0)target=blockerOrder;
                 for(int k=i;k>=target;k--)
                 {
                     var oldJob=jobs[k];var old=checkpoints[k];
@@ -1207,8 +1376,10 @@ public static class RoomGraphPlatformPlacer
         int JobWeight(Job job)
         {
             int edges=job.Route.NodeIds.Count-1;
-            return Mathf.Max(1,edges)*(job.Route.Kind==TerrainRouteKind.Chord?3:
+            int weight=Mathf.Max(1,edges)*(job.Route.Kind==TerrainRouteKind.Chord?3:
                 job.Route.Kind==TerrainRouteKind.Ring?2:1);
+            if(HasSplit&&splitPressure.TryGetValue(job.Id,out int pressure))weight+=Mathf.Clamp(pressure/20,0,4);
+            return weight;
         }
 
         bool ConnectRoute(Job job,int order,int bridgeLimit,out List<RoomMaker.Platform> path)
@@ -1218,7 +1389,8 @@ public static class RoomGraphPlatformPlacer
             int mark=placed.Count, available=budget-Checks, weight=0;
             for(int i=order;i<jobs.Count;i++)weight+=JobWeight(jobs[i]);
             int local=Mathf.Min(available,Mathf.Max(64,available*JobWeight(job)/Mathf.Max(1,weight)));
-            if(flexibleStage>0)local=Mathf.Min(available,local+Mathf.Min(local/2,available-local));
+            if(flexibleStage>0&&!HasSplit)local=Mathf.Min(available,local+Mathf.Min(local/2,available-local));
+            if(HasSplit&&order==jobs.Count-1)local=available;
             int end=Mathf.Min(budget,Checks+local);
             int baseExtra=0;
             var first=shapes[route.NodeIds[0]];var last=shapes[route.NodeIds[route.NodeIds.Count-1]];

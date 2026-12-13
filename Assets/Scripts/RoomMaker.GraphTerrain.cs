@@ -42,7 +42,7 @@ public partial class RoomMaker
     [Min(100)] public int GraphSplitPlacementChecks = 1200;
     [Range(0,2)] public int GraphSplitRecoveryPasses = 1;
     [Min(0)] public int GraphSplitRecoveryChecks = 300;
-    public const int GraphPlacementVersion = 13;
+    public const int GraphPlacementVersion = 14;
     public const int GraphCollisionOptimizationRevision = 3;
 
     // Physics-only templates, scoped to one generation attempt. They can
@@ -496,7 +496,7 @@ public partial class RoomMaker
                 Mathf.Clamp(splitStage>0?GraphSplitRecoveryChecks:GraphRouteRecoveryChecks,0,20000),
                 ownerRecovery&&splitStage==0?Mathf.Clamp(GraphProtectedOwnerPasses,0,3):0,
                 Mathf.Clamp(GraphProtectedOwnerChecks,0,20000),flexibleStage,anchorSpaceStage,
-                Mathf.Clamp(GraphAnchorSpacePasses,1,3),splitStage,splitNode,IsInsideRoom,out checks,
+                Mathf.Clamp(GraphAnchorSpacePasses,1,3),splitStage,splitNode,IsInsideRoom,PreviewGraphSplitLinks,out checks,
                 out physicalRoutes, out placementReason);
             }
             finally { graphCollision=null; }
@@ -920,6 +920,45 @@ public partial class RoomMaker
         bool parts=(a.connectivePart==2&&(b.connectivePart==1||b.connectivePart==3))||
             (b.connectivePart==2&&(a.connectivePart==1||a.connectivePart==3));
         return parts&&(a.Bounds.xMax==b.Bounds.xMin||b.Bounds.xMax==a.Bounds.xMin);
+    }
+
+    // Preview only: the caller has not committed any platforms. Register
+    // the candidate solids together, without changing reachable platforms,
+    // protected arcs, route markers or encounter data. Always undo the index
+    // in reverse order, before the caller restores temporary positions.
+    private bool[] PreviewGraphSplitLinks(List<Platform> geometry,List<(Platform,Platform)> links)
+    {
+        var result=new bool[links.Count];
+        if(platforms.Count!=0||protectedJumps.Count!=0)return result;
+        int count=0;
+        try
+        {
+            foreach(var p in geometry)
+            {
+                platforms.Add(p);count++;
+                IndexPlatform(p,1);
+            }
+            for(int i=0;i<links.Count;i++)
+            {
+                var a=links[i].Item1;var b=links[i].Item2;
+                if(IsConnectiveSeam(a,b))
+                {
+                    float feet=a.position.y+1f+CollisionMargin;
+                    var walk=Rect.MinMaxRect(Mathf.Min(a.Bounds.xMin,b.Bounds.xMin),feet,
+                        Mathf.Max(a.Bounds.xMax,b.Bounds.xMax),feet+PlayerHeight);
+                    bool clear=movement.walkSpeed>0f&&walk.xMin>=1&&walk.xMax<=Mapsize.x-1&&
+                        walk.yMin>=floorTileY+1&&walk.yMax<=Mapsize.y-2;
+                    foreach(var p in platforms)if(clear&&IntersectsPlatform(walk,p)){clear=false;break;}
+                    result[i]=clear;
+                }
+                else result[i]=TryFindJump(a,b,out _)&&TryFindJump(b,a,out _);
+            }
+            return result;
+        }
+        finally
+        {
+            for(int i=count-1;i>=0;i--){IndexPlatform(geometry[i],-1);platforms.RemoveAt(platforms.Count-1);}
+        }
     }
 
     private bool ValidateConnectiveBridge(Platform root,Platform wing,Platform deck)

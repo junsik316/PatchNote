@@ -478,3 +478,9 @@
 ### v8.5
 - [x] v8.4 replay 0/5. Improve physical split bridge form selection, 2D allocation, bounded forward evaluation, early split after first failure, retain v8.3 fallback sequence, per-attempt diagnostics.
 - [ ] Replay v8.3 baseline early vs late with same settings; compare selected geometry, failed phase, recovery and time. Full 1000 regression and new high-degree samples; validate physical bridge traversal and tile rendering. Targets 1000/1000, mean <=250ms, P99 <=3s, max <=5s are not yet demonstrated.
+
+### v8.6
+- [x] Joint physical split and outer-anchor relaxation; bounded uneven distribution; actual collision-aware shortlist preview; pressure-based route order and budget; attempt timings.
+- [ ] Unity compile and replay 5 v8.3 failures with and without snapshots. Run 1000-room regression and compare total/anchor/preview/jump timings, success counts and bridge rendering/traversal. No empirical performance gain established yet.
+
+- [x] Consolidate room placement diagnostics: retire v7/v8–v8.2 legacy comparisons and baselines, retain v8.3 replay and current regression, add latest replay without snapshots. Historical JSON and graph seed checks untouched.
