@@ -37,6 +37,10 @@ public partial class RoomMaker : MonoBehaviour
         // Logical node identity and local top offsets (zero or negative).
         // Legacy platforms have no profile and keep their original geometry.
         public int graphNodeId = -1;
+        // Additional logical nodes represented by this physical platform.
+        public List<int> sharedGraphNodeIds = new List<int>();
+        public int sharedDifficultySpent;
+        public bool RepresentsGraphNode(int id) => graphNodeId == id || sharedGraphNodeIds.Contains(id);
         // Positive logical node ID + 1; 0 is ordinary terrain.
         // 1=root, 2=permanent deck, 3=physical wing. Saved across visits.
         public int connectiveGroup;
@@ -2413,6 +2417,8 @@ public partial class RoomMaker : MonoBehaviour
             Platform copy = new Platform(p.position, p.width, p.type,
                 p.thickness, p.shape, p.noiseSeed);
             copy.graphNodeId = p.graphNodeId;
+            copy.sharedGraphNodeIds = new List<int>(p.sharedGraphNodeIds ?? new List<int>());
+            copy.sharedDifficultySpent = p.sharedDifficultySpent;
             copy.connectiveGroup = p.connectiveGroup;
             copy.connectivePart = p.connectivePart;
             copy.generatedBlockKind = p.generatedBlockKind;
@@ -2442,6 +2448,8 @@ public partial class RoomMaker : MonoBehaviour
             Platform copy = new Platform(saved.position, saved.width,
                 saved.type, saved.thickness, saved.shape, saved.noiseSeed);
             copy.graphNodeId = saved.graphNodeId;
+            copy.sharedGraphNodeIds = new List<int>(saved.sharedGraphNodeIds ?? new List<int>());
+            copy.sharedDifficultySpent = saved.sharedDifficultySpent;
             copy.connectiveGroup = saved.connectiveGroup;
             copy.connectivePart = saved.connectivePart;
             copy.generatedBlockKind = saved.generatedBlockKind;
