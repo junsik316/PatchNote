@@ -52,6 +52,9 @@ public static partial class RoomGraphPlatformPlacer
         public int SplitRelaxations,SplitPreviewLayouts,SplitPreviewLinks,SplitPreviewPassed;
         public long SplitPreviewTicks;
         public bool RouteSpaceAttempt,RouteSpaceSuccess;
+        public bool RegionAttempt,RegionSuccess;
+        public int RegionLayouts,RegionSweeps,RegionMoves,RegionJunctions,RegionCoarsePassed;
+        public long RegionScores;
         public bool SharedHubAttempt,SharedHubSuccess;
         public int SharedHubMembers,SharedHubDifficultySpent;
         public int RouteSpaceLayouts,RouteSpaceSweeps,RouteSpaceMoves,RouteSpacePreviews,RouteSpaceLinks,RouteSpacePassed,RouteSpaceRepairs;
@@ -99,7 +102,7 @@ public static partial class RoomGraphPlatformPlacer
     {
         var s=new Search(graph,shapes,rootX,originY,minBottom,doorSpacing,safeRise,
             bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks,ownerPasses,ownerChecks,flexibleStage,anchorSpaceStage,anchorSpacePasses,splitStage,splitNode,inside,jointEntrances,preview);
-        bool ok=routeSpaces?s.RunRouteSpaces():s.Run();
+        bool ok=report.RegionAttempt?s.RunRegionPlan():routeSpaces?s.RunRouteSpaces():s.Run();
         if(ok)s.CompleteSplitRoutes();
         checks=s.Checks;physicalRoutes=s.Routes;failure=s.Failure;
         report.AttemptChecks=checks;report.AttemptBudget=s.Budget;report.AttemptFailure=ok?null:failure;
