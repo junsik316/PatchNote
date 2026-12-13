@@ -48,7 +48,9 @@ public partial class RoomMaker
     public bool GraphRouteSpacePlanning = true;
     // Keep the last verified v8.6 search as an independent safety net.
     public bool GraphRouteSpaceLegacyJointFallback = false;
-    public const int GraphPlacementVersion = 16;
+    public bool GraphSharedHubPlanning = true;
+    [Range(2,3)] public int GraphSharedHubMaxNeighbours = 3;
+    public const int GraphPlacementVersion = 17;
     public const int GraphCollisionOptimizationRevision = 3;
 
     // Physics-only templates, scoped to one generation attempt. They can
@@ -397,10 +399,13 @@ public partial class RoomMaker
         // attempt, or at the end for an order-only comparison. Every
         // original v8.3 attempt retains its seed and its full budget.
         int splitInsert=GraphSplitEarly?1:spaceEnd;
-        int routeSpaceAttempts=GraphRouteSpacePlanning?1:0;
+        int sharedAttempts=GraphRouteSpacePlanning&&GraphSharedHubPlanning&&splitNode>=0&&
+            graph.Nodes[splitNode].Role==TerrainNodeRole.Hub&&degrees[splitNode]>=3?1:0;
+        int routeSpaceAttempts=GraphRouteSpacePlanning?1+sharedAttempts:0;
         for (int attempt = 0; attempt < routeSpaceAttempts+spaceEnd+splitAttempts; attempt++)
         {
             bool routeSpaces=attempt<routeSpaceAttempts;
+            bool sharedHub=attempt<sharedAttempts;
             int legacyAttempt=attempt-routeSpaceAttempts;
             int splitStage=!routeSpaces&&legacyAttempt>=splitInsert&&legacyAttempt<splitInsert+splitAttempts?
                 legacyAttempt-splitInsert+1:0;
@@ -459,6 +464,13 @@ public partial class RoomMaker
                 shapes[graph.Nodes.Count]=wing;shapes[graph.Nodes.Count+1]=deck;
                 widest=Mathf.Max(widest,Mathf.Max(wing.width,deck.width));
             }
+            RoomTerrainGraph placementGraph=graph;
+            Platform[] logicalShapes=shapes;
+            if(sharedHub)
+            {
+                if(!TryPlanSharedHub(graph,shapes,landingWidth,out placementGraph,out shapes,out logicalShapes))continue;
+                foreach(var p in shapes)widest=Mathf.Max(widest,p.width);
+            }
             // Widths are final before anchor optimization. All profiles
             // still pass the existing internal and external jump checks.
             // Finite search envelope is a computational budget, not the final room size.
@@ -473,6 +485,7 @@ public partial class RoomMaker
                 SplitStage=splitStage,SplitNode=splitStage>0?splitNode:-1,SplitDegree=splitStage>0?degrees[splitNode]:0,RouteSpaceAttempt=routeSpaces};
             LastGraphDiagnostic.Attempts.Add(currentGraphReport);
             if(routeSpaces)currentGraphReport.JobFailures.Add("v9 route-space primary planning, seedAttempt=0");
+            if(sharedHub)currentGraphReport.JobFailures.Add($"v9.1 shared hub nodes={logicalShapes[splitNode].sharedGraphNodeIds.Count+1} difficultySpent={logicalShapes[splitNode].sharedDifficultySpent} physicalNodes={shapes.Length}/{graph.Nodes.Count}");
             if(flexibleStage>0)currentGraphReport.JobFailures.Add($"flexible rescue stage={flexibleStage} seedAttempt={seedAttempt}");
             if(anchorSpaceStage>0)currentGraphReport.JobFailures.Add($"anchor space rescue stage={anchorSpaceStage} seedAttempt={seedAttempt}");
             if(splitStage>0)currentGraphReport.JobFailures.Add($"node split rescue stage={splitStage} seedAttempt={seedAttempt} node={splitNode} degree={degrees[splitNode]}");
@@ -495,7 +508,7 @@ public partial class RoomMaker
                 graphCollision.JumpResults=new Dictionary<(int,Platform,Vector2Int,Platform,Vector2Int,int,int,int,int,int,int),(bool,JumpArc)>();
             try
             {
-            success = RoomGraphPlatformPlacer.TryPlace(graph, shapes,
+            success = RoomGraphPlatformPlacer.TryPlace(placementGraph, shapes,
                 extent, extent, FloorClearanceRow, Mathf.Max(1, GraphMinDoorSpacing), safeRise,
                 PlayerWidth + 2f * CollisionMargin, Mathf.CeilToInt(PlayerHeight + CollisionMargin),
                 SafeHorizontalReach, seedAttempt, Mathf.Clamp(splitStage>0?GraphSplitPlacementChecks:GraphPlacementChecks, 100, 20000),
@@ -538,7 +551,7 @@ public partial class RoomMaker
             }
 
             // Retain original node IDs; list index zero is the expected spawn pad.
-            var entry = shapes[graph.EntryNodeId];
+            var entry = logicalShapes[graph.EntryNodeId];
             platforms.Remove(entry); platforms.Insert(0, entry);
             platformPositions.Clear();
             foreach (var p in platforms) platformPositions.Add(p.position);
@@ -549,7 +562,7 @@ public partial class RoomMaker
             }
             phaseStart=Stopwatch.GetTimestamp();
             CompactGeneratedBounds();
-            bool valid=ValidateGraphTerrain(graph, shapes, physicalRoutes, recovery, out string reason);
+            bool valid=ValidateGraphTerrain(graph, logicalShapes, physicalRoutes, recovery, out string reason);
             LastGraphDiagnostic.FinalValidationTicks+=Stopwatch.GetTimestamp()-phaseStart;
             if (!valid)
             {
@@ -1037,24 +1050,119 @@ public partial class RoomMaker
             TryFindJump(deck,wing,out _)&&TryFindJump(wing,deck,out _);
     }
 
+    // Private quotient graph for physical placement only. Logical graph, seed,
+    // per-node difficulty and route identities remain the original RoomData.
+    private bool TryPlanSharedHub(RoomTerrainGraph graph, Platform[] original,int landingWidth,
+        out RoomTerrainGraph placement,out Platform[] compact,out Platform[] logical)
+    {
+        placement=graph;compact=original;logical=original;
+        int hub=graph.CenterNodeId;
+        var candidates=new List<int>();
+        foreach(var edge in graph.Edges)
+        {
+            int id=edge.A==hub?edge.B:edge.B==hub?edge.A:-1;
+            if(id<0||graph.Nodes[id].Role!=TerrainNodeRole.Normal||id==graph.EntryNodeId)continue;
+            if(!candidates.Contains(id))candidates.Add(id);
+        }
+        // Prefer simple degree-two nodes from different spokes; do not
+        // contract a door, junction, start, ring or shortcut.
+        candidates.RemoveAll(id=>
+        {
+            int degree=0;foreach(var e in graph.Edges)if(e.A==id||e.B==id)degree++;
+            return degree!=2;
+        });
+        candidates.Sort((a,b)=>
+        {
+            int c=original[a].width.CompareTo(original[b].width);
+            return c!=0?c:a.CompareTo(b);
+        });
+        int count=Mathf.Min(Mathf.Clamp(GraphSharedHubMaxNeighbours,2,3),candidates.Count);
+        if(count<2)return false;
+        var members=new HashSet<int>();
+        for(int i=0;i<count;i++)members.Add(candidates[i]);
+        var root=original[hub];
+        var mergedSlots=new List<int>(root.enemyRuleSlots);
+        int width=root.width,thickness=root.thickness,difficulty=graph.Nodes[hub].Difficulty-1;
+        foreach(int id in candidates.GetRange(0,count))
+        {
+            var p=original[id];width+=p.width;thickness=Mathf.Max(thickness,p.thickness);
+            difficulty+=graph.Nodes[id].Difficulty-1;mergedSlots.AddRange(p.enemyRuleSlots);
+        }
+        // One contiguous plateau, preserving summed footprint capacity.
+        // Actual enemy formation uses this same highest surface.
+        var types=new List<EnemyArchetype>();
+        var spawner=mapManager.enemySpawner;
+        if(spawner!=null)
+            foreach(int index in mergedSlots)
+            {
+                if(index<0||index>=spawner.spawnRules.Count)continue;
+                var rule=spawner.spawnRules[index];if(rule.enemyPrefab==null)continue;
+                types.Add(rule.enemyPrefab.UsesPrefabProfile?rule.enemyPrefab.Archetype:rule.archetype);
+            }
+        width=Mathf.Max(width,landingWidth,mergedSlots.Count*4+4);
+        if(spawner!=null)width=Mathf.Max(width,RoomTerrainGeometry.EncounterWidth(types,spawner.edgePadding,spawner.formationGap));
+        var shared=new Platform(Vector2Int.zero,width,Platform.PlatformType.Normal,thickness,PlatformShape.Solid,root.noiseSeed);
+        shared.graphNodeId=hub;shared.sharedDifficultySpent=difficulty;
+        shared.sharedGraphNodeIds.AddRange(candidates.GetRange(0,count));
+        shared.surfaceOffsets=new int[width];shared.enemyRuleSlots.AddRange(mergedSlots);
+        if(mergedSlots.Count>0)shared.elements.Add(Platform.PlatformElement.Enemy);
+        RoomTerrainGeometry.CarveUnderside(shared,root.noiseSeed,CarvingStrength,CarvingNoiseScale,SolidTopLayers);
+        logical=(Platform[])original.Clone();logical[hub]=shared;
+        foreach(int id in members)logical[id]=shared;
+        var map=new int[original.Length];var list=new List<Platform>();
+        placement=new RoomTerrainGraph{Topology=graph.Topology,Seed=graph.Seed,Context=graph.Context,
+            LayoutSeed=graph.LayoutSeed,TargetDifficulty=graph.TargetDifficulty};
+        foreach(var n in graph.Nodes)
+        {
+            if(members.Contains(n.Id))continue;
+            map[n.Id]=list.Count;list.Add(logical[n.Id]);
+            placement.Nodes.Add(new TerrainGraphNode{Id=map[n.Id],Role=n.Role,DoorIndex=n.DoorIndex,
+                TerrainType=n.TerrainType,Difficulty=n.Difficulty,AttributeSeed=n.AttributeSeed,TerrainSeed=n.TerrainSeed});
+        }
+        foreach(int id in members)map[id]=map[hub];
+        placement.CenterNodeId=map[hub];placement.EntryNodeId=map[graph.EntryNodeId];
+        var seen=new HashSet<(int,int)>();
+        foreach(var e in graph.Edges)
+        {
+            int a=map[e.A],b=map[e.B];if(a==b)continue;
+            var key=(Mathf.Min(a,b),Mathf.Max(a,b));
+            if(seen.Add(key))placement.Edges.Add(new TerrainGraphEdge{A=a,B=b,RouteSeed=e.RouteSeed});
+        }
+        foreach(var r in graph.Routes)
+        {
+            var route=new TerrainGraphRoute{Kind=r.Kind};
+            foreach(int id in r.NodeIds)
+            {
+                int physical=map[id];
+                if(route.NodeIds.Count==0||route.NodeIds[route.NodeIds.Count-1]!=physical)route.NodeIds.Add(physical);
+            }
+            if(route.NodeIds.Count<2)return false;
+            placement.Routes.Add(route);
+        }
+        compact=list.ToArray();return true;
+    }
+
     private bool ValidateGraphTerrain(RoomTerrainGraph graph, Platform[] shapes,
         List<List<Platform>> physicalRoutes, Platform recovery, out string reason)
     {
         reason = null;
         if (!RoomTerrainGraphGenerator.Validate(graph, currentNode.connections.Count, out reason))
             return false;
-        if (platforms.Count < graph.Nodes.Count || platforms[0] != shapes[graph.EntryNodeId] ||
+        var logicalPlatforms=new HashSet<Platform>();
+        foreach(var n in graph.Nodes)logicalPlatforms.Add(shapes[n.Id]);
+        if (platforms.Count < logicalPlatforms.Count || platforms[0] != shapes[graph.EntryNodeId] ||
             physicalRoutes.Count != graph.Routes.Count)
         { reason = "missing graph platforms or entry"; return false; }
         var doors = new List<Platform>();
+        var validated=new HashSet<Platform>();
         foreach (var n in graph.Nodes)
         {
             Platform p = shapes[n.Id];
-            if (p.graphNodeId != n.Id || !platforms.Contains(p) ||
+            if (!p.RepresentsGraphNode(n.Id) || !platforms.Contains(p) ||
                 p.surfaceOffsets == null || p.surfaceOffsets.Length != p.width)
             { reason = "invalid graph platform"; return false; }
             if (!IsInsideRoom(p)) { reason = "platform out of bounds"; return false; }
-            if (!CollectInternalArcs(p, new List<JumpArc>()))
+            if (validated.Add(p) && !CollectInternalArcs(p, new List<JumpArc>()))
             { reason = "internal surface connection failed at " + n.Id; return false; }
             if (n.Role == TerrainNodeRole.Door)
             {
@@ -1066,6 +1174,23 @@ public partial class RoomMaker
                     { reason = "door spacing failed"; return false; }
                 doors.Add(p);
             }
+        }
+        foreach(var p in logicalPlatforms)
+        {
+            if(p.sharedGraphNodeIds.Count==0)continue;
+            if(p.graphNodeId!=graph.CenterNodeId||p.type!=Platform.PlatformType.Normal||p.sharedGraphNodeIds.Count<2||p.sharedGraphNodeIds.Count>3)
+            {reason="invalid shared hub";return false;}
+            int difficulty=graph.Nodes[p.graphNodeId].Difficulty-1;
+            var unique=new HashSet<int>();
+            foreach(int id in p.sharedGraphNodeIds)
+            {
+                if(id<0||id>=graph.Nodes.Count||id==p.graphNodeId||!unique.Add(id)||shapes[id]!=p||graph.Nodes[id].Role!=TerrainNodeRole.Normal)
+                {reason="invalid shared member";return false;}
+                bool adjacent=false;foreach(var e in graph.Edges)if(e.A==id&&e.B==p.graphNodeId||e.B==id&&e.A==p.graphNodeId)adjacent=true;
+                if(!adjacent){reason="nonadjacent shared member";return false;}
+                difficulty+=graph.Nodes[id].Difficulty-1;
+            }
+            if(difficulty!=p.sharedDifficultySpent){reason="shared difficulty mismatch";return false;}
         }
         Platform splitRoot=null,splitWing=null,splitDeck=null;
         if(shapes.Length!=graph.Nodes.Count)
@@ -1086,7 +1211,9 @@ public partial class RoomMaker
         for (int i = 0; i < physicalRoutes.Count; i++)
         {
             var path = physicalRoutes[i];
-            var logical = graph.Routes[i].NodeIds;
+            var logical = new List<int>();
+            foreach(int id in graph.Routes[i].NodeIds)
+                if(logical.Count==0||shapes[logical[logical.Count-1]]!=shapes[id])logical.Add(id);
             int next = 0;
             if (path.Count < logical.Count || path[0] != shapes[logical[0]] ||
                 path[path.Count-1] != shapes[logical[logical.Count-1]])
