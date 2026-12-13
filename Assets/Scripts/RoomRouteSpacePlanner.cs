@@ -17,6 +17,7 @@ public static class RoomRouteSpacePlanner
             if(r.Demand==null)throw new InvalidOperationException("Calculate region demands first.");
             regions.Add(r.Id,r);
         }
+        RoomRegionPortPlanner.Reset(hierarchy);
         hierarchy.Overlaps.Clear();
         hierarchy.MissingSharedRegions=0;
         hierarchy.UnrelatedOverlapArea=0;

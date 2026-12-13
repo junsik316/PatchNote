@@ -9,6 +9,7 @@ public static class RoomRegionOverlapPlanner
     public static void Resolve(RoomSpatialHierarchy hierarchy)
     {
         if(hierarchy==null)throw new ArgumentNullException(nameof(hierarchy));
+        RoomRegionPortPlanner.Reset(hierarchy);
         hierarchy.Overlaps.Clear();
         hierarchy.MissingSharedRegions=0;
         hierarchy.UnrelatedOverlapArea=0;
