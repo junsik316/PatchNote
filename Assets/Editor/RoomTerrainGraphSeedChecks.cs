@@ -131,6 +131,40 @@ public static class RoomTerrainGraphSeedChecks
             string first=JsonUtility.ToJson(hierarchy);
             RoomRegionDemandPlanner.Calculate(hierarchy,widths,4,8,12f,3,8,10,6,6);
             Require(first==JsonUtility.ToJson(hierarchy),"region demand replay");
+            RoomRouteSpacePlanner.Plan(graph,hierarchy,12f,8);
+            foreach(var route in hierarchy.Routes)
+            {
+                Require(route.SpaceSamples.Count==route.RegionIds.Count&&
+                    route.CorridorCells.Count==2*route.RegionIds.Count-1&&
+                    route.PreferredLength>0,"route spatial coverage");
+                for(int i=0;i<route.SpaceSamples.Count;i++)
+                {
+                    var sample=route.SpaceSamples[i];
+                    var demand=hierarchy.Regions[sample.RegionId].Demand;
+                    Require(sample.RegionId==route.RegionIds[i]&&
+                        sample.Window.width>=demand.MinimumWidth&&
+                        sample.Window.height>=demand.MinimumHeight,
+                        "route sample demand or order");
+                }
+            }
+            if(doors==0)Require(hierarchy.Regions[0].Cells.Count==1,"isolated entry region");
+            if((topology==RoomTopologyType.Ring||topology==RoomTopologyType.ChordedRing)&&doors==2)
+            {
+                var a=hierarchy.Routes[0];var b=hierarchy.Routes[1];
+                Vector2 direction=a.SpaceSamples[a.SpaceSamples.Count-1].Center-a.SpaceSamples[0].Center;
+                Vector2 origin=a.SpaceSamples[0].Center;
+                Vector2 av=a.SpaceSamples[1].Center-origin,bv=b.SpaceSamples[1].Center-origin;
+                Require((direction.x*av.y-direction.y*av.x)*(direction.x*bv.y-direction.y*bv.x)<0,
+                    "two-door ring corridors must occupy opposite sides");
+            }
+            Require(hierarchy.PhysicalNodes.Count==0&&hierarchy.Links.Count==0,
+                "route planning created physical nodes");
+            first=JsonUtility.ToJson(hierarchy);
+            RoomRouteSpacePlanner.Plan(graph,hierarchy,12f,8);
+            Require(first==JsonUtility.ToJson(hierarchy),"route space replay");
+            RoomRouteSpacePlanner.Plan(graph,hierarchy,12f,8,1);
+            RoomRouteSpacePlanner.Plan(graph,hierarchy,12f,8);
+            Require(first==JsonUtility.ToJson(hierarchy),"route variant contaminated replay");
         }
     }
 
