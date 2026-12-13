@@ -15,6 +15,10 @@ public sealed class RoomSpatialHierarchy
     public List<PhysicalNode> PhysicalNodes = new List<PhysicalNode>();
     public List<PhysicalLink> Links = new List<PhysicalLink>();
     public int EntryPhysicalId = -1;
+    public List<SpatialOverlap> Overlaps = new List<SpatialOverlap>();
+    public int MissingSharedRegions;
+    public int UnrelatedOverlapArea;
+    public int SelectedLayoutVariant = -1;
 
     [Serializable]
     public sealed class SpatialRoute
@@ -36,6 +40,16 @@ public sealed class RoomSpatialHierarchy
         public RectInt Window;
     }
 
+    public enum OverlapKind { SharedRegion, AdjacentRegions, UnrelatedRegions }
+
+    [Serializable]
+    public sealed class SpatialOverlap
+    {
+        public int RegionA, RegionB;
+        public OverlapKind Kind;
+        public RectInt Cells;
+    }
+
     [Serializable]
     public sealed class SpatialRegion
     {
@@ -47,6 +61,7 @@ public sealed class RoomSpatialHierarchy
         public List<int> LogicalNodeIds = new List<int>();
         public List<int> RouteIds = new List<int>();
         public List<RectInt> Cells = new List<RectInt>();
+        public bool SharedWindowFeasible;
         public List<RegionPort> Ports = new List<RegionPort>();
         public List<int> PhysicalNodeIds = new List<int>();
         // An encounter belongs to one region even when its platform is shared.
