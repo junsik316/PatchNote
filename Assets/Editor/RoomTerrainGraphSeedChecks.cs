@@ -96,8 +96,59 @@ public static class RoomTerrainGraphSeedChecks
         RunCompoundTerrainChecks();
         RunRegionNetworkChecks();
         RunRegionAirspaceChecks();
+        RunRegionEncounterChecks();
         RunWorldChecks();
         Debug.Log("[RoomGraphSeedChecks] Passed " + cases + " topology/door/seed cases plus replay checks.");
+    }
+
+    private static void RunRegionEncounterChecks()
+    {
+        var h=new RoomSpatialHierarchy();
+        var terrain=new System.Collections.Generic.List<RoomMaker.Platform>();
+        for(int i=0;i<2;i++)
+        {
+            var r=new RoomSpatialHierarchy.SpatialRegion{Id=i,Role=TerrainNodeRole.Normal,
+                DifficultyBudget=i+2,SharedWindowFeasible=true,
+                Demand=new RoomRegionDemand{MinimumLandingWidth=4,CombatSurfaceWidth=i==0?12:0,
+                    ContinuousCombatWidth=i==0?12:0}};
+            r.Cells.Add(new RectInt(0,0,20,12));r.PhysicalNodeIds.Add(0);
+            h.Regions.Add(r);
+        }
+        h.Regions[0].EncounterSlots.AddRange(new[]{1,1});
+        var shared=new RoomMaker.Platform(new Vector2Int(10,2),20,RoomMaker.Platform.PlatformType.Normal);
+        shared.surfaceOffsets=new int[20];shared.terrainRegionIds.AddRange(new[]{0,1});
+        shared.enemyRuleSlots.AddRange(new[]{1,1});
+        shared.elements.Add(RoomMaker.Platform.PlatformElement.Enemy);terrain.Add(shared);
+        var owner=new RoomSpatialHierarchy.PhysicalNode{Id=0,SavedPlatformIndex=0,CombatOwnerRegionId=0};
+        owner.RegionIds.AddRange(new[]{0,1});h.PhysicalNodes.Add(owner);
+        var extra=new RoomMaker.Platform(new Vector2Int(5,9),4,RoomMaker.Platform.PlatformType.Normal);
+        extra.surfaceOffsets=new int[4];extra.terrainRegionIds.Add(0);terrain.Add(extra);
+        var member=new RoomSpatialHierarchy.PhysicalNode{Id=1,SavedPlatformIndex=1};
+        member.RegionIds.Add(0);h.PhysicalNodes.Add(member);h.Regions[0].PhysicalNodeIds.Add(1);
+        var bridge=new RoomMaker.Platform(new Vector2Int(25,3),4,RoomMaker.Platform.PlatformType.Normal);
+        bridge.surfaceOffsets=new int[4];terrain.Add(bridge);
+        h.PhysicalNodes.Add(new RoomSpatialHierarchy.PhysicalNode{Id=2,SavedPlatformIndex=2,TransitionConnectionId=0});
+        Require(RoomRegionEncounterPlanner.TryAllocate(h,terrain,2,out var failure),
+            "region encounter allocation: "+failure);
+        Require(h.EncounterAllocations.Count==2&&h.EncounterAllocations[0].DifficultyBudget==2&&
+            h.EncounterAllocations[1].DifficultyBudget==3,"difficulty conserved across shared/split terrain");
+        Require(h.EncounterAllocations[0].PhysicalNodeId==0&&h.EncounterAllocations[0].CombatSurface.width==20&&
+            h.EncounterAllocations[0].EncounterSlots.Count==2&&h.EncounterAllocations[1].PhysicalNodeId==-1,
+            "single combat owner, repeated rule slots preserved");
+        Require(RoomRegionEncounterPlanner.TryAllocate(h,terrain,2,out failure)&&
+            h.EncounterAllocations.Count==2,"encounter replay");
+        extra.enemyRuleSlots.Add(1);
+        Require(!RoomRegionEncounterPlanner.TryAllocate(h,terrain,2,out failure)&&
+            h.EncounterAllocations.Count==2&&h.EncounterAllocations[0].EncounterSlots.Count==2,
+            "unowned encounter rollback");
+        extra.enemyRuleSlots.Clear();
+        h.Regions[0].Demand.ContinuousCombatWidth=21;
+        Require(!RoomRegionEncounterPlanner.TryAllocate(h,terrain,2,out failure)&&
+            h.EncounterAllocations[0].CombatSurface.width==20,"insufficient combat surface rollback");
+        h.Regions[0].Demand.ContinuousCombatWidth=12;
+        bridge.enemyRuleSlots.Add(1);
+        Require(!RoomRegionEncounterPlanner.TryAllocate(h,terrain,2,out failure),
+            "transition must not receive encounters");
     }
 
     private static void RunRegionAirspaceChecks()

@@ -15,6 +15,7 @@ public sealed class RoomSpatialHierarchy
     public List<PhysicalNode> PhysicalNodes = new List<PhysicalNode>();
     public List<PhysicalLink> Links = new List<PhysicalLink>();
     public int EntryPhysicalId = -1;
+    public List<RegionEncounterAllocation> EncounterAllocations = new List<RegionEncounterAllocation>();
     public List<SpatialOverlap> Overlaps = new List<SpatialOverlap>();
     public int MissingSharedRegions;
     public int UnrelatedOverlapArea;
@@ -110,6 +111,17 @@ public sealed class RoomSpatialHierarchy
         public int TransitionConnectionId = -1;
         public List<int> RegionIds = new List<int>();
         public int CombatOwnerRegionId = -1;
+    }
+
+    // One record per logical region, even when surfaces are shared.
+    [Serializable]
+    public sealed class RegionEncounterAllocation
+    {
+        public int RegionId;
+        public int DifficultyBudget;
+        public int PhysicalNodeId = -1;
+        public RectInt CombatSurface;
+        public List<int> EncounterSlots = new List<int>();
     }
 
     [Serializable]
