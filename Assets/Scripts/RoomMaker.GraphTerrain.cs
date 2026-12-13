@@ -44,7 +44,11 @@ public partial class RoomMaker
     [Min(0)] public int GraphSplitRecoveryChecks = 300;
     public bool GraphJointEntranceRecovery = true;
     public bool GraphJointEntrancesOnInitialAttempts = false;
-    public const int GraphPlacementVersion = 15;
+    [Header("v9 route-space planning")]
+    public bool GraphRouteSpacePlanning = true;
+    // Keep the last verified v8.6 search as an independent safety net.
+    public bool GraphRouteSpaceLegacyJointFallback = false;
+    public const int GraphPlacementVersion = 16;
     public const int GraphCollisionOptimizationRevision = 3;
 
     // Physics-only templates, scoped to one generation attempt. They can
@@ -393,13 +397,16 @@ public partial class RoomMaker
         // attempt, or at the end for an order-only comparison. Every
         // original v8.3 attempt retains its seed and its full budget.
         int splitInsert=GraphSplitEarly?1:spaceEnd;
-        for (int attempt = 0; attempt < spaceEnd+splitAttempts; attempt++)
+        int routeSpaceAttempts=GraphRouteSpacePlanning?1:0;
+        for (int attempt = 0; attempt < routeSpaceAttempts+spaceEnd+splitAttempts; attempt++)
         {
-            int splitStage=attempt>=splitInsert&&attempt<splitInsert+splitAttempts?
-                attempt-splitInsert+1:0;
-            int originalIndex=attempt>=splitInsert+splitAttempts?attempt-splitAttempts:attempt;
-            int anchorSpaceStage=splitStage>0||originalIndex<originalAttempts?0:originalIndex-originalAttempts+1;
-            int seedAttempt=splitStage>0?attempts+(splitStage-1)%flexibleAttempts:
+            bool routeSpaces=attempt<routeSpaceAttempts;
+            int legacyAttempt=attempt-routeSpaceAttempts;
+            int splitStage=!routeSpaces&&legacyAttempt>=splitInsert&&legacyAttempt<splitInsert+splitAttempts?
+                legacyAttempt-splitInsert+1:0;
+            int originalIndex=legacyAttempt>=splitInsert+splitAttempts?legacyAttempt-splitAttempts:legacyAttempt;
+            int anchorSpaceStage=routeSpaces||splitStage>0||originalIndex<originalAttempts?0:originalIndex-originalAttempts+1;
+            int seedAttempt=routeSpaces?0:splitStage>0?attempts+(splitStage-1)%flexibleAttempts:
                 anchorSpaceStage==0?originalIndex:attempts+(anchorSpaceStage-1)%flexibleAttempts;
             int flexibleStage=seedAttempt<attempts?0:seedAttempt-attempts+1;
             graphMotion=null;
@@ -463,8 +470,9 @@ public partial class RoomMaker
             Mapsize = new Vector2Int(extent * 2, extent * 2 + TopEmptyMargin);
             LastGraphDiagnostic.ShapeTicks+=Stopwatch.GetTimestamp()-phaseStart;
             currentGraphReport=new RoomGraphPlatformPlacer.Report{FlexibleStage=flexibleStage,AnchorSpaceStage=anchorSpaceStage,
-                SplitStage=splitStage,SplitNode=splitStage>0?splitNode:-1,SplitDegree=splitStage>0?degrees[splitNode]:0};
+                SplitStage=splitStage,SplitNode=splitStage>0?splitNode:-1,SplitDegree=splitStage>0?degrees[splitNode]:0,RouteSpaceAttempt=routeSpaces};
             LastGraphDiagnostic.Attempts.Add(currentGraphReport);
+            if(routeSpaces)currentGraphReport.JobFailures.Add("v9 route-space primary planning, seedAttempt=0");
             if(flexibleStage>0)currentGraphReport.JobFailures.Add($"flexible rescue stage={flexibleStage} seedAttempt={seedAttempt}");
             if(anchorSpaceStage>0)currentGraphReport.JobFailures.Add($"anchor space rescue stage={anchorSpaceStage} seedAttempt={seedAttempt}");
             if(splitStage>0)currentGraphReport.JobFailures.Add($"node split rescue stage={splitStage} seedAttempt={seedAttempt} node={splitNode} degree={degrees[splitNode]}");
@@ -503,7 +511,8 @@ public partial class RoomMaker
                 ownerRecovery&&splitStage==0?Mathf.Clamp(GraphProtectedOwnerPasses,0,3):0,
                 Mathf.Clamp(GraphProtectedOwnerChecks,0,20000),flexibleStage,anchorSpaceStage,
                 Mathf.Clamp(GraphAnchorSpacePasses,1,3),splitStage,splitNode,IsInsideRoom,
-                GraphJointEntranceRecovery&&(splitStage>0||flexibleStage>0||anchorSpaceStage>0||GraphJointEntrancesOnInitialAttempts),
+                !routeSpaces&&(!GraphRouteSpacePlanning||GraphRouteSpaceLegacyJointFallback)&&GraphJointEntranceRecovery&&
+                    (splitStage>0||flexibleStage>0||anchorSpaceStage>0||GraphJointEntrancesOnInitialAttempts),routeSpaces,
                 PreviewGraphSplitLinks,out checks,
                 out physicalRoutes, out placementReason);
             }
@@ -551,6 +560,7 @@ public partial class RoomMaker
                 continue;
             }
             data.graphPlacementAttempt = attempt;
+            currentGraphReport.RouteSpaceSuccess=routeSpaces;
             currentGraphReport.FlexibleRoomSuccess=flexibleStage>0;
             currentGraphReport.AnchorSpaceRoomSuccess=anchorSpaceStage>0;
             currentGraphReport.SplitRoomSuccess=splitStage>0;

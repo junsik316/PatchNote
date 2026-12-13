@@ -5,7 +5,7 @@ using Stopwatch = System.Diagnostics.Stopwatch;
 
 // Doors and shared junctions are fixed first. Each route is then realized
 // independently, from both ends, using actual surface reach envelopes.
-public static class RoomGraphPlatformPlacer
+public static partial class RoomGraphPlatformPlacer
 {
     public sealed class Reservation
     {
@@ -51,6 +51,10 @@ public static class RoomGraphPlatformPlacer
         public long SplitForwardProbes;
         public int SplitRelaxations,SplitPreviewLayouts,SplitPreviewLinks,SplitPreviewPassed;
         public long SplitPreviewTicks;
+        public bool RouteSpaceAttempt,RouteSpaceSuccess;
+        public int RouteSpaceLayouts,RouteSpaceSweeps,RouteSpaceMoves,RouteSpacePreviews,RouteSpaceLinks,RouteSpacePassed,RouteSpaceRepairs;
+        public long RouteSpaceScores,RouteSpacePreviewTicks;
+        public float RouteSpaceInitialCost,RouteSpaceBestCost;
         public bool CaptureEntranceWitnesses,ReuseEntranceWitnesses;
         public int EntrancePreviewLinks,EntrancePreviewPassed,EntranceSeeds,EntranceRoutes,EntranceSuccesses,EntranceRollbacks,EntranceChecks,EntranceBorrowChecks;
         public long EntrancePreviewTicks,EntranceArcHits,EntranceArcRejects;
@@ -87,13 +91,13 @@ public static class RoomGraphPlatformPlacer
         Action<RoomMaker.Platform> undo,Func<RoomMaker.Platform,RoomMaker.Platform,bool> connect,
         Func<int> arcMark,Action<int> trimArcs,int recoveryPasses,int recoveryChecks,
         int ownerPasses,int ownerChecks,int flexibleStage,int anchorSpaceStage,int anchorSpacePasses,
-        int splitStage,int splitNode,Func<RoomMaker.Platform,bool> inside,bool jointEntrances,
+        int splitStage,int splitNode,Func<RoomMaker.Platform,bool> inside,bool jointEntrances,bool routeSpaces,
         Func<List<RoomMaker.Platform>,List<(RoomMaker.Platform,RoomMaker.Platform)>,bool[]> preview,out int checks,
         out List<List<RoomMaker.Platform>> physicalRoutes,out string failure)
     {
         var s=new Search(graph,shapes,rootX,originY,minBottom,doorSpacing,safeRise,
             bodySpan,headClearance,safeReach,attempt,maxChecks,maxBridges,relaxIterations,accept,undo,connect,useReservations,reservationPenalty,capture,report,captureJumps,arcMark,trimArcs,recoveryPasses,recoveryChecks,ownerPasses,ownerChecks,flexibleStage,anchorSpaceStage,anchorSpacePasses,splitStage,splitNode,inside,jointEntrances,preview);
-        bool ok=s.Run();
+        bool ok=routeSpaces?s.RunRouteSpaces():s.Run();
         if(ok)s.CompleteSplitRoutes();
         checks=s.Checks;physicalRoutes=s.Routes;failure=s.Failure;
         report.AttemptChecks=checks;report.AttemptBudget=s.Budget;report.AttemptFailure=ok?null:failure;
@@ -103,7 +107,7 @@ public static class RoomGraphPlatformPlacer
         return ok;
     }
 
-    private sealed class Search
+    private sealed partial class Search
     {
         readonly RoomTerrainGraph g;
         readonly RoomMaker.Platform[] shapes;

@@ -1,0 +1,348 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using Stopwatch = System.Diagnostics.Stopwatch;
+
+public static partial class RoomGraphPlatformPlacer
+{
+    private sealed partial class Search
+    {
+        // v9: a route owns a broad, movable planning corridor, not a narrow
+        // exclusion strip around a guessed jump. No shape is committed while
+        // the corridor and its endpoints are being optimized.
+        sealed class RouteSpace
+        {
+            public Job Job;
+            public Vector2[] Center;
+            public float HalfWidth,HalfHeight;
+            public readonly List<RectInt> Regions=new List<RectInt>();
+        }
+        readonly List<RouteSpace> routeSpaces=new List<RouteSpace>();
+        List<int>[] routeNeighbours;
+        Vector2Int[] routePrior;
+        bool[] routeAnchor;
+
+        static Vector2Int Tile(Vector2 p)=>new Vector2Int(Mathf.RoundToInt(p.x),Mathf.RoundToInt(p.y));
+
+        void InitRouteSpaces(List<int> anchors,int variant)
+        {
+            routeSpaces.Clear();
+            // Hints are only a topology-shaped initial guess. All logical
+            // nodes, including every door and hub, remain movable.
+            Vector2 center=Vector2.zero;
+            foreach(int id in anchors)center+=hints[id];
+            center/=Mathf.Max(1,anchors.Count);
+            foreach(int id in anchors)
+            {
+                Vector2 d=hints[id]-center;
+                float sx=variant==1?1.12f:variant==2?.90f:1f;
+                float sy=variant==1?.85f:variant==2?1.23f:1f;
+                shapes[id].position=Tile(new Vector2(rootX+d.x*sx,originY+d.y*sy));
+            }
+            UpdateRingCenter();
+            foreach(var job in jobs)
+            {
+                var ids=job.Route.NodeIds;
+                var path=new List<RoomMaker.Platform>();
+                float widest=0;
+                foreach(int id in ids){path.Add(shapes[id]);widest=Mathf.Max(widest,shapes[id].width);}
+                var centerline=PathHints(path,job.Route,variant==0?0:variant);
+                var space=new RouteSpace{Job=job,Center=centerline,
+                    HalfWidth=widest*.5f+body+Mathf.Max(3,reach[rise]*.27f),
+                    HalfHeight=head+Mathf.Max(3,rise*.65f)};
+                routeSpaces.Add(space);
+                // Allocate the corridor before laying out its platforms.
+                RefreshRegions(space);
+                for(int i=1;i<ids.Count-1;i++)
+                    if(!routeAnchor[ids[i]])shapes[ids[i]].position=Tile(centerline[i]);
+            }
+            for(int i=0;i<shapes.Length;i++)routePrior[i]=shapes[i].position;
+        }
+
+        void RefreshRegions(RouteSpace space)
+        {
+            space.Regions.Clear();
+            for(int i=1;i<space.Center.Length;i++)
+            {
+                Vector2 a=space.Center[i-1],b=space.Center[i];
+                int x0=Mathf.FloorToInt(Mathf.Min(a.x,b.x)-space.HalfWidth);
+                int x1=Mathf.CeilToInt(Mathf.Max(a.x,b.x)+space.HalfWidth);
+                int y0=Mathf.FloorToInt(Mathf.Min(a.y,b.y)-space.HalfHeight);
+                int y1=Mathf.CeilToInt(Mathf.Max(a.y,b.y)+space.HalfHeight);
+                space.Regions.Add(new RectInt(x0,y0,Mathf.Max(1,x1-x0),Mathf.Max(1,y1-y0)));
+            }
+        }
+
+        void ReflowRouteSpaces()
+        {
+            foreach(var space in routeSpaces)
+            {
+                var ids=space.Job.Route.NodeIds;
+                Vector2 left=shapes[ids[0]].position,right=shapes[ids[ids.Count-1]].position;
+                Vector2 dl=left-space.Center[0],dr=right-space.Center[ids.Count-1];
+                for(int i=1;i<ids.Count-1;i++)
+                {
+                    Vector2 shifted=space.Center[i]+Vector2.Lerp(dl,dr,i/(float)(ids.Count-1));
+                    space.Center[i]=Vector2.Lerp(shifted,shapes[ids[i]].position,.35f);
+                }
+                space.Center[0]=left;space.Center[ids.Count-1]=right;
+                RefreshRegions(space);
+            }
+        }
+
+        float RouteEdgeCost(int id,int other)
+        {
+            var a=shapes[id];var b=shapes[other];
+            Vector2 d=(Vector2)(a.position-b.position);
+            float horizontal=Mathf.Max(0,Mathf.Abs(d.x)-(a.width+b.width)*.5f);
+            float target=Mathf.Max(body+1,reach[rise]*.37f);
+            float usage=horizontal/Mathf.Max(1,reach[rise]);
+            float vertical=Mathf.Abs(d.y)/Mathf.Max(1,rise);
+            float result=3f*Mathf.Pow(Mathf.Max(0,usage-.65f),2)+4f*Mathf.Pow(Mathf.Max(0,vertical-.60f),2);
+            result+=.35f*Mathf.Abs(horizontal-target)/Mathf.Max(1,target);
+            // A vertical approach can work, but perfectly stacked platforms
+            // tend to block takeoff/landing even when a reach envelope passes.
+            if(Mathf.Abs(d.x)<(a.width+b.width)*.35f)
+                result+=1.2f*(1f-Mathf.Abs(d.x)/Mathf.Max(1,(a.width+b.width)*.35f));
+            if(!CanReach(a,b))result+=80f+4f*(usage+vertical);
+            return result;
+        }
+
+        float PairCost(int id,int other)
+        {
+            var a=shapes[id];var b=shapes[other];
+            RectInt x=SpaceFootprint(a),y=b.Bounds;
+            int w=Mathf.Min(x.xMax,y.xMax)-Mathf.Max(x.xMin,y.xMin);
+            int h=Mathf.Min(x.yMax,y.yMax)-Mathf.Max(x.yMin,y.yMin);
+            float cost=w>0&&h>0?100f+2f*w*h:0f;
+            if(a.type==RoomMaker.Platform.PlatformType.Door&&b.type==RoomMaker.Platform.PlatformType.Door)
+            {
+                float missing=doorSpacing-Vector2Int.Distance(a.position,b.position);
+                if(missing>0)cost+=100f+missing*missing;
+            }
+            return cost;
+        }
+
+        float RouteNodeCost(int id)
+        {
+            report.RouteSpaceScores++;
+            var p=shapes[id];
+            float score=inside(p)?0:100000f;
+            for(int j=0;j<shapes.Length;j++)if(j!=id)score+=PairCost(id,j);
+            foreach(int other in routeNeighbours[id])score+=RouteEdgeCost(id,other);
+            score+=.018f*Vector2Int.Distance(p.position,routePrior[id]);
+            foreach(var space in routeSpaces)
+            {
+                var ids=space.Job.Route.NodeIds;
+                int at=ids.IndexOf(id);
+                if(at>=0)
+                {
+                    // Endpoints may move freely against a weak topology
+                    // prior. Intermediate nodes stay near their broad lane.
+                    if(at>0&&at<ids.Count-1)
+                        score+=.10f*Vector2.Distance(p.position,space.Center[at])/Mathf.Max(1,space.HalfWidth);
+                    continue;
+                }
+                // A foreign solid in another route's interior corridor
+                // incurs a soft cost; overlapping AIR corridors do not.
+                float penalty=0;
+                for(int k=1;k<space.Center.Length;k++)
+                {
+                    if(!space.Regions[k-1].Overlaps(p.Bounds))continue;
+                    Vector2 a=space.Center[k-1],d=space.Center[k]-a;
+                    float t=d.sqrMagnitude>.01f?Mathf.Clamp01(Vector2.Dot((Vector2)p.position-a,d)/d.sqrMagnitude):0;
+                    if(t<.18f||t>.82f)continue;
+                    Vector2 delta=(Vector2)p.position-(a+t*d);
+                    float dist=new Vector2(delta.x/space.HalfWidth,delta.y/space.HalfHeight).magnitude;
+                    penalty=Mathf.Max(penalty,Mathf.Max(0,1f-dist)*2f);
+                }
+                score+=penalty;
+            }
+            return score;
+        }
+
+        float RoutePlanCost()
+        {
+            float cost=0;
+            for(int i=0;i<shapes.Length;i++)cost+=RouteNodeCost(i);
+            return cost;
+        }
+
+        bool RoutePlanFits()
+        {
+            for(int i=0;i<shapes.Length;i++)
+            {
+                if(!inside(shapes[i]))return false;
+                for(int j=i+1;j<shapes.Length;j++)if(PairCost(i,j)>0||PairCost(j,i)>0)return false;
+                foreach(int j in routeNeighbours[i])if(j>i&&!CanReach(shapes[i],shapes[j]))return false;
+            }
+            return true;
+        }
+
+        void SweepRoutePlan(int passes,int variant,bool[] focus=null)
+        {
+            // Gauss-Seidel local descent, all nodes (not just landings).
+            // Coarse work is bounded independently of exact jump probes.
+            for(int pass=0;pass<passes;pass++)
+            {
+                int step=Mathf.Max(1,Mathf.RoundToInt(rise*(pass<2?.50f:pass<4?.25f:.13f)));
+                bool moved=false;
+                for(int k=0;k<shapes.Length;k++)
+                {
+                    int id=(pass+variant)%2==0?k:shapes.Length-1-k;
+                    if(focus!=null&&!focus[id])continue;
+                    var p=shapes[id];var start=p.position;var best=start;
+                    float score=RouteNodeCost(id);
+                    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)
+                    {
+                        if(x==0&&y==0)continue;
+                        p.position=start+new Vector2Int(x*step,y*step);
+                        float cost=RouteNodeCost(id);
+                        if(cost<score-.0001f){score=cost;best=p.position;}
+                    }
+                    p.position=best;
+                    if(best!=start){moved=true;report.RouteSpaceMoves++;}
+                }
+                ReflowRouteSpaces();report.RouteSpaceSweeps++;
+                if(!moved&&pass>=4)break;
+            }
+        }
+
+        // Exact checks are performed with ALL proposed solids indexed at
+        // once, not just the endpoints of a route. Store positive witnesses
+        // using the existing attempt-local v8.7 mechanism.
+        bool[] PreviewRoutePlan(List<RoomMaker.Platform> geometry,List<(RoomMaker.Platform,RoomMaker.Platform)> links)
+        {
+            long stamp=Stopwatch.GetTimestamp();
+            report.CaptureEntranceWitnesses=true;
+            bool[] result;
+            try{result=preview(geometry,links);}
+            finally
+            {
+                report.CaptureEntranceWitnesses=false;
+                report.RouteSpacePreviewTicks+=Stopwatch.GetTimestamp()-stamp;
+            }
+            report.RouteSpacePreviews++;report.RouteSpaceLinks+=links.Count;
+            foreach(bool ok in result)if(ok)report.RouteSpacePassed++;
+            return result;
+        }
+
+        void PublishRouteSpaces(List<int> anchors)
+        {
+            reservations.Clear();anchorBounds.Clear();
+            foreach(int id in anchors)anchorBounds.Add(shapes[id].Bounds);
+            foreach(var space in routeSpaces)
+                foreach(var b in space.Regions)reservations.Add(new Reservation{JobId=space.Job.Id,RouteId=space.Job.RouteIndex,Kind=space.Job.Route.Kind,Bounds=b});
+            report.Regions=reservations.Count;report.Jobs=jobs.Count;
+            var cells=new Dictionary<Vector2Int,int>();var overlaps=new HashSet<Vector2Int>();
+            int lx=int.MaxValue,ly=int.MaxValue,hx=int.MinValue,hy=int.MinValue;
+            foreach(var r in reservations)
+            {
+                var b=r.Bounds;lx=Mathf.Min(lx,b.xMin);ly=Mathf.Min(ly,b.yMin);hx=Mathf.Max(hx,b.xMax);hy=Mathf.Max(hy,b.yMax);
+                for(int y=b.yMin;y<b.yMax;y++)for(int x=b.xMin;x<b.xMax;x++)
+                {
+                    var cell=new Vector2Int(x,y);
+                    if(cells.TryGetValue(cell,out int owner)){if(owner!=r.JobId)overlaps.Add(cell);}
+                    else cells.Add(cell,r.JobId);
+                }
+            }
+            report.Area=cells.Count;report.Overlap=overlaps.Count;
+            report.PlanArea=lx<=hx&&ly<=hy?(long)(hx-lx)*(hy-ly):0;
+            if(capture)
+            {
+                deepest=Capture();
+                foreach(var p in shapes)deepest.Platforms.Add(p.Bounds);
+            }
+        }
+
+        public bool RunRouteSpaces()
+        {
+            report.RouteSpaceAttempt=true;routeDeadline=budget;
+            long start=Stopwatch.GetTimestamp();
+            var anchors=AnchorHints();BuildJobs(anchors);
+            routeNeighbours=new List<int>[shapes.Length];routePrior=new Vector2Int[shapes.Length];routeAnchor=new bool[shapes.Length];
+            for(int i=0;i<shapes.Length;i++)routeNeighbours[i]=new List<int>();
+            foreach(int id in anchors)routeAnchor[id]=true;
+            var geometry=new List<RoomMaker.Platform>(shapes);
+            var links=new List<(RoomMaker.Platform,RoomMaker.Platform)>();
+            var edges=new List<(int,int)>();
+            foreach(var edge in g.Edges)
+            {
+                routeNeighbours[edge.A].Add(edge.B);routeNeighbours[edge.B].Add(edge.A);
+                edges.Add((edge.A,edge.B));links.Add((shapes[edge.A],shapes[edge.B]));
+            }
+            bool found=false;
+            // Three deterministic corridor forms, six sweeps each, with
+            // at most one additional physics-guided repair per form.
+            report.RouteSpaceBestCost=float.MaxValue;
+            for(int variant=0;variant<3&&!found;variant++)
+            {
+                InitRouteSpaces(anchors,variant);report.RouteSpaceLayouts++;
+                float initial=RoutePlanCost();
+                if(variant==0)report.RouteSpaceInitialCost=initial;
+                SweepRoutePlan(6,variant);
+                float cost=RoutePlanCost();report.RouteSpaceBestCost=Mathf.Min(report.RouteSpaceBestCost,cost);
+                if(!RoutePlanFits()){report.JobFailures.Add($"route space form={variant} coarse infeasible cost={cost:F2}");continue;}
+                var result=PreviewRoutePlan(geometry,links);
+                int passed=0;foreach(bool ok in result)if(ok)passed++;
+                report.JobFailures.Add($"route space form={variant} cost={cost:F2} exact={passed}/{links.Count}");
+                if(passed==links.Count){found=true;break;}
+                // Failed physical edges drive a second local design pass.
+                // Probe alternate positions of their endpoints (including
+                // anchors) and nearby solids, rather than extending a route
+                // search deadline. A changed geometry requires a new preview.
+                var focus=new bool[shapes.Length];
+                for(int i=0;i<edges.Count;i++)
+                {
+                    if(i<result.Length&&result[i])continue;
+                    var edge=edges[i];focus[edge.Item1]=focus[edge.Item2]=true;
+                    Vector2 mid=((Vector2)shapes[edge.Item1].position+shapes[edge.Item2].position)*.5f;
+                    for(int j=0;j<shapes.Length;j++)
+                        if(Vector2.Distance(shapes[j].position,mid)<reach[rise]+rise)focus[j]=true;
+                    // Move the prior toward a distinct approach, so a
+                    // second descent is not just the identical local minimum.
+                    int id=routeAnchor[edge.Item1]&&!routeAnchor[edge.Item2]?edge.Item2:edge.Item1;
+                    Vector2 d=(Vector2)(shapes[edge.Item2].position-shapes[edge.Item1].position);
+                    Vector2 normal=d.sqrMagnitude>.01f?new Vector2(-d.y,d.x).normalized:Vector2.right;
+                    Vector2Int shift=Tile(normal*Mathf.Max(2,rise*.35f)*(variant%2==0?1:-1));
+                    shapes[id].position+=shift;routePrior[id]+=shift;
+                }
+                ReflowRouteSpaces();report.RouteSpaceRepairs++;
+                SweepRoutePlan(4,variant+1,focus);
+                cost=RoutePlanCost();report.RouteSpaceBestCost=Mathf.Min(report.RouteSpaceBestCost,cost);
+                if(!RoutePlanFits())continue;
+                result=PreviewRoutePlan(geometry,links);passed=0;foreach(bool ok in result)if(ok)passed++;
+                report.JobFailures.Add($"route space repair form={variant} cost={cost:F2} exact={passed}/{links.Count}");
+                found=passed==links.Count;
+            }
+            report.AnchorTicks+=Stopwatch.GetTimestamp()-start;
+            start=Stopwatch.GetTimestamp();
+            if(found||capture)PublishRouteSpaces(anchors);
+            report.ReservationTicks+=Stopwatch.GetTimestamp()-start;
+            if(!found){Failure="route space skeleton infeasible";return false;}
+            // Full geometry has passed the exact edge preview. Commit using
+            // existing internal-surface and protected-arc constraints, then
+            // revalidate every cached witness against the current index.
+            report.ReuseEntranceWitnesses=true;
+            try
+            {
+                for(int i=0;i<shapes.Length;i++)
+                {
+                    var neighbours=new List<RoomMaker.Platform>();
+                    foreach(int other in routeNeighbours[i])if(placedSet.Contains(shapes[other]))neighbours.Add(shapes[other]);
+                    if(!Commit(shapes[i],neighbours)){Failure="route space commit node "+i;return false;}
+                }
+            }
+            finally{report.ReuseEntranceWitnesses=false;}
+            foreach(var route in g.Routes)
+            {
+                var path=new List<RoomMaker.Platform>();
+                foreach(int id in route.NodeIds)path.Add(shapes[id]);
+                Routes.Add(path);
+            }
+            foreach(var job in jobs)resolved.Add(job.Id);
+            report.JobFailures.Add("route space full skeleton committed; floor and final validation pending");
+            return true;
+        }
+    }
+}

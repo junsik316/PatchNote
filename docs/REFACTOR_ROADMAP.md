@@ -488,3 +488,8 @@
 ### v8.7
 - [x] Joint main/trunk entrance preview and reversible seeded route growth, attempt-local verified jump witness reuse, soft inter-route entrance reservations and bounded slack borrowing. Default recovery only; optional initial attempts.
 - [ ] Compile in Unity, replay latest 3 and v8.3 original 5 without snapshots, run 1000-room regression; compare entrance reuse and commit timing, verify no lost normal seeds. Extend to initial attempts only after measurements.
+
+### v9 — primary route-space reconstruction
+- [x] v9.0 independent primary planner, broad route corridors, movable anchors and intermediate nodes, coarse joint relaxation, exact whole-skeleton preview and bounded edge-directed repair, legacy v8.6 safety net, diagnostics.
+- [ ] Unity compilation, replay v8.7 four failures, replay v8.3 five failures, 1000-room and new-seed regression. Measure v9 primary success and its overhead separately.
+- [ ] Improve corridor allocation/orientation and per-edge local repair; consider initial compound hubs and ordinary connector insertion in v9 planner only when evidence warrants. Preserve logical graph, difficulty, collision contract.
