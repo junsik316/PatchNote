@@ -108,6 +108,7 @@ public sealed class RoomSpatialHierarchy
         public int Id;
         public int SavedPlatformIndex = -1;
         public int TransitionConnectionId = -1;
+        public int TransitionConnectionId = -1;
         public List<int> RegionIds = new List<int>();
         public int CombatOwnerRegionId = -1;
     }
