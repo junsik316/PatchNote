@@ -118,6 +118,8 @@ public sealed class RoomSpatialHierarchy
         public int A, B;
         // True only after both directions have passed the movement validator.
         public bool BidirectionalVerified;
+        // Conservative tile envelope of both sampled player-body trajectories.
+        public List<Vector2Int> ReservedAirCells = new List<Vector2Int>();
     }
 
     // Logical projection only. No Platform instances are created here.

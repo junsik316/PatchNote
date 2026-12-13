@@ -95,8 +95,58 @@ public static class RoomTerrainGraphSeedChecks
         RunPhysicalTerrainChecks();
         RunCompoundTerrainChecks();
         RunRegionNetworkChecks();
+        RunRegionAirspaceChecks();
         RunWorldChecks();
         Debug.Log("[RoomGraphSeedChecks] Passed " + cases + " topology/door/seed cases plus replay checks.");
+    }
+
+    private static void RunRegionAirspaceChecks()
+    {
+        var go=new GameObject("RegionAirspaceSeedCheck");
+        try
+        {
+            var maker=go.AddComponent<RoomMaker>();
+            maker.BaseMoveSpeed=5f;maker.BaseRunMultiplier=2f;
+            maker.BaseJumpImpulse=10f;maker.BaseGravity=9.81f;
+            maker.BaseJumpCount=2;maker.PlayerWidth=1f;maker.PlayerHeight=1f;
+            var h=new RoomSpatialHierarchy();
+            var terrain=new System.Collections.Generic.List<RoomMaker.Platform>();
+            for(int i=0;i<2;i++)
+            {
+                var p=new RoomMaker.Platform(new Vector2Int(-12+i*8,-5),6,
+                    RoomMaker.Platform.PlatformType.Normal);
+                p.surfaceOffsets=new int[6];terrain.Add(p);
+                h.PhysicalNodes.Add(new RoomSpatialHierarchy.PhysicalNode{Id=i,SavedPlatformIndex=i});
+            }
+            h.Links.Add(new RoomSpatialHierarchy.PhysicalLink{A=0,B=1});
+            var original=terrain[0].position;
+            var oldSize=maker.Mapsize;
+            Require(maker.TryReserveRegionAirspace(h,terrain,out var failure),
+                "region airspace: "+failure);
+            var link=h.Links[0];
+            Require(link.BidirectionalVerified&&link.ReservedAirCells.Count>0,
+                "airspace bidirectional reservation");
+            Require(terrain[0].position==original&&maker.platforms.Count==0&&maker.Mapsize==oldSize,
+                "airspace preview restores planning coordinates and room state");
+            var cell=link.ReservedAirCells[0];
+            var obstruction=new RoomMaker.Platform(cell,1,RoomMaker.Platform.PlatformType.Normal);
+            Require(maker.BlocksRegionAirspace(h,obstruction),"reserved airspace intrusion");
+            obstruction.position=new Vector2Int(10000,10000);
+            Require(!maker.BlocksRegionAirspace(h,obstruction),"unrelated solid does not block airspace");
+            int count=link.ReservedAirCells.Count;
+            Require(maker.TryReserveRegionAirspace(h,terrain,out failure)&&
+                link.ReservedAirCells.Count==count,"airspace replay");
+            terrain[1].position=new Vector2Int(1000,-5);
+            h.Links.Add(new RoomSpatialHierarchy.PhysicalLink{A=1,B=0});
+            Require(!maker.TryReserveRegionAirspace(h,terrain,out failure)&&
+                link.BidirectionalVerified&&link.ReservedAirCells.Count==count,
+                "invalid preview leaves prior reservation unchanged");
+            h.Links.RemoveAt(1);
+            Require(!maker.TryReserveRegionAirspace(h,terrain,out failure)&&
+                link.BidirectionalVerified&&link.ReservedAirCells.Count==count&&maker.platforms.Count==0,
+                "unreachable preview is transactional");
+        }
+        finally{UnityEngine.Object.DestroyImmediate(go);}
     }
 
     private static void RunRegionNetworkChecks()
