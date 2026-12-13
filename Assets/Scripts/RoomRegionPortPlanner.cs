@@ -8,6 +8,7 @@ public static class RoomRegionPortPlanner
 {
     public static void Reset(RoomSpatialHierarchy hierarchy)
     {
+        hierarchy.SharedTerrainCandidates.Clear();
         hierarchy.SharedPortPairs=hierarchy.SeparatePortPairs=hierarchy.UnresolvedPortPairs=0;
         foreach(var r in hierarchy.Regions)foreach(var p in r.Ports)
         {
