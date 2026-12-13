@@ -299,6 +299,9 @@ public static partial class RoomGraphPlatformPlacer
         void BuildJobs(List<int> anchors)
         {
             var extra=new List<int>();
+            // Shared approaches are junctions even when their original role is Normal.
+            for(int id=0;id<shapes.Length;id++)
+                if(shapes[id].sharedGraphNodeIds.Count>0&&!anchors.Contains(id))extra.Add(id);
             foreach(var r in g.Routes)
                 if(r.Kind==TerrainRouteKind.Chord)
                 {
