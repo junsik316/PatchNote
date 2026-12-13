@@ -201,6 +201,40 @@ public static class RoomTerrainGraphSeedChecks
             string resolved=JsonUtility.ToJson(hierarchy);
             RoomRegionOverlapPlanner.PlanBest(graph,hierarchy,12f,8);
             Require(resolved==JsonUtility.ToJson(hierarchy),"overlap selection replay");
+            RoomRegionPortPlanner.Allocate(hierarchy,3);
+            Require(hierarchy.SharedPortPairs+hierarchy.SeparatePortPairs+
+                hierarchy.UnresolvedPortPairs==graph.Edges.Count,"port pair accounting");
+            Require(hierarchy.UnresolvedPortPairs==0,"missing landing window");
+            var connectionIds=new System.Collections.Generic.HashSet<int>();
+            foreach(var region in hierarchy.Regions)
+            foreach(var port in region.Ports)
+            {
+                var other=hierarchy.Regions[port.TargetRegionId];
+                var reverse=other.Ports.Find(p=>p.TargetRegionId==region.Id);
+                Require(reverse!=null&&reverse.ConnectionId==port.ConnectionId&&
+                    reverse.Kind==port.Kind&&port.ConnectionId>=0,"reciprocal port mismatch");
+                Require((port.ApproachDirection+reverse.ApproachDirection).sqrMagnitude<.0001f&&
+                    Mathf.Abs(port.ApproachDirection.sqrMagnitude-1f)<.0001f,"port approach mismatch");
+                Require(port.LandingArea.width>=region.Demand.PortLandingWidth&&
+                    port.LandingArea.height>=4&&region.Cells.Exists(c=>
+                        RoomRegionOverlapPlanner.Intersect(c,port.LandingArea).Equals(port.LandingArea)),
+                    "port window capacity or containment");
+                if(port.Kind==RoomSpatialHierarchy.PortKind.SharedLanding)
+                    Require(port.LandingArea.Equals(reverse.LandingArea)&&
+                        region.Role!=TerrainNodeRole.Door&&region.Role!=TerrainNodeRole.Start&&
+                        other.Role!=TerrainNodeRole.Door&&other.Role!=TerrainNodeRole.Start,
+                        "invalid shared port");
+                if(region.Id<other.Id)Require(connectionIds.Add(port.ConnectionId),"duplicate connection id");
+            }
+            Require(connectionIds.Count==graph.Edges.Count,"connection count");
+            Require(hierarchy.PhysicalNodes.Count==0&&hierarchy.Links.Count==0,
+                "port planning created physical nodes");
+            string allocated=JsonUtility.ToJson(hierarchy);
+            RoomRegionPortPlanner.Allocate(hierarchy,3);
+            Require(allocated==JsonUtility.ToJson(hierarchy),"port allocation replay");
+            RoomRegionOverlapPlanner.PlanBest(graph,hierarchy,12f,8);
+            RoomRegionPortPlanner.Allocate(hierarchy,3);
+            Require(allocated==JsonUtility.ToJson(hierarchy),"port allocation upstream replay");
         }
     }
 
