@@ -485,6 +485,12 @@ public partial class RoomMaker
                 SplitStage=splitStage,SplitNode=splitStage>0?splitNode:-1,SplitDegree=splitStage>0?degrees[splitNode]:0,RouteSpaceAttempt=routeSpaces};
             LastGraphDiagnostic.Attempts.Add(currentGraphReport);
             if(routeSpaces)currentGraphReport.JobFailures.Add("v9 route-space primary planning, seedAttempt=0");
+            currentGraphReport.SharedHubAttempt=sharedHub;
+            if(sharedHub)
+            {
+                currentGraphReport.SharedHubMembers=logicalShapes[splitNode].sharedGraphNodeIds.Count+1;
+                currentGraphReport.SharedHubDifficultySpent=logicalShapes[splitNode].sharedDifficultySpent;
+            }
             if(sharedHub)currentGraphReport.JobFailures.Add($"v9.1 shared hub nodes={logicalShapes[splitNode].sharedGraphNodeIds.Count+1} difficultySpent={logicalShapes[splitNode].sharedDifficultySpent} physicalNodes={shapes.Length}/{graph.Nodes.Count}");
             if(flexibleStage>0)currentGraphReport.JobFailures.Add($"flexible rescue stage={flexibleStage} seedAttempt={seedAttempt}");
             if(anchorSpaceStage>0)currentGraphReport.JobFailures.Add($"anchor space rescue stage={anchorSpaceStage} seedAttempt={seedAttempt}");
@@ -574,6 +580,7 @@ public partial class RoomMaker
             }
             data.graphPlacementAttempt = attempt;
             currentGraphReport.RouteSpaceSuccess=routeSpaces;
+            currentGraphReport.SharedHubSuccess=sharedHub;
             currentGraphReport.FlexibleRoomSuccess=flexibleStage>0;
             currentGraphReport.AnchorSpaceRoomSuccess=anchorSpaceStage>0;
             currentGraphReport.SplitRoomSuccess=splitStage>0;
