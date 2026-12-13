@@ -129,6 +129,48 @@ public static class RoomPlacementChecks
     }
     private const string FailurePath="Library/PatchNote.RoomPlacementFailures.json";
     private const string V83FailurePath="Library/PatchNote.RoomPlacementV83Failures.json";
+    private const string PlacementReportPath="Library/PatchNote.RoomPlacementReport.txt";
+    private const string BaselineReportPath="Library/PatchNote.RoomPlacementV83Report.txt";
+    private const string ReplayReportPath="Library/PatchNote.RoomPlacementReplayReport.txt";
+
+    [MenuItem("PatchNote/Diagnostics/Open latest placement report")]
+    public static void OpenPlacementReport()=>OpenReport(PlacementReportPath);
+
+    [MenuItem("PatchNote/Diagnostics/Open latest replay report")]
+    public static void OpenReplayReport()=>OpenReport(ReplayReportPath);
+
+    private static void OpenReport(string path)
+    {
+        if(!System.IO.File.Exists(path))
+        {Debug.LogWarning("[RoomPlacementChecks] No report yet: "+path);return;}
+        EditorUtility.RevealInFinder(System.IO.Path.GetFullPath(path));
+    }
+
+    private static void SaveReport(string path,StringBuilder report)
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory("Library");
+            System.IO.File.WriteAllText(path,report.ToString(),new UTF8Encoding(false));
+            Debug.Log("[RoomPlacementChecks] Complete shareable report: "+System.IO.Path.GetFullPath(path));
+        }
+        catch(Exception e){Debug.LogError("[RoomPlacementChecks] Cannot save text report: "+e);}
+    }
+
+    private static void AppendReport(StringBuilder report,string text)
+    {
+        report.AppendLine(text).AppendLine();
+    }
+
+    // One console entry per room, with the full untruncated record always
+    // written to the text report. Unity may truncate long console entries.
+    private static void LogRoom(string header,string details,string path)
+    {
+        string block=header+"\n"+details;
+        if(block.Length<=12000)Debug.Log(block);
+        else Debug.Log(header+"\n"+details.Substring(0,Math.Min(details.Length,3000))+
+            "\n[Console preview only; all attempts are in "+path+"]");
+    }
 
     [MenuItem("PatchNote/Diagnostics/Capture v8.3 failure baseline (1000)")]
     public static void CaptureV83Baseline()=>Run(1000,true);
@@ -158,6 +200,8 @@ public static class RoomPlacementChecks
         if(file==null||file.cases==null){Debug.LogError("[FailureReplay] Invalid failure file.");return;}
         var go=new GameObject("Temporary failed room replay");go.hideFlags=HideFlags.HideAndDontSave;go.SetActive(false);
         int normal=0,fallback=0,error=0,skipped=0,processed=0;
+        var textReport=new StringBuilder();
+        AppendReport(textReport,$"[FailureReplay] source={path} cases={file.cases.Count}");
         DebugEntries.Clear();
         try
         {
@@ -166,7 +210,8 @@ public static class RoomPlacementChecks
             maker.mapTree=map;maker.mapManager=source.mapManager;maker.LogRoomGeneration=false;
             maker.GraphCaptureDebugSnapshot=captureSnapshots;
             if(earlySplit.HasValue){maker.GraphNodeSplitRecovery=true;maker.GraphSplitEarly=earlySplit.Value;}
-            Debug.Log($"[FailureReplay] version={RoomMaker.GraphPlacementVersion} v9={maker.GraphRouteSpacePlanning} legacyJoint={maker.GraphRouteSpaceLegacyJointFallback} snapshots={maker.GraphCaptureDebugSnapshot} joint entrances={maker.GraphJointEntranceRecovery} initial attempts={maker.GraphJointEntrancesOnInitialAttempts} split={maker.GraphNodeSplitRecovery} early={maker.GraphSplitEarly} degree={maker.GraphNodeSplitMinDegree} attempts={maker.GraphNodeSplitAttempts} checks={maker.GraphSplitPlacementChecks} recovery passes={maker.GraphSplitRecoveryPasses} recovery checks={maker.GraphSplitRecoveryChecks}");
+            string settings=$"[FailureReplay] version={RoomMaker.GraphPlacementVersion} v9={maker.GraphRouteSpacePlanning} legacyJoint={maker.GraphRouteSpaceLegacyJointFallback} snapshots={maker.GraphCaptureDebugSnapshot} joint entrances={maker.GraphJointEntranceRecovery} initial attempts={maker.GraphJointEntrancesOnInitialAttempts} split={maker.GraphNodeSplitRecovery} early={maker.GraphSplitEarly} degree={maker.GraphNodeSplitMinDegree} attempts={maker.GraphNodeSplitAttempts} checks={maker.GraphSplitPlacementChecks} recovery passes={maker.GraphSplitRecoveryPasses} recovery checks={maker.GraphSplitRecoveryChecks}";
+            AppendReport(textReport,settings);Debug.Log(settings);
             maker.tilemap=null;maker.tileset=null;maker.doorPrefab=null;
             int world=int.MinValue,stage=int.MinValue;
             foreach(var c in file.cases)
@@ -177,7 +222,7 @@ public static class RoomPlacementChecks
                 {world=c.world;stage=c.stage;map.GenerateMap(map.CaptureGenerationContext(world,stage));}
                 var node=map.GetRooms().Find(n=>n.roomId==c.room&&n.roomSeed==c.seed);
                 if(node==null||node.type==MapTree.NodeType.boss)
-                {skipped++;Debug.LogWarning($"[FailureReplay] seed mismatch world={world} stage={stage} room={c.room} seed={c.seed}");continue;}
+                {skipped++;string msg=$"[FailureReplay] seed mismatch world={world} stage={stage} room={c.room} seed={c.seed}";AppendReport(textReport,msg);Debug.LogWarning(msg);continue;}
                 try
                 {
                     long start=Stopwatch.GetTimestamp();
@@ -190,29 +235,24 @@ public static class RoomPlacementChecks
                     else{error++;result="error";}
                     var d=maker.LastGraphDiagnostic;
                     string header=$"[FailureReplay] world={world} stage={stage} room={c.room} seed={c.seed} topology={c.topology} result={result} generation={elapsed:F2}ms";
-                    Debug.Log(header+" previous="+c.reason);
-                    LogAttemptDetails(header,FailureDetails(d));
+                    header+=" previous="+c.reason;
+                    string details=FailureDetails(d);
+                    AppendReport(textReport,header+"\n"+details);
+                    LogRoom(header,details,ReplayReportPath);
                     if(d!=null&&d.Snapshot!=null&&DebugEntries.Count<128)
                         DebugEntries.Add(new DebugEntry{Label=$"replay world={world} stage={stage} room={c.room} {result}",Snapshot=d.Snapshot});
                 }
-                catch(Exception e){error++;Debug.LogError($"[FailureReplay] seed={c.seed} {e}");}
+                catch(Exception e){error++;string msg=$"[FailureReplay] world={world} stage={stage} room={c.room} seed={c.seed} result=error {e}";AppendReport(textReport,msg);Debug.LogError(msg);}
             }
         }
+        catch(Exception e){string msg="[FailureReplay] Replay interrupted: "+e;AppendReport(textReport,msg);Debug.LogError(msg);}
         finally
         {
             EditorUtility.ClearProgressBar();UnityEngine.Object.DestroyImmediate(go);
-            Debug.Log($"[FailureReplay] processed={processed}/{file.cases.Count} normal={normal} fallback={fallback} error={error} skipped={skipped}");
+            string summary=$"[FailureReplay] processed={processed}/{file.cases.Count} normal={normal} fallback={fallback} error={error} skipped={skipped}";
+            AppendReport(textReport,summary);Debug.Log(summary);
+            SaveReport(ReplayReportPath,textReport);
         }
-    }
-
-    // Keep each attempt in a separate console entry. The complete details
-    // also remain in the captured failure JSON, independent of UI truncation.
-    private static void LogAttemptDetails(string header,string details)
-    {
-        if(string.IsNullOrEmpty(details))return;
-        var chunks=details.Split(new[]{"\nattempt="},StringSplitOptions.None);
-        for(int i=0;i<chunks.Length;i++)
-            Debug.Log(header+"\n"+(i==0?"":"attempt=")+chunks[i]);
     }
 
     private static string FailureDetails(RoomMaker.GraphDiagnostic d)
@@ -269,6 +309,9 @@ public static class RoomPlacementChecks
         {
             Debug.LogWarning("[RoomPlacementChecks] Missing player prefab or enemy spawner: default movement or empty enemy slots will be used. Results may differ from gameplay.");
         }
+        string reportPath=v83Baseline?BaselineReportPath:PlacementReportPath;
+        var textReport=new StringBuilder();
+        var roomRecords=new StringBuilder();
         var all = new Counts();
         var groups = new Dictionary<string, Counts>();
         var attempts = new SortedDictionary<int, int>();
@@ -301,7 +344,8 @@ public static class RoomPlacementChecks
             if(v83Baseline){maker.GraphNodeSplitRecovery=false;maker.GraphJointEntranceRecovery=false;maker.GraphRouteSpacePlanning=false;}
             // No renderer references should be used by the shared data path.
             maker.tilemap = null; maker.tileset = null; maker.doorPrefab = null;
-            Debug.Log($"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion} v9={maker.GraphRouteSpacePlanning} legacyJoint={maker.GraphRouteSpaceLegacyJointFallback}, anchor iterations={maker.GraphAnchorRelaxIterations}, reservations={maker.GraphReserveJumpSpaces}, penalty={maker.GraphReservationPenalty}, snapshots={maker.GraphCaptureDebugSnapshot}, optimized collision={maker.GraphOptimizeCollision}, optimization revision={RoomMaker.GraphCollisionOptimizationRevision}, motion templates={maker.GraphOptimizeJumpMotion}, result cache={maker.GraphCacheJumpResults}, supplementary slicing={maker.GraphSliceSupplementary}, slice size={maker.GraphSliceCellSize}, route recovery={maker.GraphRouteRecovery}, recovery passes={maker.GraphRouteRecoveryPasses}, recovery checks/pass={maker.GraphRouteRecoveryChecks}, v8.3 baseline={v83Baseline}, protected owner recovery={maker.GraphProtectedOwnerRecovery}, owner passes={maker.GraphProtectedOwnerPasses}, owner checks/pass={maker.GraphProtectedOwnerChecks}, flex={maker.GraphFlexibleRecovery}, flex attempts={maker.GraphFlexibleAttempts}, flex search limit={maker.GraphFlexibleArcSearchLimit}, flex alternatives={maker.GraphFlexibleAlternatives}, prefer high={maker.GraphPreferHighArcs}, anchor space recovery={maker.GraphAnchorSpaceRecovery}, anchor space attempts={maker.GraphAnchorSpaceAttempts}, anchor space passes={maker.GraphAnchorSpacePasses}, split recovery={maker.GraphNodeSplitRecovery}, split degree={maker.GraphNodeSplitMinDegree}, split attempts={maker.GraphNodeSplitAttempts}, deck width={maker.GraphConnectiveBridgeWidth}, split early={maker.GraphSplitEarly}, split checks={maker.GraphSplitPlacementChecks}, split recovery passes={maker.GraphSplitRecoveryPasses}, split recovery checks={maker.GraphSplitRecoveryChecks}, joint entrance recovery={maker.GraphJointEntranceRecovery}, joint initial attempts={maker.GraphJointEntrancesOnInitialAttempts}");
+            string settings=$"[RoomPlacementChecks] requested={requested}, seed sequence=0.., carving={maker.CarvingStrength}, extras={maker.UseGraphSupplementaryTerrain}, attempts={maker.GraphPlacementAttempts}, checks={maker.GraphPlacementChecks}, version={RoomMaker.GraphPlacementVersion} v9={maker.GraphRouteSpacePlanning} legacyJoint={maker.GraphRouteSpaceLegacyJointFallback}, anchor iterations={maker.GraphAnchorRelaxIterations}, reservations={maker.GraphReserveJumpSpaces}, penalty={maker.GraphReservationPenalty}, snapshots={maker.GraphCaptureDebugSnapshot}, optimized collision={maker.GraphOptimizeCollision}, optimization revision={RoomMaker.GraphCollisionOptimizationRevision}, motion templates={maker.GraphOptimizeJumpMotion}, result cache={maker.GraphCacheJumpResults}, supplementary slicing={maker.GraphSliceSupplementary}, slice size={maker.GraphSliceCellSize}, route recovery={maker.GraphRouteRecovery}, recovery passes={maker.GraphRouteRecoveryPasses}, recovery checks/pass={maker.GraphRouteRecoveryChecks}, v8.3 baseline={v83Baseline}, protected owner recovery={maker.GraphProtectedOwnerRecovery}, owner passes={maker.GraphProtectedOwnerPasses}, owner checks/pass={maker.GraphProtectedOwnerChecks}, flex={maker.GraphFlexibleRecovery}, flex attempts={maker.GraphFlexibleAttempts}, flex search limit={maker.GraphFlexibleArcSearchLimit}, flex alternatives={maker.GraphFlexibleAlternatives}, prefer high={maker.GraphPreferHighArcs}, anchor space recovery={maker.GraphAnchorSpaceRecovery}, anchor space attempts={maker.GraphAnchorSpaceAttempts}, anchor space passes={maker.GraphAnchorSpacePasses}, split recovery={maker.GraphNodeSplitRecovery}, split degree={maker.GraphNodeSplitMinDegree}, split attempts={maker.GraphNodeSplitAttempts}, deck width={maker.GraphConnectiveBridgeWidth}, split early={maker.GraphSplitEarly}, split checks={maker.GraphSplitPlacementChecks}, split recovery passes={maker.GraphSplitRecoveryPasses}, split recovery checks={maker.GraphSplitRecoveryChecks}, joint entrance recovery={maker.GraphJointEntranceRecovery}, joint initial attempts={maker.GraphJointEntrancesOnInitialAttempts}";
+            AppendReport(textReport,settings);Debug.Log(settings);
             for (int world = 0; all.Total < requested && !cancelled; world++)
             {
                 int stage = 1 + world % 3;
@@ -385,11 +429,14 @@ public static class RoomPlacementChecks
                     Tally(groups, "doors/" + node.connections.Count, result);
                     Tally(groups, "room/" + node.type, result);
                     Tally(groups, "difficulty/" + node.targetDifficulty, result);
+                    string roomDetails=FailureDetails(diagnostic);
+                    string roomHeader=$"[RoomPlacementChecks] world={world} stage={stage} room={node.roomId} seed={node.roomSeed} topology={topology} doors={node.connections.Count} result={(result==0?"normal":result==1?"fallback":"error")} generation={elapsed*1000.0/Stopwatch.Frequency:F2}ms reason={reason??"none"}";
+                    AppendReport(roomRecords,roomHeader+"\n"+roomDetails);
                     if (result != 0)
                     {
                         reason = reason ?? "unknown failure";
                         failureFile.cases.Add(new FailureCase{world=world,stage=stage,room=node.roomId,seed=node.roomSeed,
-                            topology=topology,reason=reason,details=FailureDetails(diagnostic)});
+                            topology=topology,reason=reason,details=roomDetails});
                         failures.Add($"world={world} stage={stage} room={node.roomId} roomSeed={node.roomSeed} topology={topology} doors={node.connections.Count} result={(result == 1 ? "SafeFallback" : "ERROR")} reason={reason}");
                         // Aggregate exhausted-search messages independently of check count.
                         int sep = reason.IndexOf(", checks=", StringComparison.Ordinal);
@@ -402,7 +449,8 @@ public static class RoomPlacementChecks
         }
         catch (Exception e)
         {
-            Debug.LogError("[RoomPlacementChecks] Run interrupted: " + e);
+            string msg="[RoomPlacementChecks] Run interrupted: "+e;
+            AppendReport(textReport,msg);Debug.LogError(msg);
         }
         finally
         {
@@ -434,26 +482,26 @@ public static class RoomPlacementChecks
         var keys = new List<string>(groups.Keys); keys.Sort(StringComparer.Ordinal);
         foreach (var key in keys) report.Append("\n  ").Append(key).Append(": ").Append(groups[key].Summary());
         foreach (var pair in reasons) report.Append($"\n  failure reason ({pair.Value}): {pair.Key}");
-        Debug.Log(report.ToString());
+        AppendReport(textReport,report.ToString());Debug.Log(report.ToString());
         var detail=new StringBuilder("[RoomPlacementChecks] Reservation diagnostics (all attempts; position-prunes and sampled rejects have different units)");
         foreach(var pair in reservations)detail.Append("\n  ").Append(pair.Key).Append(": ").Append(pair.Value.Summary());
-        Debug.Log(detail.ToString());
+        AppendReport(textReport,detail.ToString());Debug.Log(detail.ToString());
         var timing=new StringBuilder("[RoomPlacementChecks] Phase timing (per room, all attempts)");
         foreach(var pair in perf)timing.Append("\n  ").Append(pair.Key).Append(": ").Append(pair.Value.Summary());
-        Debug.Log(timing.ToString());
+        AppendReport(textReport,timing.ToString());Debug.Log(timing.ToString());
         var complexityTiming=new StringBuilder("[RoomPlacementChecks] Topology x doors timing");
         foreach(var pair in complexityPerf)
         {
             complexityTiming.Append("\n  ").Append(pair.Key).Append(": ").Append(pair.Value.Summary());
-            if(complexityTiming.Length>8000){Debug.Log(complexityTiming.ToString());complexityTiming.Clear();}
+            if(complexityTiming.Length>8000){AppendReport(textReport,complexityTiming.ToString());Debug.Log(complexityTiming.ToString());complexityTiming.Clear();complexityTiming.Append("[RoomPlacementChecks] Topology x doors timing (continued)");}
         }
-        if(complexityTiming.Length>0)Debug.Log(complexityTiming.ToString());
-        // Chunk seed logs so a large run does not exceed one console entry.
-        for (int i = 0; i < failures.Count; i += 20)
-            Debug.Log("[RoomPlacementChecks] Failure seeds\n" +
-                string.Join("\n", failures.GetRange(i, Math.Min(20, failures.Count - i))));
+        if(complexityTiming.Length>0){AppendReport(textReport,complexityTiming.ToString());Debug.Log(complexityTiming.ToString());}
+        AppendReport(textReport,"[RoomPlacementChecks] Failure seeds\n"+string.Join("\n",failures));
         foreach(var c in failureFile.cases)
-            LogAttemptDetails($"[RoomPlacementChecks] Failure analysis world={c.world} stage={c.stage} room={c.room} seed={c.seed} topology={c.topology}",c.details);
+            LogRoom($"[RoomPlacementChecks] Failure analysis world={c.world} stage={c.stage} room={c.room} seed={c.seed} topology={c.topology} reason={c.reason}",c.details,reportPath);
+        textReport.AppendLine("[RoomPlacementChecks] All room records (all attempts in chronological order)");
+        textReport.Append(roomRecords);
+        SaveReport(reportPath,textReport);
     }
 }
 
