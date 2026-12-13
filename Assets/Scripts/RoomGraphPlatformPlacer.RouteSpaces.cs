@@ -187,10 +187,42 @@ public static partial class RoomGraphPlatformPlacer
             {
                 int step=Mathf.Max(1,Mathf.RoundToInt(rise*(pass<2?.50f:pass<4?.25f:.13f)));
                 bool moved=false;
-                for(int k=0;k<shapes.Length;k++)
+                // Visit the most constrained platforms first. Count feasible
+                // local positions using only hard geometric constraints; use
+                // degree and the original sweep direction for stable ties.
+                var order=new List<int>();
+                var feasible=new int[shapes.Length];
+                for(int id=0;id<shapes.Length;id++)
                 {
-                    int id=(pass+variant)%2==0?k:shapes.Length-1-k;
                     if(focus!=null&&!focus[id])continue;
+                    order.Add(id);
+                    var p=shapes[id];var origin=p.position;
+                    try
+                    {
+                        for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)
+                        {
+                            p.position=origin+new Vector2Int(x*step,y*step);
+                            if(!inside(p))continue;
+                            bool fits=true;
+                            for(int j=0;j<shapes.Length&&fits;j++)
+                                if(j!=id&&(PairCost(id,j)>0||PairCost(j,id)>0))fits=false;
+                            foreach(int j in routeNeighbours[id])
+                                if(fits&&!CanReach(p,shapes[j]))fits=false;
+                            if(fits)feasible[id]++;
+                        }
+                    }
+                    finally{p.position=origin;}
+                }
+                bool forward=(pass+variant)%2==0;
+                order.Sort((a,b)=>
+                {
+                    int c=feasible[a].CompareTo(feasible[b]);
+                    if(c!=0)return c;
+                    c=routeNeighbours[b].Count.CompareTo(routeNeighbours[a].Count);
+                    return c!=0?c:forward?a.CompareTo(b):b.CompareTo(a);
+                });
+                foreach(int id in order)
+                {
                     var p=shapes[id];var start=p.position;var best=start;
                     float score=RouteNodeCost(id);
                     for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)
