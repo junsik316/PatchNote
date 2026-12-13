@@ -20,6 +20,7 @@ public sealed class RoomSpatialHierarchy
     public int UnrelatedOverlapArea;
     public int SelectedLayoutVariant = -1;
     public int SharedPortPairs, SeparatePortPairs, UnresolvedPortPairs;
+    public List<SharedTerrainCandidate> SharedTerrainCandidates = new List<SharedTerrainCandidate>();
 
     [Serializable]
     public sealed class SpatialRoute
@@ -82,6 +83,23 @@ public sealed class RoomSpatialHierarchy
         public bool ReusesLandingSpace;
         public Vector2 ApproachDirection;
         public List<int> PhysicalNodeIds = new List<int>();
+    }
+
+    public enum SharedTerrainKind { CommonSurface, SpanningSurface, Compound }
+
+    [Serializable]
+    public sealed class SharedTerrainCandidate
+    {
+        public int ConnectionId;
+        public int RegionA, RegionB;
+        public SharedTerrainKind Kind;
+        public RectInt SurfaceWindow;
+        public RectInt RegionAWindow, RegionBWindow;
+        public int RequiredCombatWidth;
+        public int CombatOwnerRegionId = -1;
+        public float OverlapRatio;
+        public bool CoversAllPorts;
+        // Alternatives may conflict; selection and actual physics are later stages.
     }
 
     [Serializable]
