@@ -50,7 +50,8 @@ public partial class RoomMaker
     public bool GraphRouteSpaceLegacyJointFallback = false;
     public bool GraphSharedHubPlanning = true; // legacy Inspector name: shared approach platforms
     [Range(2,3)] public int GraphSharedHubMaxNeighbours = 3;
-    public const int GraphPlacementVersion = 18;
+    public const int GraphPlacementVersion = 19;
+    public bool GraphRegionPlanning = true;
     public const int GraphCollisionOptimizationRevision = 3;
 
     // Physics-only templates, scoped to one generation attempt. They can
@@ -401,11 +402,13 @@ public partial class RoomMaker
         int splitInsert=GraphSplitEarly?1:spaceEnd;
         int sharedAttempts=GraphRouteSpacePlanning&&GraphSharedHubPlanning&&splitNode>=0&&
             graph.Nodes[splitNode].Role==TerrainNodeRole.Hub&&degrees[splitNode]>=3?1:0;
-        int routeSpaceAttempts=GraphRouteSpacePlanning?1+sharedAttempts:0;
+        int regionAttempts=GraphRouteSpacePlanning&&GraphRegionPlanning?1:0;
+        int routeSpaceAttempts=(GraphRouteSpacePlanning?1+sharedAttempts:0)+regionAttempts;
         for (int attempt = 0; attempt < routeSpaceAttempts+spaceEnd+splitAttempts; attempt++)
         {
             bool routeSpaces=attempt<routeSpaceAttempts;
-            bool sharedHub=attempt<sharedAttempts;
+            bool regionPlan=attempt<regionAttempts;
+            bool sharedHub=!regionPlan&&attempt<regionAttempts+sharedAttempts;
             int legacyAttempt=attempt-routeSpaceAttempts;
             int splitStage=!routeSpaces&&legacyAttempt>=splitInsert&&legacyAttempt<splitInsert+splitAttempts?
                 legacyAttempt-splitInsert+1:0;
@@ -482,9 +485,10 @@ public partial class RoomMaker
             Mapsize = new Vector2Int(extent * 2, extent * 2 + TopEmptyMargin);
             LastGraphDiagnostic.ShapeTicks+=Stopwatch.GetTimestamp()-phaseStart;
             currentGraphReport=new RoomGraphPlatformPlacer.Report{FlexibleStage=flexibleStage,AnchorSpaceStage=anchorSpaceStage,
-                SplitStage=splitStage,SplitNode=splitStage>0?splitNode:-1,SplitDegree=splitStage>0?degrees[splitNode]:0,RouteSpaceAttempt=routeSpaces};
+                SplitStage=splitStage,SplitNode=splitStage>0?splitNode:-1,SplitDegree=splitStage>0?degrees[splitNode]:0,RouteSpaceAttempt=routeSpaces&&!regionPlan,RegionAttempt=regionPlan};
             LastGraphDiagnostic.Attempts.Add(currentGraphReport);
-            if(routeSpaces)currentGraphReport.JobFailures.Add("v9 route-space primary planning, seedAttempt=0");
+            if(regionPlan)currentGraphReport.JobFailures.Add("v10 region-first primary planning, seedAttempt=0");
+            else if(routeSpaces)currentGraphReport.JobFailures.Add("v9 route-space fallback planning, seedAttempt=0");
             currentGraphReport.SharedHubAttempt=sharedHub;
             if(sharedHub)
             {
@@ -582,7 +586,8 @@ public partial class RoomMaker
                 continue;
             }
             data.graphPlacementAttempt = attempt;
-            currentGraphReport.RouteSpaceSuccess=routeSpaces;
+            currentGraphReport.RouteSpaceSuccess=routeSpaces&&!regionPlan;
+            currentGraphReport.RegionSuccess=regionPlan;
             currentGraphReport.SharedHubSuccess=sharedHub;
             currentGraphReport.FlexibleRoomSuccess=flexibleStage>0;
             currentGraphReport.AnchorSpaceRoomSuccess=anchorSpaceStage>0;

@@ -306,6 +306,257 @@ public static partial class RoomGraphPlatformPlacer
             }
         }
 
+        // v10: route windows are the design variables. A logical junction
+        // is realized only in the intersection of its incident windows.
+        // No physical platform is committed during region optimization.
+        sealed class RegionLane
+        {
+            public Job Job;
+            public Vector2 A,B;
+            public float Bend;
+            public float Length;
+            public float[] T;
+            public float[] HalfX,HalfY;
+        }
+        readonly List<RegionLane> regionLanes=new List<RegionLane>();
+        Vector2 RegionPoint(RegionLane lane,int k)
+        {
+            float t=lane.T[k];
+            Vector2 d=lane.B-lane.A;
+            Vector2 normal=d.sqrMagnitude>.01f?new Vector2(-d.y,d.x).normalized:Vector2.up;
+            return Vector2.Lerp(lane.A,lane.B,t)+normal*lane.Bend*Mathf.Sin(Mathf.PI*t);
+        }
+        void InitRegionLanes(int variant)
+        {
+            regionLanes.Clear();
+            Vector2 mean=Vector2.zero;
+            int count=0;
+            foreach(var job in jobs)
+            {
+                var ids=job.Route.NodeIds;
+                mean+=hints[ids[0]]+hints[ids[ids.Count-1]];count+=2;
+            }
+            mean/=Mathf.Max(1,count);
+            float sx=variant%3==0?1f:variant%3==1?1.35f:.82f;
+            float sy=variant%3==0?1f:variant%3==1?.85f:1.35f;
+            Vector2 Seed(int id)
+            {
+                Vector2 d=hints[id]-mean;
+                return new Vector2(rootX+d.x*sx,originY+d.y*sy);
+            }
+            foreach(var job in jobs)
+            {
+                var ids=job.Route.NodeIds;
+                int n=ids.Count;
+                var lane=new RegionLane{Job=job,A=Seed(ids[0]),B=Seed(ids[n-1]),
+                    T=new float[n],HalfX=new float[n],HalfY=new float[n]};
+                for(int k=1;k<n;k++)
+                {
+                    var a=shapes[ids[k-1]];var b=shapes[ids[k]];
+                    lane.T[k]=lane.T[k-1]+(a.width+b.width)*.5f+Mathf.Max(body+1,reach[rise]*.32f);
+                }
+                lane.Length=Mathf.Max(1,lane.T[n-1]);
+                for(int k=0;k<n;k++)
+                {
+                    lane.T[k]/=lane.Length;
+                    // These windows describe allowable landing centers,
+                    // not physical solids. Full platform clearance is checked below.
+                    lane.HalfX[k]=Mathf.Max(2,reach[rise]*.32f);
+                    lane.HalfY[k]=Mathf.Max(2,rise*.38f);
+                }
+                if(job.Route.Kind==TerrainRouteKind.Ring)
+                {
+                    Vector2 d=lane.B-lane.A;
+                    Vector2 normal=d.sqrMagnitude>.01f?new Vector2(-d.y,d.x).normalized:Vector2.up;
+                    float sign=Vector2.Dot((lane.A+lane.B)*.5f-new Vector2(rootX,originY),normal)<0?-1:1;
+                    if(g.Context.DoorCount==2)sign=1;
+                    lane.Bend=sign*Mathf.Max(rise*.7f,Vector2.Distance(lane.A,lane.B)*.18f);
+                }
+                else if(variant>=3)lane.Bend=(job.Id%2==0?1:-1)*rise*.6f;
+                regionLanes.Add(lane);
+            }
+        }
+
+        // Intersect all incident route landing windows. The center of the
+        // common feasible interval is the emergent junction location.
+        // Missing intersections remain a hard penalty during optimization.
+        float RealizeRegions(out int missing,out int junctions)
+        {
+            int n=shapes.Length;
+            var lo=new Vector2[n];var hi=new Vector2[n];var sum=new Vector2[n];var counts=new int[n];
+            for(int id=0;id<n;id++)
+            {
+                lo[id]=new Vector2(float.NegativeInfinity,float.NegativeInfinity);
+                hi[id]=new Vector2(float.PositiveInfinity,float.PositiveInfinity);
+            }
+            float cost=0;missing=0;junctions=0;
+            foreach(var lane in regionLanes)
+            {
+                var ids=lane.Job.Route.NodeIds;
+                float length=0;Vector2 last=lane.A;
+                for(int k=0;k<ids.Count;k++)
+                {
+                    int id=ids[k];Vector2 p=RegionPoint(lane,k);
+                    var half=new Vector2(lane.HalfX[k],lane.HalfY[k]);
+                    lo[id]=Vector2.Max(lo[id],p-half);hi[id]=Vector2.Min(hi[id],p+half);
+                    sum[id]+=p;counts[id]++;
+                    if(k>0)length+=Vector2.Distance(last,p);
+                    last=p;
+                }
+                cost+=.15f*Mathf.Abs(length-lane.Length)/Mathf.Max(1,lane.Length);
+            }
+            for(int id=0;id<n;id++)
+            {
+                if(counts[id]==0)
+                {
+                    // A zero-door room can contain only its entry.
+                    shapes[id].position=new Vector2Int(rootX,originY);
+                    continue;
+                }
+                if(counts[id]>1)junctions++;
+                float dx=Mathf.Max(0,lo[id].x-hi[id].x),dy=Mathf.Max(0,lo[id].y-hi[id].y);
+                if(dx>0||dy>0){missing++;cost+=100+dx*dx+dy*dy;}
+                Vector2 p=sum[id]/counts[id];
+                p.x=dx>0?(lo[id].x+hi[id].x)*.5f:Mathf.Clamp(p.x,lo[id].x,hi[id].x);
+                p.y=dy>0?(lo[id].y+hi[id].y)*.5f:Mathf.Clamp(p.y,lo[id].y,hi[id].y);
+                shapes[id].position=Tile(p);
+                // Rounding must not create a junction outside the common window.
+                if(dx==0&&dy==0&&(shapes[id].position.x<lo[id].x||shapes[id].position.x>hi[id].x||
+                    shapes[id].position.y<lo[id].y||shapes[id].position.y>hi[id].y))
+                {missing++;cost+=100;}
+            }
+            return cost;
+        }
+
+        float RegionLayoutCost(out int missing,out int junctions,out int bounds,out int crowded,out int unreachable)
+        {
+            report.RegionScores++;
+            float cost=RealizeRegions(out missing,out junctions);
+            bounds=0;crowded=0;unreachable=0;
+            for(int i=0;i<shapes.Length;i++)
+            {
+                if(!inside(shapes[i])){bounds++;cost+=100000;}
+                for(int j=i+1;j<shapes.Length;j++)
+                {
+                    float pair=PairCost(i,j)+PairCost(j,i);
+                    if(pair>0){crowded++;cost+=pair;}
+                }
+                foreach(int j in routeNeighbours[i])if(j>i)
+                {
+                    if(!CanReach(shapes[i],shapes[j]))unreachable++;
+                    cost+=RouteEdgeCost(i,j);
+                }
+            }
+            return cost;
+        }
+
+        // Move or deform whole corridors. Endpoints are region endpoints,
+        // not committed hub/door positions. Junctions are recomputed after
+        // each proposal. Work is bounded by a fixed number of evaluations.
+        void OptimizeRegionLanes(int variant,int passes)
+        {
+            for(int pass=0;pass<passes;pass++)
+            {
+                float step=Mathf.Max(1,rise*(pass<2?.8f:pass<4?.4f:.2f));
+                for(int index=0;index<regionLanes.Count;index++)
+                {
+                    var lane=regionLanes[(pass+variant)%2==0?index:regionLanes.Count-1-index];
+                    Vector2 a=lane.A,b=lane.B,bestA=a,bestB=b;
+                    float bend=lane.Bend,bestBend=bend;
+                    float best=RegionLayoutCost(out _,out _,out _,out _,out _);
+                    for(int mode=0;mode<4;mode++)
+                    for(int direction=0;direction<(mode==3?2:8);direction++)
+                    {
+                        lane.A=a;lane.B=b;lane.Bend=bend;
+                        float angle=direction*Mathf.PI*.25f;
+                        Vector2 delta=new Vector2(Mathf.Cos(angle),Mathf.Sin(angle))*step;
+                        if(mode==0){lane.A+=delta;lane.B+=delta;}
+                        else if(mode==1)lane.A+=delta;
+                        else if(mode==2)lane.B+=delta;
+                        else lane.Bend+=direction==0?step:-step;
+                        float score=RegionLayoutCost(out _,out _,out _,out _,out _);
+                        if(score<best-.0001f)
+                        {best=score;bestA=lane.A;bestB=lane.B;bestBend=lane.Bend;}
+                    }
+                    if(bestA!=a||bestB!=b||bestBend!=bend)report.RegionMoves++;
+                    lane.A=bestA;lane.B=bestB;lane.Bend=bestBend;
+                }
+                report.RegionSweeps++;
+            }
+            RealizeRegions(out _,out _);
+        }
+
+        void PublishRegionLanes(List<int> anchors)
+        {
+            routeSpaces.Clear();
+            foreach(var lane in regionLanes)
+            {
+                var ids=lane.Job.Route.NodeIds;
+                var line=new Vector2[ids.Count];float widest=0;
+                for(int k=0;k<ids.Count;k++){line[k]=RegionPoint(lane,k);widest=Mathf.Max(widest,shapes[ids[k]].width);}
+                var space=new RouteSpace{Job=lane.Job,Center=line,PreferredLength=lane.Length,
+                    HalfWidth=widest*.5f+lane.HalfX[0],HalfHeight=head+lane.HalfY[0]};
+                RefreshRegions(space);routeSpaces.Add(space);
+            }
+            PublishRouteSpaces(anchors);
+        }
+
+        public bool RunRegionPlan()
+        {
+            report.RegionAttempt=true;routeDeadline=budget;
+            long start=Stopwatch.GetTimestamp();
+            // Topology hints seed corridors only: no anchor geometry is placed.
+            var anchors=AnchorHints();BuildJobs(anchors);
+            routeNeighbours=new List<int>[shapes.Length];
+            for(int i=0;i<shapes.Length;i++)routeNeighbours[i]=new List<int>();
+            var geometry=new List<RoomMaker.Platform>(shapes);
+            var links=new List<(RoomMaker.Platform,RoomMaker.Platform)>();
+            foreach(var e in g.Edges)
+            {
+                routeNeighbours[e.A].Add(e.B);routeNeighbours[e.B].Add(e.A);
+                links.Add((shapes[e.A],shapes[e.B]));
+            }
+            bool found=false;
+            for(int variant=0;variant<6&&!found;variant++)
+            {
+                InitRegionLanes(variant);report.RegionLayouts++;
+                OptimizeRegionLanes(variant,6);
+                float cost=RegionLayoutCost(out int missing,out int junctions,out int bounds,out int crowded,out int unreachable);
+                report.RegionJunctions=junctions;
+                report.JobFailures.Add($"v10 region form={variant} cost={cost:F2} missingOverlap={missing} junctions={junctions} bounds={bounds} crowdedPairs={crowded} unreachableEdges={unreachable}");
+                if(missing!=0||bounds!=0||crowded!=0||unreachable!=0)continue;
+                report.RegionCoarsePassed++;
+                var result=PreviewRoutePlan(geometry,links);
+                int passed=0;foreach(bool ok in result)if(ok)passed++;
+                report.JobFailures.Add($"v10 region exact={passed}/{links.Count}");
+                found=passed==links.Count;
+            }
+            report.AnchorTicks+=Stopwatch.GetTimestamp()-start;
+            start=Stopwatch.GetTimestamp();
+            if(found||capture)PublishRegionLanes(anchors);
+            report.ReservationTicks+=Stopwatch.GetTimestamp()-start;
+            if(!found){Failure="v10 region plan infeasible";return false;}
+            report.ReuseEntranceWitnesses=true;
+            try
+            {
+                for(int i=0;i<shapes.Length;i++)
+                {
+                    var neighbours=new List<RoomMaker.Platform>();
+                    foreach(int other in routeNeighbours[i])if(placedSet.Contains(shapes[other]))neighbours.Add(shapes[other]);
+                    if(!Commit(shapes[i],neighbours)){Failure="v10 region commit node "+i;return false;}
+                }
+            }
+            finally{report.ReuseEntranceWitnesses=false;}
+            foreach(var route in g.Routes)
+            {
+                var path=new List<RoomMaker.Platform>();
+                foreach(int id in route.NodeIds)path.Add(shapes[id]);
+                Routes.Add(path);
+            }
+            foreach(var job in jobs)resolved.Add(job.Id);
+            return true;
+        }
+
         public bool RunRouteSpaces()
         {
             report.RouteSpaceAttempt=true;routeDeadline=budget;
