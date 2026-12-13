@@ -93,8 +93,45 @@ public static class RoomTerrainGraphSeedChecks
         RunRegionDemandChecks();
         RunSharedTerrainCandidateChecks();
         RunPhysicalTerrainChecks();
+        RunCompoundTerrainChecks();
         RunWorldChecks();
         Debug.Log("[RoomGraphSeedChecks] Passed " + cases + " topology/door/seed cases plus replay checks.");
+    }
+
+    private static void RunCompoundTerrainChecks()
+    {
+        foreach(int gap in new[]{8,20})
+        {
+            var h=new RoomSpatialHierarchy();
+            var r=new RoomSpatialHierarchy.SpatialRegion{Id=0,Role=TerrainNodeRole.Hub,
+                SharedWindowFeasible=true,Demand=new RoomRegionDemand{MinimumLandingWidth=4}};
+            r.Cells.Add(new RectInt(0,0,40,16));h.Regions.Add(r);
+            var terrain=new System.Collections.Generic.List<RoomMaker.Platform>();
+            for(int i=0;i<2;i++)
+            {
+                var p=new RoomMaker.Platform(new Vector2Int(4+i*gap,4),4,
+                    RoomMaker.Platform.PlatformType.Normal);
+                p.surfaceOffsets=new int[4];p.terrainRegionIds.Add(0);terrain.Add(p);
+                var node=new RoomSpatialHierarchy.PhysicalNode{Id=i,SavedPlatformIndex=i};
+                node.RegionIds.Add(0);h.PhysicalNodes.Add(node);r.PhysicalNodeIds.Add(i);
+            }
+            h.EntryPhysicalId=0;
+            if(gap==20)
+                Require(!RoomRegionCompoundBuilder.TryConnect(h,terrain,123,3,8,dy=>10f,0,out var blocked)
+                    &&terrain.Count==2&&h.PhysicalNodes.Count==2&&h.Links.Count==0&&
+                    r.PhysicalNodeIds.Count==2,"compound failure must be transactional");
+            Require(RoomRegionCompoundBuilder.TryConnect(h,terrain,123,3,8,dy=>10f,4,out var failure),
+                "compound connection: "+failure);
+            int expected=gap==8?2:3;
+            Require(terrain.Count==expected&&h.PhysicalNodes.Count==expected&&
+                r.PhysicalNodeIds.Count==expected&&h.Links.Count==expected-1,
+                "compound bridge count");
+            foreach(var link in h.Links)
+                Require(!link.BidirectionalVerified,"coarse link must not claim exact verification");
+            if(gap==20)Require(terrain[2].enemyRuleSlots.Count==0&&
+                terrain[2].terrainRegionIds.Count==1&&terrain[2].terrainRegionIds[0]==0,
+                "bridge region membership");
+        }
     }
 
     private static void RunPhysicalTerrainChecks()
