@@ -32,6 +32,7 @@ public sealed class RoomSpatialHierarchy
         public TerrainNodeRole Role;
         public PlannedTerrainType TerrainType;
         public int DifficultyBudget;
+        public RoomRegionDemand Demand;
         public List<int> LogicalNodeIds = new List<int>();
         public List<int> RouteIds = new List<int>();
         public List<RectInt> Cells = new List<RectInt>();
