@@ -165,6 +165,42 @@ public static class RoomTerrainGraphSeedChecks
             RoomRouteSpacePlanner.Plan(graph,hierarchy,12f,8,1);
             RoomRouteSpacePlanner.Plan(graph,hierarchy,12f,8);
             Require(first==JsonUtility.ToJson(hierarchy),"route variant contaminated replay");
+            RoomRegionOverlapPlanner.PlanBest(graph,hierarchy,12f,8);
+            Require(hierarchy.SelectedLayoutVariant>=0&&hierarchy.SelectedLayoutVariant<6,
+                "invalid selected route variant");
+            Require(hierarchy.MissingSharedRegions==0,"required region windows not resolved");
+            int shared=0,expectedShared=0,unrelatedArea=0;
+            foreach(var region in hierarchy.Regions)
+            {
+                Require(region.SharedWindowFeasible&&region.Cells.Count==1,
+                    "region space not resolved");
+                Require(region.Cells[0].width>=region.Demand.MinimumWidth&&
+                    region.Cells[0].height>=region.Demand.MinimumHeight,"resolved region too small");
+                if(region.RouteIds.Count>1)expectedShared++;
+            }
+            foreach(var overlap in hierarchy.Overlaps)
+            {
+                Require(overlap.Cells.width>0&&overlap.Cells.height>0,"empty overlap");
+                var aRegion=hierarchy.Regions[overlap.RegionA];
+                var bRegion=hierarchy.Regions[overlap.RegionB];
+                bool adjacent=aRegion.Ports.Exists(p=>p.TargetRegionId==bRegion.Id);
+                if(overlap.Kind==RoomSpatialHierarchy.OverlapKind.SharedRegion)
+                {Require(aRegion==bRegion&&aRegion.RouteIds.Count>1,"invalid shared region");shared++;}
+                else
+                {
+                    Require(aRegion!=bRegion&&adjacent==
+                        (overlap.Kind==RoomSpatialHierarchy.OverlapKind.AdjacentRegions),
+                        "overlap changed topology");
+                    if(!adjacent)unrelatedArea+=overlap.Cells.width*overlap.Cells.height;
+                }
+            }
+            Require(shared==expectedShared&&unrelatedArea==hierarchy.UnrelatedOverlapArea,
+                "overlap accounting");
+            Require(hierarchy.PhysicalNodes.Count==0&&hierarchy.Links.Count==0,
+                "overlap planning created physical graph");
+            string resolved=JsonUtility.ToJson(hierarchy);
+            RoomRegionOverlapPlanner.PlanBest(graph,hierarchy,12f,8);
+            Require(resolved==JsonUtility.ToJson(hierarchy),"overlap selection replay");
         }
     }
 
