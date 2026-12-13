@@ -119,6 +119,25 @@ public static class RoomTerrainGraphSeedChecks
         foreach(var r in hierarchy.Regions)
             Require(r.PhysicalNodeIds.Count==1&&r.Ports[0].PhysicalNodeIds.Count==1,
                 "shared physical membership");
+        // Regression: the shared surface must use the allocated port height,
+        // not the bottom of the larger common window.
+        foreach(var r in hierarchy.Regions)
+        {
+            var w=r.Ports[0].LandingArea;
+            Require(terrain[0].position.y>=w.yMin&&terrain[0].position.y<w.yMax,
+                "shared surface must land within both reciprocal ports");
+        }
+        var spaced=new RoomSpatialHierarchy();
+        for(int i=0;i<2;i++)
+        {
+            var r=new RoomSpatialHierarchy.SpatialRegion{Id=i,Role=TerrainNodeRole.Normal,
+                SharedWindowFeasible=true,Demand=new RoomRegionDemand
+                {MinimumLandingWidth=6,PortLandingWidth=6}};
+            r.Cells.Add(new RectInt(i*24,0,18,8));spaced.Regions.Add(r);
+        }
+        Require(RoomRegionTerrainBuilder.TryBuild(spaced,0,123,3,out var separated,out failure)
+            &&separated.Count==2,"spaced physical build: "+failure);
+        Require(separated[1].Bounds.xMin==36,"prefer farthest valid edge placement");
         var isolated=new RoomSpatialHierarchy();
         var region=new RoomSpatialHierarchy.SpatialRegion{Id=0,Role=TerrainNodeRole.Start,
             SharedWindowFeasible=true,Demand=new RoomRegionDemand
