@@ -38,7 +38,11 @@ public partial class RoomMaker
     [Range(5,12)] public int GraphNodeSplitMinDegree = 5;
     [Range(0,3)] public int GraphNodeSplitAttempts = 2;
     [Min(4)] public int GraphConnectiveBridgeWidth = 8;
-    public const int GraphPlacementVersion = 12;
+    public bool GraphSplitEarly = true;
+    [Min(100)] public int GraphSplitPlacementChecks = 1200;
+    [Range(0,2)] public int GraphSplitRecoveryPasses = 1;
+    [Min(0)] public int GraphSplitRecoveryChecks = 300;
+    public const int GraphPlacementVersion = 13;
     public const int GraphCollisionOptimizationRevision = 3;
 
     // Physics-only templates, scoped to one generation attempt. They can
@@ -380,14 +384,18 @@ public partial class RoomMaker
         int splitAttempts=GraphNodeSplitRecovery&&flexibleAttempts>0&&splitNode>=0&&
             degrees[splitNode]>=Mathf.Clamp(GraphNodeSplitMinDegree,5,12)?
             Mathf.Clamp(GraphNodeSplitAttempts,0,3):0;
-        // Preserve the complete v8.3 sequence before any split rescue.
-        // Reuse its late attempt seeds; do not discard required routes.
+        // Insert the bounded split sequence after the first original
+        // attempt, or at the end for an order-only comparison. Every
+        // original v8.3 attempt retains its seed and its full budget.
+        int splitInsert=GraphSplitEarly?1:spaceEnd;
         for (int attempt = 0; attempt < spaceEnd+splitAttempts; attempt++)
         {
-            int splitStage=attempt<spaceEnd?0:attempt-spaceEnd+1;
-            int anchorSpaceStage=splitStage>0||attempt<originalAttempts?0:attempt-originalAttempts+1;
+            int splitStage=attempt>=splitInsert&&attempt<splitInsert+splitAttempts?
+                attempt-splitInsert+1:0;
+            int originalIndex=attempt>=splitInsert+splitAttempts?attempt-splitAttempts:attempt;
+            int anchorSpaceStage=splitStage>0||originalIndex<originalAttempts?0:originalIndex-originalAttempts+1;
             int seedAttempt=splitStage>0?attempts+(splitStage-1)%flexibleAttempts:
-                anchorSpaceStage==0?attempt:attempts+(anchorSpaceStage-1)%flexibleAttempts;
+                anchorSpaceStage==0?originalIndex:attempts+(anchorSpaceStage-1)%flexibleAttempts;
             int flexibleStage=seedAttempt<attempts?0:seedAttempt-attempts+1;
             graphMotion=null;
             ResetGraphPlacement();
@@ -402,7 +410,7 @@ public partial class RoomMaker
                     NormalPlatformMinWidth, NormalPlatformMaxWidth, DoorPlatformWidth,
                     StartPlatformWidth, landingWidth, safeRise, encounterWidth,
                     CarvingStrength, CarvingNoiseScale, SolidTopLayers,
-                    splitStage>0&&n.Id==splitNode?(degrees[n.Id]+1)/2+1:degrees[n.Id],
+                    splitStage>0&&n.Id==splitNode?(degrees[n.Id]+1)/2:degrees[n.Id],
                     GraphConnectionEntryWidth,GraphConnectionEdgeMargin);
                 if (n.Role == TerrainNodeRole.Door)
                     p.targetNode = currentNode.connections[n.DoorIndex];
@@ -423,9 +431,9 @@ public partial class RoomMaker
                 root.surfaceOffsets=new int[root.width];
                 root.bottomTrim=null;root.shape=PlatformShape.Solid;
                 root.connectiveGroup=splitNode+1;root.connectivePart=1;
-                int wingDegree=degrees[splitNode]/2+1;
+                int wingDegree=degrees[splitNode]/2;
                 int wingWidth=Mathf.Max(landingWidth,Mathf.Max(1,GraphConnectionEntryWidth)*wingDegree+
-                    Mathf.Max(0,GraphConnectionEdgeMargin)*2);
+                    Mathf.Max(0,GraphConnectionEdgeMargin));
                 var wing=new Platform(Vector2Int.zero,wingWidth,Platform.PlatformType.Normal,2);
                 wing.surfaceOffsets=new int[wing.width];
                 wing.connectiveGroup=root.connectiveGroup;wing.connectivePart=3;
@@ -476,7 +484,7 @@ public partial class RoomMaker
             success = RoomGraphPlatformPlacer.TryPlace(graph, shapes,
                 extent, extent, FloorClearanceRow, Mathf.Max(1, GraphMinDoorSpacing), safeRise,
                 PlayerWidth + 2f * CollisionMargin, Mathf.CeilToInt(PlayerHeight + CollisionMargin),
-                SafeHorizontalReach, seedAttempt, Mathf.Clamp(GraphPlacementChecks, 100, 20000),
+                SafeHorizontalReach, seedAttempt, Mathf.Clamp(splitStage>0?GraphSplitPlacementChecks:GraphPlacementChecks, 100, 20000),
                 Mathf.Clamp(GraphMaxRouteBridges, 0, 16),
                 Mathf.Clamp(GraphAnchorRelaxIterations, 8, 128),GraphReserveJumpSpaces,
                 Mathf.Max(0f,GraphReservationPenalty),GraphCaptureDebugSnapshot,currentGraphReport,
@@ -484,9 +492,9 @@ public partial class RoomMaker
                 (id, p, neighbours) => AcceptGraphPlatform(p, neighbours, marks),
                 p => UndoGraphPlatform(p, marks), ProtectGraphConnection,
                 ()=>protectedJumps.Count,TrimGraphArcs,
-                GraphRouteRecovery?Mathf.Clamp(GraphRouteRecoveryPasses,0,4):0,
-                Mathf.Clamp(GraphRouteRecoveryChecks,0,20000),
-                ownerRecovery?Mathf.Clamp(GraphProtectedOwnerPasses,0,3):0,
+                GraphRouteRecovery?(splitStage>0?Mathf.Clamp(GraphSplitRecoveryPasses,0,2):Mathf.Clamp(GraphRouteRecoveryPasses,0,4)):0,
+                Mathf.Clamp(splitStage>0?GraphSplitRecoveryChecks:GraphRouteRecoveryChecks,0,20000),
+                ownerRecovery&&splitStage==0?Mathf.Clamp(GraphProtectedOwnerPasses,0,3):0,
                 Mathf.Clamp(GraphProtectedOwnerChecks,0,20000),flexibleStage,anchorSpaceStage,
                 Mathf.Clamp(GraphAnchorSpacePasses,1,3),splitStage,splitNode,IsInsideRoom,out checks,
                 out physicalRoutes, out placementReason);
@@ -506,6 +514,7 @@ public partial class RoomMaker
             if (!floorOK)
             {
                 currentGraphReport.JobFailures.Add("phase=floor recovery failed");
+                currentGraphReport.AttemptFailure="floor recovery connection failed";
                 data.graphPlacementFailure = "floor recovery connection failed";
                 if(LastGraphDiagnostic.Snapshot!=null)LastGraphDiagnostic.Snapshot.Failure=data.graphPlacementFailure;
                 continue;
@@ -528,6 +537,7 @@ public partial class RoomMaker
             if (!valid)
             {
                 currentGraphReport.JobFailures.Add("phase=final validation reason="+reason);
+                currentGraphReport.AttemptFailure=reason;
                 data.graphPlacementFailure = reason;
                 if(LastGraphDiagnostic.Snapshot!=null)LastGraphDiagnostic.Snapshot.Failure=reason;
                 continue;
@@ -912,35 +922,41 @@ public partial class RoomMaker
         return parts&&(a.Bounds.xMax==b.Bounds.xMin||b.Bounds.xMax==a.Bounds.xMin);
     }
 
-    private bool ValidateConnectiveWalk(Platform root,Platform wing,Platform deck)
+    private bool ValidateConnectiveBridge(Platform root,Platform wing,Platform deck)
     {
         if(root==null||wing==null||deck==null||root.connectivePart!=1||wing.connectivePart!=3||
-            deck.connectivePart!=2||!IsConnectiveSeam(root,deck)||!IsConnectiveSeam(wing,deck)||
-            root.Bounds.Overlaps(wing.Bounds)||wing.graphNodeId!=-1||deck.graphNodeId!=-1||
+            deck.connectivePart!=2||root.connectiveGroup<=0||
+            root.connectiveGroup!=wing.connectiveGroup||root.connectiveGroup!=deck.connectiveGroup||
+            root.Bounds.Overlaps(wing.Bounds)||root.Bounds.Overlaps(deck.Bounds)||wing.Bounds.Overlaps(deck.Bounds)||
+            wing.graphNodeId!=-1||deck.graphNodeId!=-1||
             wing.type!=Platform.PlatformType.Normal||deck.type!=Platform.PlatformType.Normal||
             wing.enemyRuleSlots.Count!=0||deck.enemyRuleSlots.Count!=0||
             wing.elements.Count!=0||deck.elements.Count!=0||
-            deck.generatedBlockKind!=GeneratedBlockKind.WoodBridge||
-            movement.walkSpeed<=0f)return false;
+            deck.generatedBlockKind!=GeneratedBlockKind.WoodBridge)return false;
         float span=PlayerWidth+2f*CollisionMargin;
         foreach(var p in new[]{root,wing,deck})
         {
             if(!platforms.Contains(p)||!IsInsideRoom(p)||p.width<=span||
                 p.surfaceOffsets==null||p.surfaceOffsets.Length!=p.width)return false;
             for(int x=p.Bounds.xMin;x<p.Bounds.xMax;x++)
-                if(!PlatformHasTile(p,x,root.position.y))return false;
+                if(!PlatformHasTile(p,x,p.position.y))return false;
         }
-        float left=Mathf.Min(root.Bounds.xMin,wing.Bounds.xMin);
-        float right=Mathf.Max(root.Bounds.xMax,wing.Bounds.xMax);
-        float feet=root.position.y+1f+CollisionMargin;
-        // Swept standing rectangle of all positions across the compound,
-        // not merely a point sample or an assumed jump witness.
-        Rect walk=Rect.MinMaxRect(left,feet,right,feet+PlayerHeight);
-        if(walk.xMin<1||walk.xMax>Mapsize.x-1||walk.yMin<floorTileY+1||
-            walk.yMax>Mapsize.y-2)return false;
-        foreach(var p in platforms)
-            if(IntersectsPlatform(walk,p))return false;
-        return true;
+        // Flat deck has a continuous solid top. Other forms retain actual
+        // gaps and must pass the base-motion solver in both directions.
+        if(IsConnectiveSeam(root,deck)&&IsConnectiveSeam(wing,deck))
+        {
+            if(movement.walkSpeed<=0f)return false;
+            float left=Mathf.Min(root.Bounds.xMin,wing.Bounds.xMin);
+            float right=Mathf.Max(root.Bounds.xMax,wing.Bounds.xMax);
+            float feet=root.position.y+1f+CollisionMargin;
+            Rect walk=Rect.MinMaxRect(left,feet,right,feet+PlayerHeight);
+            if(walk.xMin<1||walk.xMax>Mapsize.x-1||walk.yMin<floorTileY+1||
+                walk.yMax>Mapsize.y-2)return false;
+            foreach(var p in platforms)if(IntersectsPlatform(walk,p))return false;
+            return true;
+        }
+        return TryFindJump(root,deck,out _)&&TryFindJump(deck,root,out _)&&
+            TryFindJump(deck,wing,out _)&&TryFindJump(wing,deck,out _);
     }
 
     private bool ValidateGraphTerrain(RoomTerrainGraph graph, Platform[] shapes,
@@ -980,8 +996,8 @@ public partial class RoomMaker
             {reason="invalid split shape count";return false;}
             splitRoot=shapes[graph.CenterNodeId];
             splitWing=shapes[graph.Nodes.Count];splitDeck=shapes[graph.Nodes.Count+1];
-            if(!ValidateConnectiveWalk(splitRoot,splitWing,splitDeck))
-            {reason="connective bridge walking validation failed";return false;}
+            if(!ValidateConnectiveBridge(splitRoot,splitWing,splitDeck))
+            {reason="connective bridge final movement validation failed";return false;}
         }
         // Every original route must appear in order in its physical chain.
         // The same wing/deck may implement multiple incident routes, but
@@ -1021,7 +1037,11 @@ public partial class RoomMaker
                     p.type != Platform.PlatformType.Normal || p.surfaceOffsets == null ||
                     p.surfaceOffsets.Length != p.width)
                 { reason = "invalid bridge in route " + i; return false; }
-                if (j > 0 && !(splitRoot!=null&&IsConnectiveSeam(path[j-1],p)) &&
+                // The two shared internal links were validated once above.
+                bool internalLink=j>0&&splitRoot!=null&&
+                    ((p==splitDeck&&(path[j-1]==splitRoot||path[j-1]==splitWing))||
+                    (path[j-1]==splitDeck&&(p==splitRoot||p==splitWing)));
+                if (j > 0 && !internalLink &&
                     (!TryFindJump(path[j-1], p, out _) ||
                     !TryFindJump(p, path[j-1], out _)))
                 { reason = "physical route edge " + i + ":" + j; return false; }

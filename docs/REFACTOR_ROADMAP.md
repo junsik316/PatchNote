@@ -474,3 +474,7 @@
 ### v8.4
 - [x] 고차수 중심 노드 물리 분할, 필수 평면 목재 교량, 경로/보행 검증 및 진단.
 - [ ] v8.3 실패 재생, 전체 1000회 및 실제 타일 충돌/렌더링 확인. 생성 시간 개선은 미검증.
+
+### v8.5
+- [x] v8.4 replay 0/5. Improve physical split bridge form selection, 2D allocation, bounded forward evaluation, early split after first failure, retain v8.3 fallback sequence, per-attempt diagnostics.
+- [ ] Replay v8.3 baseline early vs late with same settings; compare selected geometry, failed phase, recovery and time. Full 1000 regression and new high-degree samples; validate physical bridge traversal and tile rendering. Targets 1000/1000, mean <=250ms, P99 <=3s, max <=5s are not yet demonstrated.
