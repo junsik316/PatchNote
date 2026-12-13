@@ -60,11 +60,24 @@ public static class RoomRegionTerrainBuilder
             if(window.width<width||window.height<head+1)continue;
             // Cover the local capacity of both members, not merely the
             // total length of a spanning rectangle.
-            var d=Make(window.xMin,window.width,window.yMin,seed,drafts.Count);
-            d.Regions.Add(a.Id);d.Regions.Add(b.Id);d.Owner=owner;
-            if(!Capacity(d.Platform,a,Required(a))||!Capacity(d.Platform,b,Required(b))||
-                !Fits(d,drafts,regions,head))continue;
-            drafts.Add(d);shared.Add(a.Id);shared.Add(b.Id);
+            Draft best=null;int bestCoverage=-1;float bestSpacing=float.NegativeInfinity;
+            var pa=a.Ports.Find(p=>p.TargetRegionId==b.Id);
+            var pb=b.Ports.Find(p=>p.TargetRegionId==a.Id);
+            if(pa==null||pb==null)continue;
+            for(int y=window.yMin;y<=window.yMax-head-1;y++)
+            {
+                var d=Make(window.xMin,window.width,y,seed,drafts.Count);
+                d.Regions.Add(a.Id);d.Regions.Add(b.Id);d.Owner=owner;
+                if(!Capacity(d.Platform,a,Required(a))||!Capacity(d.Platform,b,Required(b))||
+                    !Fits(d,drafts,regions,head))continue;
+                if(!Covers(d.Platform,pa.LandingArea)||!Covers(d.Platform,pb.LandingArea))continue;
+                int coverage=Coverage(d.Platform,a)+Coverage(d.Platform,b);
+                float spacing=Spacing(d.Platform,drafts);
+                if(coverage>bestCoverage||(coverage==bestCoverage&&spacing>bestSpacing))
+                {best=d;bestCoverage=coverage;bestSpacing=spacing;}
+            }
+            if(best==null)continue;
+            drafts.Add(best);shared.Add(a.Id);shared.Add(b.Id);
         }
         // Terminals get exactly one surface; other regions get surfaces
         // driven by uncovered port and combat requirements.
@@ -85,7 +98,7 @@ public static class RoomRegionTerrainBuilder
             foreach(var p in r.Ports)
             {
                 if(drafts.Exists(d=>d.Regions.Contains(r.Id)&&Covers(d.Platform,p.LandingArea)))continue;
-                if(!AddWithin(r,p.LandingArea,r.Demand.PortLandingWidth,-1,
+                if(!AddWithin(r,p.LandingArea,p.LandingArea.width,-1,
                     drafts,regions,head,seed,false))
                 {
                     // A port is a spatial target, not an obligatory solid.
@@ -194,6 +207,30 @@ public static class RoomRegionTerrainBuilder
         return true;
     }
 
+    static int Coverage(RoomMaker.Platform p,RoomSpatialHierarchy.SpatialRegion r)
+    {
+        int count=0;
+        foreach(var port in r.Ports)if(Covers(p,port.LandingArea))count++;
+        return count;
+    }
+
+    // Edge-to-edge spacing preference, not proof of jump reach.
+    static float Spacing(RoomMaker.Platform p,List<Draft> drafts)
+    {
+        if(drafts.Count==0)return 0;
+        float minimum=float.PositiveInfinity,sum=0;
+        var a=p.Bounds;
+        foreach(var draft in drafts)
+        {
+            var b=draft.Platform.Bounds;
+            float dx=Mathf.Max(0,Mathf.Max(a.xMin-b.xMax,b.xMin-a.xMax));
+            float dy=Mathf.Abs(p.position.y-draft.Platform.position.y);
+            float distance=Mathf.Sqrt(dx*dx+dy*dy);
+            minimum=Mathf.Min(minimum,distance);sum+=distance;
+        }
+        return minimum+.001f*sum/drafts.Count;
+    }
+
     static bool AddWithin(RoomSpatialHierarchy.SpatialRegion r,RectInt window,int required,int owner,
         List<Draft> drafts,List<RoomSpatialHierarchy.SpatialRegion> regions,int head,int seed,bool terminal)
     {
@@ -204,6 +241,7 @@ public static class RoomRegionTerrainBuilder
         // Prefer one wide surface for terminal/encounter capacity; use
         // narrow independent port surfaces elsewhere.
         int preferred=terminal||owner>=0?window.width:width;
+        Draft best=null;int bestCoverage=-1;float bestSpacing=float.NegativeInfinity;
         for(int pass=0;pass<2;pass++)
         {
             int w=pass==0?preferred:width;
@@ -217,9 +255,13 @@ public static class RoomRegionTerrainBuilder
                 d.Regions.Add(r.Id);d.Owner=owner;
                 if(terminal&&r.Role==TerrainNodeRole.Door)d.Platform.type=RoomMaker.Platform.PlatformType.Door;
                 if(!Fits(d,drafts,regions,head))continue;
-                drafts.Add(d);return true;
+                int coverage=Coverage(d.Platform,r);
+                float spacing=Spacing(d.Platform,drafts);
+                if(coverage>bestCoverage||(coverage==bestCoverage&&spacing>bestSpacing))
+                {best=d;bestCoverage=coverage;bestSpacing=spacing;}
             }
         }
-        return false;
+        if(best==null)return false;
+        drafts.Add(best);return true;
     }
 }
