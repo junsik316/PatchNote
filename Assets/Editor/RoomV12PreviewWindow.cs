@@ -1,0 +1,137 @@
+using System;
+using System.Collections.Generic;
+using UnityEditor;
+using UnityEngine;
+
+public sealed class RoomV12PreviewWindow : EditorWindow
+{
+    RoomMaker source;
+    bool fields=true,labels=true,links=true,areas=true;
+    Vector2 scroll;
+    string status="Enter Play Mode, then select a room.";
+    int selected=-1;
+    [MenuItem("PatchNote/Diagnostics/V12 In-game room preview")]
+    static void Open()=>GetWindow<RoomV12PreviewWindow>("V12 Room Preview");
+
+    void OnEnable()
+    {
+        EditorApplication.playModeStateChanged+=OnPlayMode;
+        SceneView.duringSceneGui+=DrawScene;
+    }
+    void OnDisable()
+    {
+        EditorApplication.playModeStateChanged-=OnPlayMode;
+        SceneView.duringSceneGui-=DrawScene;
+    }
+    void OnPlayMode(PlayModeStateChange state)
+    {source=null;selected=-1;Repaint();SceneView.RepaintAll();}
+
+    MapManager Manager=>source!=null?source.mapManager:null;
+    void OnGUI()
+    {
+        EditorGUILayout.HelpBox("Geometry-only preview. Select an individual non-boss room. Original room snapshots are not overwritten. Doors and enemies are disabled.",MessageType.Info);
+        source=(RoomMaker)EditorGUILayout.ObjectField("Room maker",source,typeof(RoomMaker),true);
+        if(GUILayout.Button("Use configured scene RoomMaker"))source=RoomPlacementChecks.FindSource();
+        if(!EditorApplication.isPlaying)
+        {
+            EditorGUILayout.LabelField("Start Play Mode to use this menu.");
+            if(GUILayout.Button("Start Play Mode"))EditorApplication.isPlaying=true;
+            return;
+        }
+        if(source==null)source=RoomPlacementChecks.FindSource();
+        var manager=Manager;
+        if(manager==null||manager.mapTree==null){EditorGUILayout.LabelField("No configured map manager.");return;}
+        fields=EditorGUILayout.Toggle("Include field platforms",fields);
+        labels=EditorGUILayout.Toggle("Platform / node labels",labels);
+        links=EditorGUILayout.Toggle("Verified links",links);
+        areas=EditorGUILayout.Toggle("Area clearance cells",areas);
+        if(GUI.changed)SceneView.RepaintAll();
+        EditorGUILayout.LabelField("World / stage",manager.ActiveWorldSeed+" / "+manager.stageNumber);
+        EditorGUILayout.LabelField(status,EditorStyles.wordWrappedLabel);
+        if(manager.IsV12PreviewActive&&GUILayout.Button("Exit preview / restore original room"))
+        {manager.ExitV12Preview();selected=-1;status="Restored original room.";SceneView.RepaintAll();}
+        scroll=EditorGUILayout.BeginScrollView(scroll);
+        foreach(var node in manager.mapTree.GetRooms())
+        {
+            if(node.type==MapTree.NodeType.boss)continue;
+            if(GUILayout.Button("Room "+node.roomId+" | "+node.type+" | doors "+node.connections.Count+" | seed "+node.roomSeed))
+            {
+                if(manager.ShowV12Preview(node,fields,out string failure))
+                {selected=-1;status="Preview room "+node.roomId;SceneView.RepaintAll();}
+                else status=failure;
+            }
+        }
+        if(manager.IsV12PreviewActive&&manager.V12PreviewResult!=null)
+        {
+            var r=manager.V12PreviewResult;
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField(r.Graph.Topology+" | seed "+r.Graph.Seed,EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("Logical nodes / areas",r.Graph.Nodes.Count+" / "+r.Graph.AreaCount);
+            EditorGUILayout.LabelField("Main / field platforms",r.MainCount+" / "+r.FieldCount);
+            EditorGUILayout.LabelField("Budget / unallocated",r.RoomBudget+" / "+r.UnallocatedBudget);
+            EditorGUILayout.LabelField("Attempts / physics checks",r.Attempts+" / "+r.Checks);
+            int target=0;
+            foreach(var n in r.Graph.Nodes)if(n.Type==RoomV12NodeType.Area)target+=Mathf.Min(4,r.FieldBudget[n.Id]/3);
+            EditorGUILayout.LabelField("Field target / actual",(fields?target:0)+" / "+r.FieldCount);
+            EditorGUILayout.HelpBox("Area = one logical combat node. Counts below are physical platforms, not additional logical nodes. Budget values are allocations, not spent costs.",MessageType.None);
+            foreach(var n in r.Graph.Nodes)
+            {
+                int main=0,field=0,shared=0,width=0;
+                for(int i=0;i<r.Terrain.Count;i++)
+                {
+                    if(r.Owners[i]==n.Id){if(r.Field[i])field++;else main++;width+=r.Terrain[i].width;}
+                    else if(r.Terrain[i].terrainRegionIds.Contains(n.Id))shared++;
+                }
+                if(GUILayout.Button((selected==n.Id?"[Selected] ":"")+"Node "+n.Id+" "+n.Type+" | degree "+n.Degree))
+                {selected=selected==n.Id?-1:n.Id;SceneView.RepaintAll();}
+                EditorGUILayout.LabelField("Budget total / main / field",r.Budget[n.Id]+" / "+r.MainBudget[n.Id]+" / "+r.FieldBudget[n.Id]);
+                EditorGUILayout.LabelField("Owned main / field / shared",main+" / "+field+" / "+shared);
+                EditorGUILayout.LabelField("Owned surface width / preference",width+" / "+r.Preference[n.Id]);
+                if(n.Type==RoomV12NodeType.Area)EditorGUILayout.LabelField("Field target",Mathf.Min(4,r.FieldBudget[n.Id]/3).ToString());
+            }
+        }
+        EditorGUILayout.EndScrollView();
+    }
+    void DrawScene(SceneView view)
+    {
+        var manager=Manager;
+        if(manager==null||!manager.IsV12PreviewActive||source.tilemap==null)return;
+        var r=manager.V12PreviewResult;if(r==null)return;
+        Vector3 World(float x,float y)
+        {
+            var o=manager.V12PreviewOffset;
+            return source.tilemap.CellToWorld(new Vector3Int(o.x,o.y,0))+
+                (source.tilemap.CellToWorld(new Vector3Int(1,0,0))-source.tilemap.CellToWorld(Vector3Int.zero))*x+
+                (source.tilemap.CellToWorld(new Vector3Int(0,1,0))-source.tilemap.CellToWorld(Vector3Int.zero))*y;
+        }
+        Color NodeColor(int id)=>Color.HSVToRGB((id*.618034f)%1f,.65f,1f);
+        if(areas)
+        foreach(var region in r.Hierarchy.Regions)
+        {
+            if(selected>=0&&selected!=region.Id)continue;
+            var c=NodeColor(region.Id);
+            foreach(var cell in region.Cells)
+            {
+                var vertices=new[]{World(cell.xMin,cell.yMin),World(cell.xMax,cell.yMin),World(cell.xMax,cell.yMax),World(cell.xMin,cell.yMax)};
+                Handles.DrawSolidRectangleWithOutline(vertices,new Color(c.r,c.g,c.b,.08f),c);
+            }
+        }
+        if(links)
+        foreach(var l in r.Hierarchy.Links)
+        {
+            if(selected>=0&&r.Owners[l.A]!=selected&&r.Owners[l.B]!=selected)continue;
+            var a=r.Terrain[l.A].position;var b=r.Terrain[l.B].position;
+            Handles.color=Color.green;Handles.DrawDottedLine(World(a.x+.5f,a.y+1),World(b.x+.5f,b.y+1),4);
+        }
+        for(int i=0;i<r.Terrain.Count;i++)
+        {
+            int owner=r.Owners[i];if(selected>=0&&selected!=owner&&!r.Terrain[i].terrainRegionIds.Contains(selected))continue;
+            var p=r.Terrain[i];var b=p.Bounds;
+            Handles.color=NodeColor(owner);
+            Handles.DrawLine(World(b.xMin,b.yMax),World(b.xMax,b.yMax));
+            if(labels)Handles.Label(World(p.position.x+.5f,p.position.y+1.5f),
+                "P"+i+" N"+owner+(r.Field[i]?" Field":" Main")+" B:"+r.Budget[owner]);
+        }
+        Handles.color=Color.white;
+    }
+}
