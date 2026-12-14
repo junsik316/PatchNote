@@ -14,7 +14,7 @@ public partial class RoomMaker
         public List<bool> Field=new List<bool>();
         public int[] Budget,MainBudget,FieldBudget;
         public PlannedTerrainType[] Preference;
-        public int Attempts,Checks,MainCount,FieldCount;
+        public int Attempts,Checks,MainCount,FieldCount,RoomBudget,UnallocatedBudget;
         public string Failure;
         public bool Success=>Failure==null;
     }
@@ -27,14 +27,28 @@ public partial class RoomMaker
         {
             var input=mapTree.CreateRoomGraphContext(node);
             int seed=input.ResolveRoomSeed(),doors=input.DoorCount;
-            var topology=input.AutoChooseTopology?RoomTerrainGraphGenerator.ChooseTopology(doors,
-                SeedUtility.Derive(seed,SeedDomain.Topology),input.TopologyWeights):input.Topology;
+            var topology=input.Topology;
+            if(input.AutoChooseTopology)
+            {
+                var random=new SeededRandom(SeedUtility.Derive(seed,SeedDomain.Topology));
+                double total=0;
+                for(int i=0;i<5;i++)if(RoomV12GraphGenerator.Supports((RoomTopologyType)i,doors))
+                    total+=input.TopologyWeights[i];
+                double roll=random.NextDouble()*total;
+                topology=RoomTopologyType.Separate;
+                for(int i=0;i<5;i++)
+                {
+                    if(!RoomV12GraphGenerator.Supports((RoomTopologyType)i,doors))continue;
+                    roll-=input.TopologyWeights[i];
+                    if(roll<0){topology=(RoomTopologyType)i;break;}
+                }
+            }
             int minimum=RoomV12GraphGenerator.MinimumAreas(topology,doors);
             // Preview tuning: explicit budget if provided, otherwise scale by room stage and doors.
             int budget=input.DifficultyBudget>=0?input.DifficultyBudget:
                 Math.Max(4,Math.Max(1,doors)*Math.Max(1,input.TargetDifficulty)*3);
             int areas=Math.Max(minimum,Math.Min(minimum+8,budget/6));
-            var graph=RoomV12GraphGenerator.Generate(topology,doors,areas,seed);
+            var graph=RoomV12GraphGenerator.Generate(topology,doors,areas,seed,Mathf.Clamp(3+budget/30,3,6));
             var r=new V12PhysicalResult{Graph=graph};
             EvaluateV12(r,budget);
             int rise=MaximumSafeRise();
@@ -50,6 +64,7 @@ public partial class RoomMaker
                 if(!growth.Build()){r.Failure=growth.Failure;continue;}
                 r.MainCount=r.Terrain.Count;
                 if(fields)growth.AddFields();
+                growth.ResolveFieldMembership();
                 r.FieldCount=r.Terrain.Count-r.MainCount;
                 if(!TryReserveRegionAirspace(r.Hierarchy,r.Terrain,out var failure))
                 {r.Failure="final physics: "+failure;continue;}
@@ -66,6 +81,7 @@ public partial class RoomMaker
 
     static void EvaluateV12(V12PhysicalResult r,int budget)
     {
+        r.RoomBudget=budget;
         int n=r.Graph.Nodes.Count;
         r.Budget=new int[n];r.MainBudget=new int[n];r.FieldBudget=new int[n];
         r.Preference=new PlannedTerrainType[n];
@@ -80,6 +96,7 @@ public partial class RoomMaker
         }
         order.Sort((a,b)=>remainder[a]!=remainder[b]?remainder[b].CompareTo(remainder[a]):a.CompareTo(b));
         for(int i=0;i<budget-used&&i<order.Count;i++)r.Budget[order[i]]++;
+        r.UnallocatedBudget=order.Count==0?budget:0;
         foreach(int id in order)
         {
             r.MainBudget[id]=(int)(((long)r.Budget[id]*3+4)/5);
@@ -273,6 +290,31 @@ public partial class RoomMaker
                     target,false,out _))break;
             }
             return false;
+        }
+        public void ResolveFieldMembership()
+        {
+            // A field surface remains owned by its growing Area. If its actual
+            // occupied/clearance cells intersect another Area and a verified
+            // physical link connects them, add shared membership, not a new node.
+            for(int i=0;i<r.Terrain.Count;i++)
+            {
+                if(!r.Field[i])continue;
+                var p=r.Terrain[i];var b=p.Bounds;
+                var space=new RectInt(b.xMin,b.yMin,b.width,b.height+head);
+                foreach(var region in r.Hierarchy.Regions)
+                {
+                    if(region.Id==r.Owners[i]||r.Graph.Nodes[region.Id].Type!=RoomV12NodeType.Area)continue;
+                    bool overlaps=region.Cells.Exists(c=>c.Overlaps(space));
+                    if(!overlaps)continue;
+                    bool linked=r.Hierarchy.Links.Exists(l=>
+                        (l.A==i&&region.PhysicalNodeIds.Contains(l.B))||
+                        (l.B==i&&region.PhysicalNodeIds.Contains(l.A)));
+                    if(!linked)continue;
+                    region.PhysicalNodeIds.Add(i);region.Cells.Add(space);
+                    r.Hierarchy.PhysicalNodes[i].RegionIds.Add(region.Id);
+                    p.terrainRegionIds.Add(region.Id);
+                }
+            }
         }
         public void AddFields()
         {
