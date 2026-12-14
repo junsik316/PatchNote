@@ -343,6 +343,32 @@ public static class RoomTerrainGraphSeedChecks
         Require(RoomRegionTerrainBuilder.TryBuild(spaced,0,123,3,out var separated,out failure)
             &&separated.Count==2,"spaced physical build: "+failure);
         Require(separated[1].Bounds.xMin==36,"prefer farthest valid edge placement");
+        // Route-first realization must consult the exact witness before
+        // committing landings and preserve deterministic physical membership.
+        var paired=new RoomSpatialHierarchy();
+        var route=new RoomSpatialHierarchy.SpatialRoute{Id=0,Kind=TerrainRouteKind.Main};
+        paired.Routes.Add(route);
+        for(int i=0;i<2;i++)
+        {
+            var r=new RoomSpatialHierarchy.SpatialRegion{Id=i,Role=TerrainNodeRole.Normal,
+                SharedWindowFeasible=true,Demand=new RoomRegionDemand
+                {MinimumLandingWidth=4,PortLandingWidth=4}};
+            r.Cells.Add(new RectInt(i*18,0,12,12));
+            r.Ports.Add(new RoomSpatialHierarchy.RegionPort{TargetRegionId=1-i,
+                ConnectionId=0,Kind=RoomSpatialHierarchy.PortKind.SeparateLanding,
+                LandingArea=new RectInt(i==0?8:18,2,4,4)});
+            paired.Regions.Add(r);route.RegionIds.Add(i);r.RouteIds.Add(0);
+        }
+        int exactCalls=0;
+        Require(RoomRegionTerrainBuilder.TryBuild(paired,0,123,3,out var pairTerrain,out failure,
+            8,dy=>12f,(geometry,edges)=>
+            {
+                exactCalls++;
+                return geometry.Count==2&&edges.Count==1&&edges[0].A!=edges[0].B;
+            })&&exactCalls>0&&pairTerrain.Count==2&&paired.Links.Count==0,
+            "route-first exact witness and independent physical identities");
+        foreach(var r in paired.Regions)
+            Require(r.Ports[0].PhysicalNodeIds.Count==1,"route-first reciprocal landing coverage");
         var isolated=new RoomSpatialHierarchy();
         var region=new RoomSpatialHierarchy.SpatialRegion{Id=0,Role=TerrainNodeRole.Start,
             SharedWindowFeasible=true,Demand=new RoomRegionDemand
