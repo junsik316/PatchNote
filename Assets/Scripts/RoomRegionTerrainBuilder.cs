@@ -216,7 +216,6 @@ public static class RoomRegionTerrainBuilder
                 d.Regions.Add(r.Id);
                 if(owner&&Capacity(d.Platform,r,Required(r)))d.Owner=r.Id;
                 if(Terminal(r)&&r.Role==TerrainNodeRole.Door)d.Platform.type=RoomMaker.Platform.PlatformType.Door;
-                if(Terminal(r)&&r.Ports.Exists(p=>!Covers(d.Platform,p.LandingArea)))continue;
                 if(Fits(d,drafts,regions,head))result.Add(d);
             }
         }
@@ -273,7 +272,7 @@ public static class RoomRegionTerrainBuilder
         if(selected==null)
             foreach(var p in pairs)
                 if(selected==null||p.Gap<selected.Gap)selected=p;
-        if(selected==null)return false;
+        if(selected==null)return true; // Defer unplaceable pairs to ordinary realization and final validation.
         if(!drafts.Contains(selected.A))drafts.Add(selected.A);
         if(!drafts.Contains(selected.B))drafts.Add(selected.B);
         return true;
