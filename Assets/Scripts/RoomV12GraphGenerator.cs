@@ -46,9 +46,15 @@ public static class RoomV12GraphGenerator
     // A zero-area topology is rejected when its structural minimum is larger.
     public static bool Supports(RoomTopologyType topology,int doors)
     {
-        if(doors<0)return false;
-        if(topology==RoomTopologyType.Convergence||topology==RoomTopologyType.Branching)return doors>=1;
-        return RoomTerrainGraphGenerator.Supports(topology,doors);
+        switch(topology)
+        {
+            case RoomTopologyType.Separate:return doors>=0;
+            case RoomTopologyType.Convergence:
+            case RoomTopologyType.Branching:return doors>=1;
+            case RoomTopologyType.Ring:return doors>=2;
+            case RoomTopologyType.ChordedRing:return doors>=3;
+            default:return false;
+        }
     }
     public static int MinimumAreas(RoomTopologyType topology,int doors)
     {
