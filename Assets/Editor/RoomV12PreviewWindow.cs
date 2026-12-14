@@ -6,7 +6,7 @@ using UnityEngine;
 public sealed class RoomV12PreviewWindow : EditorWindow
 {
     RoomMaker source;
-    bool fields=true,labels=true,links=true,areas=true,generatedFields=true;
+    bool fields=false,labels=true,links=true,areas=true,generatedFields=false,goals=true;
     Vector2 scroll;
     string status="Enter Play Mode, then select a room.";
     int selected=-1;
@@ -46,6 +46,7 @@ public sealed class RoomV12PreviewWindow : EditorWindow
         labels=EditorGUILayout.Toggle("Platform / node labels",labels);
         links=EditorGUILayout.Toggle("Verified links",links);
         areas=EditorGUILayout.Toggle("Area clearance cells",areas);
+        goals=EditorGUILayout.Toggle("Soft layout goals",goals);
         if(GUI.changed)SceneView.RepaintAll();
         EditorGUILayout.LabelField("World / stage",manager.ActiveWorldSeed+" / "+manager.stageNumber);
         EditorGUILayout.LabelField(status,EditorStyles.wordWrappedLabel);
@@ -92,6 +93,7 @@ public sealed class RoomV12PreviewWindow : EditorWindow
             var r=manager.V12PreviewResult;
             EditorGUILayout.Space();
             EditorGUILayout.LabelField(r.Graph.Topology+" | seed "+r.Graph.Seed,EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("Growth root / player entry",r.GrowthRoot+" / "+r.Graph.EntryId);
             EditorGUILayout.LabelField("Logical nodes / areas",r.Graph.Nodes.Count+" / "+r.Graph.AreaCount);
             EditorGUILayout.LabelField("Main / field platforms",r.MainCount+" / "+r.FieldCount);
             EditorGUILayout.LabelField("Budget / unallocated",r.RoomBudget+" / "+r.UnallocatedBudget);
@@ -124,6 +126,7 @@ public sealed class RoomV12PreviewWindow : EditorWindow
                 {selected=selected==n.Id?-1:n.Id;SceneView.RepaintAll();}
                 EditorGUILayout.LabelField("Budget total / main / field",r.Budget[n.Id]+" / "+r.MainBudget[n.Id]+" / "+r.FieldBudget[n.Id]);
                 EditorGUILayout.LabelField("Owned main / field / shared",main+" / "+field+" / "+shared);
+                if(n.Type==RoomV12NodeType.Area)EditorGUILayout.LabelField("Main target / actual",r.MovementTarget[n.Id]+" / "+main);
                 EditorGUILayout.LabelField("Owned surface width / preference",width+" / "+r.Preference[n.Id]);
                 if(n.Type==RoomV12NodeType.Area)EditorGUILayout.LabelField("Field target",(generatedFields?Mathf.Min(4,r.FieldBudget[n.Id]/3):0).ToString());
             }
@@ -143,6 +146,15 @@ public sealed class RoomV12PreviewWindow : EditorWindow
                 (source.tilemap.CellToWorld(new Vector3Int(0,1,0))-source.tilemap.CellToWorld(Vector3Int.zero))*y;
         }
         Color NodeColor(int id)=>Color.HSVToRGB((id*.618034f)%1f,.65f,1f);
+        if(goals&&r.Goals!=null)
+        foreach(var node in r.Graph.Nodes)
+        {
+            if(selected>=0&&selected!=node.Id)continue;
+            var g=r.Goals[node.Id];var point=World(g.x,g.y);
+            Handles.color=NodeColor(node.Id);
+            Handles.DrawWireDisc(point,Vector3.forward,1f);
+            Handles.Label(point,"Goal N"+node.Id+" "+node.Type);
+        }
         if(areas)
         foreach(var region in r.Hierarchy.Regions)
         {
