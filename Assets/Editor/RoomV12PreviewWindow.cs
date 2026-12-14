@@ -6,7 +6,7 @@ using UnityEngine;
 public sealed class RoomV12PreviewWindow : EditorWindow
 {
     RoomMaker source;
-    bool fields=true,labels=true,links=true,areas=true;
+    bool fields=true,labels=true,links=true,areas=true,generatedFields=true;
     Vector2 scroll;
     string status="Enter Play Mode, then select a room.";
     int selected=-1;
@@ -57,7 +57,7 @@ public sealed class RoomV12PreviewWindow : EditorWindow
             if(GUILayout.Button("Room "+node.roomId+" | "+node.type+" | doors "+node.connections.Count+" | seed "+node.roomSeed))
             {
                 if(manager.ShowV12Preview(node,fields,out string failure))
-                {selected=-1;status="Preview room "+node.roomId;SceneView.RepaintAll();}
+                {selected=-1;generatedFields=fields;status="Preview room "+node.roomId;SceneView.RepaintAll();}
                 else status=failure;
             }
         }
@@ -72,7 +72,7 @@ public sealed class RoomV12PreviewWindow : EditorWindow
             EditorGUILayout.LabelField("Attempts / physics checks",r.Attempts+" / "+r.Checks);
             int target=0;
             foreach(var n in r.Graph.Nodes)if(n.Type==RoomV12NodeType.Area)target+=Mathf.Min(4,r.FieldBudget[n.Id]/3);
-            EditorGUILayout.LabelField("Field target / actual",(fields?target:0)+" / "+r.FieldCount);
+            EditorGUILayout.LabelField("Field target / actual",(generatedFields?target:0)+" / "+r.FieldCount);
             EditorGUILayout.HelpBox("Area = one logical combat node. Counts below are physical platforms, not additional logical nodes. Budget values are allocations, not spent costs.",MessageType.None);
             foreach(var n in r.Graph.Nodes)
             {
@@ -87,7 +87,7 @@ public sealed class RoomV12PreviewWindow : EditorWindow
                 EditorGUILayout.LabelField("Budget total / main / field",r.Budget[n.Id]+" / "+r.MainBudget[n.Id]+" / "+r.FieldBudget[n.Id]);
                 EditorGUILayout.LabelField("Owned main / field / shared",main+" / "+field+" / "+shared);
                 EditorGUILayout.LabelField("Owned surface width / preference",width+" / "+r.Preference[n.Id]);
-                if(n.Type==RoomV12NodeType.Area)EditorGUILayout.LabelField("Field target",Mathf.Min(4,r.FieldBudget[n.Id]/3).ToString());
+                if(n.Type==RoomV12NodeType.Area)EditorGUILayout.LabelField("Field target",(generatedFields?Mathf.Min(4,r.FieldBudget[n.Id]/3):0).ToString());
             }
         }
         EditorGUILayout.EndScrollView();
