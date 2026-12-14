@@ -17,6 +17,9 @@ public static class RoomV12PhysicalChecks
     {
         public int world,stage,room,seed,attempts,checks;
         public string topology,failure;
+        public RoomV12Graph graph;
+        public int[] budget,mainBudget,fieldBudget;
+        public int roomBudget,unallocatedBudget;
         public List<Surface> surfaces=new List<Surface>();
         public List<Edge> links=new List<Edge>();
     }
@@ -69,6 +72,8 @@ public static class RoomV12PhysicalChecks
                         topology=topology,failure=error??r?.Failure,attempts=r?.Attempts??0,checks=r?.Checks??0};
                     if(r!=null)
                     {
+                        rec.graph=r.Graph;rec.budget=r.Budget;rec.mainBudget=r.MainBudget;rec.fieldBudget=r.FieldBudget;
+                        rec.roomBudget=r.RoomBudget;rec.unallocatedBudget=r.UnallocatedBudget;
                         for(int i=0;i<r.Terrain.Count;i++)
                         {
                             var p=r.Terrain[i];rec.surfaces.Add(new Surface{id=i,owner=r.Owners[i],
