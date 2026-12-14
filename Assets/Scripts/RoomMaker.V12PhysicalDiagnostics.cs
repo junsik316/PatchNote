@@ -300,6 +300,18 @@ public partial class RoomMaker
             return Mathf.Max(0,Mathf.Max(a.Bounds.xMin+half-(b.Bounds.xMax-half),
                 b.Bounds.xMin+half-(a.Bounds.xMax-half)));
         }
+        // Only the three open/tree topologies use directional distribution.
+        // Ring and ChordedRing retain their original candidate order and jump rules.
+        bool DirectionalGrowth=>r.Graph.Topology==RoomTopologyType.Separate||
+            r.Graph.Topology==RoomTopologyType.Convergence||r.Graph.Topology==RoomTopologyType.Branching;
+        bool AsymmetricJump=>DirectionalGrowth&&maker.movement.maxJumpCount>=2;
+        float VerticalShare(Platform a,Platform b)
+        {
+            // Overlapping landing intervals need no horizontal travel even
+            // when their platform centres are slightly staggered.
+            float x=RequiredGap(a,b)/ux,y=Mathf.Abs(b.position.y-a.position.y)/uy;
+            return y/Mathf.Max(.0001f,x+y);
+        }
         float MovementQuality(Platform a,Platform b)
         {
             int dy=b.position.y-a.position.y;
@@ -308,7 +320,12 @@ public partial class RoomMaker
             float x=Mathf.Clamp01(RequiredGap(a,b)/Mathf.Max(.001f,safe));
             float y=Mathf.Clamp01(Mathf.Abs(dy)/uy);
             float utilization=Mathf.Sqrt(y*y+(1-y*y)*x*x);
-            return Falloff(Mathf.Max(0,.82f-utilization),5f)*Falloff(Mathf.Max(0,utilization-.92f),12f);
+            if(!AsymmetricJump)
+                return Falloff(Mathf.Max(0,.82f-utilization),5f)*Falloff(Mathf.Max(0,utilization-.92f),12f);
+            float t=VerticalShare(a,b);
+            float lo=Mathf.Lerp(.82f,.93f,t),hi=Mathf.Lerp(.92f,.97f,t);
+            return Falloff(Mathf.Max(0,lo-utilization),Mathf.Lerp(5f,16f,t))*
+                Falloff(Mathf.Max(0,utilization-hi),Mathf.Lerp(12f,20f,t));
         }
         static Rect SolidRect(Platform p)
         {
@@ -333,6 +350,15 @@ public partial class RoomMaker
             int dy=b.position.y-a.position.y;
             if(Mathf.Abs(dy)>rise)return false;
             if(SingleSpacing(SolidRect(a),SolidRect(b))+.0001f<1f)return false;
+            if(AsymmetricJump)
+            {
+                // A pure vertical jump must use at least 85% of the safe rise.
+                // Blend the extra floor in only on the vertically dominant half
+                // of the directional range. The original lower bound still applies.
+                float t=VerticalShare(a,b);
+                float floor=.85f*Mathf.SmoothStep(0f,1f,Mathf.Clamp01((t-.5f)*2f));
+                if(Mathf.Abs(dy)/uy+.0001f<floor)return false;
+            }
             // Both directions must fit the double-jump envelope (Coarse).
             // Lower bound follows the harder direction's single-jump envelope.
             if(Mathf.Abs(dy)>=singleRise*minJumpFraction)return true;
@@ -361,6 +387,142 @@ public partial class RoomMaker
             }
             return Q(Mathf.Min(1,nearest/1.45f))*Falloff(Mathf.Sqrt(pressure),.55f);
         }
+        // Direction history follows actual connected main platforms, not
+        // publication order across sibling branches. The tree is append-only.
+        sealed class DirectionPath
+        {
+            public readonly List<Vector2> Steps=new List<Vector2>();
+            public readonly List<Vector2> Ancestors=new List<Vector2>();
+            public float X,Y;
+        }
+        readonly Dictionary<int,DirectionPath> directionPaths=new Dictionary<int,DirectionPath>();
+        int directionRoomLinks=-1,directionRoomCount;
+        float directionRoomX,directionRoomY;
+        DirectionPath GetDirectionPath(int parent)
+        {
+            if(directionPaths.TryGetValue(parent,out var cached))return cached;
+            var path=new DirectionPath();
+            int current=parent;
+            while(current>=0)
+            {
+                int previous=-1;
+                foreach(var link in r.Hierarchy.Links)
+                {
+                    int other=link.A==current?link.B:link.B==current?link.A:-1;
+                    if(other>=0&&other<current&&!r.Field[other])
+                    {previous=other;break;}
+                }
+                if(previous<0)break;
+                Vector2 step=Normalized((Vector2)r.Terrain[current].position-r.Terrain[previous].position);
+                path.Steps.Add(step);
+                path.Ancestors.Add(Normalized(r.Terrain[previous].position));
+                path.X+=Mathf.Abs(step.x);path.Y+=Mathf.Abs(step.y);
+                current=previous;
+            }
+            directionPaths[parent]=path;
+            return path;
+        }
+        void RefreshRoomDirection()
+        {
+            if(directionRoomLinks==r.Hierarchy.Links.Count)return;
+            directionRoomLinks=r.Hierarchy.Links.Count;
+            directionRoomX=directionRoomY=0;directionRoomCount=0;
+            foreach(var link in r.Hierarchy.Links)
+            {
+                if(r.Field[link.A]||r.Field[link.B])continue;
+                Vector2 d=Normalized((Vector2)r.Terrain[link.B].position-r.Terrain[link.A].position);
+                directionRoomX+=Mathf.Abs(d.x);directionRoomY+=Mathf.Abs(d.y);directionRoomCount++;
+            }
+        }
+        float AxisBalance(float x,float y,int count)
+        {
+            float ratio=x/Mathf.Max(.0001f,x+y);
+            float excess=Mathf.Max(0,Mathf.Abs(ratio-.5f)-.15f);
+            // A short branch cannot be expected to balance both axes yet.
+            return Falloff(excess,8f*Mathf.Clamp01(count/4f));
+        }
+        float DirectionHistoryQuality(int parent,Platform p)
+        {
+            if(!DirectionalGrowth||parent<0||r.Field[parent])return 1f;
+            var path=GetDirectionPath(parent);
+            Vector2 pos=Normalized(p.position),origin=Normalized(r.Terrain[parent].position);
+            Vector2 delta=pos-origin,d=delta.normalized;
+            float x=Mathf.Abs(delta.x),y=Mathf.Abs(delta.y);
+            float recentX=x,recentY=y;
+            int recent=Mathf.Min(4,path.Steps.Count);
+            for(int i=0;i<recent;i++)
+            {recentX+=Mathf.Abs(path.Steps[i].x);recentY+=Mathf.Abs(path.Steps[i].y);}
+            float global=AxisBalance(path.X+x,path.Y+y,path.Steps.Count+1);
+            float local=AxisBalance(recentX,recentY,recent+1);
+            bool separate=r.Graph.Topology==RoomTopologyType.Separate;
+            float balance=Mathf.Pow(global,separate?.65f:.35f)*Mathf.Pow(local,separate?.85f:.45f);
+            if(!separate)
+            {
+                RefreshRoomDirection();
+                balance*=Mathf.Pow(AxisBalance(directionRoomX+x,directionRoomY+y,directionRoomCount+1),.30f);
+            }
+            float repeat=0,reverse=0,returning=0;
+            if(recent>0)
+            {
+                reverse=Mathf.Max(0,-Vector2.Dot(d,path.Steps[0].normalized)-.15f);
+                // Penalize a run of aligned directions, not a single step.
+                int run=0;
+                for(int i=0;i<recent;i++)
+                {
+                    if(Vector2.Dot(d,path.Steps[i].normalized)<.70f)break;
+                    run++;
+                }
+                repeat=Mathf.Max(0,run-1)/3f;
+            }
+            for(int i=0;i<path.Ancestors.Count;i++)
+            {
+                float before=(origin-path.Ancestors[i]).magnitude;
+                float after=(pos-path.Ancestors[i]).magnitude;
+                // A turn into free space is fine. Only returning close to
+                // an earlier ancestor is undesirable.
+                returning=Mathf.Max(returning,Mathf.Max(0,1.25f-after)*Mathf.Clamp01(before-after));
+            }
+            float history=Falloff(repeat,1.3f)*Falloff(reverse,.9f)*Falloff(returning,1.6f);
+            // Distinct angular sectors at a hub are more important than
+            // forcing each newly started arm to alternate axes.
+            bool hub=r.Graph.Nodes[r.Owners[parent]].Degree>=3;
+            return Q(Mathf.Pow(balance*history,!separate&&hub?.5f:1f));
+        }
+        float FutureGrowthSpace(int parent,int owner,Platform p)
+        {
+            if(!DirectionalGrowth)return 1f;
+            if(r.Graph.Nodes[owner].Type!=RoomV12NodeType.Area&&neighbors[owner].Count<=1)return 1f;
+            Vector2 delta=Normalized((Vector2)p.position-r.Terrain[parent].position);
+            if(delta.sqrMagnitude<.0001f)return 1f;
+            // Look ahead into straight and two turning corridors. Score the
+            // best free continuation, not distance from the room centre.
+            // These are soft occupancy probes, never published platforms.
+            float best=float.PositiveInfinity;
+            Rect solid=SolidRect(p);
+            for(int turn=-1;turn<=1;turn++)
+            {
+                float angle=turn*Mathf.PI/3f;
+                Vector2 d=new Vector2(delta.x*Mathf.Cos(angle)-delta.y*Mathf.Sin(angle),
+                    delta.x*Mathf.Sin(angle)+delta.y*Mathf.Cos(angle));
+                float pressure=0;
+                for(int k=1;k<=2;k++)
+                {
+                    Vector2 offset=new Vector2(d.x*ux,d.y*uy)*k;
+                    Rect probe=new Rect(solid.position+offset,solid.size);
+                    float near=0;
+                    for(int i=0;i<r.Terrain.Count;i++)
+                    {
+                        if(r.Field[i])continue;
+                        Rect other=SolidRect(r.Terrain[i]);
+                        float crowd=Mathf.Max(0,.85f-SingleSpacing(probe,other));
+                        near=Mathf.Max(near,crowd*crowd+2f*OverlapRatio(probe,other));
+                    }
+                    pressure+=near/k;
+                }
+                best=Mathf.Min(best,pressure);
+            }
+            return Q(Mathf.Exp(-1.2f*best));
+        }
         // A local goal is selected from the actual bidirectional jump envelope.
         // heading is expressed in normalized movement coordinates.
         Vector2 LocalStepGoal(Platform from,int owner,int width,Vector2 heading)
@@ -368,6 +530,7 @@ public partial class RoomMaker
             if(heading.sqrMagnitude<.001f)heading=Vector2.right;
             heading.Normalize();
             Vector2 best=from.position;float bestScore=float.NegativeInfinity;
+            int historyParent=DirectionalGrowth?r.Terrain.IndexOf(from):-1;
             float body=maker.PlayerWidth+2*maker.CollisionMargin;
             for(int dy=-rise;dy<=rise;dy++)
             {
@@ -385,6 +548,7 @@ public partial class RoomMaker
                     if(!Coarse(from,p)||!MinimumJump(from,p))continue;
                     Vector2 delta=Normalized((Vector2)p.position-from.position);
                     float score=2.5f*Vector2.Dot(delta.normalized,heading)+Mathf.Log(MovementQuality(from,p));
+                    if(historyParent>=0)score+=.8f*Mathf.Log(DirectionHistoryQuality(historyParent,p));
                     if(score>bestScore){bestScore=score;best=p.position;}
                 }
             }
@@ -435,8 +599,11 @@ public partial class RoomMaker
                     }
                 }
                 Rect expanded=Union(bounds,predicted);
-                float areaGrowth=(expanded.width*expanded.height-bounds.width*bounds.height)/Mathf.Max(1,ux*uy);
-                float score=3f*Mathf.Log(ShapeQuality(expanded))-.12f*areaGrowth-2f*pressure
+                // Do not reward folding back inside the existing AABB just
+                // because it expands fewer tiles. Shape and free space differ.
+                float score=3f*Mathf.Log(ShapeQuality(expanded))-2f*pressure
+                    +1.6f*Mathf.Log(DirectionHistoryQuality(parent,first))
+                    +1.2f*Mathf.Log(FutureGrowthSpace(parent,owner,first))
                     +.25f*Vector2.Dot(d,preferred.normalized);
                 if(score>bestScore){bestScore=score;best=d;}
             }
@@ -964,6 +1131,8 @@ public partial class RoomMaker
             return .8f*Mathf.Log(MovementQuality(a,p))+1.6f*Mathf.Log(PlatformQuality(p))
                 +Mathf.Log(GrowthQuality(a,p,direction,target,field))
                 +SpecialGrowthWeight*Mathf.Log(TopologyGrowthQuality(parent,owner,p,field,also,portNeighbor))
+                +(!field&&DirectionalGrowth?1.5f*Mathf.Log(DirectionHistoryQuality(parent,p))
+                    +1.1f*Mathf.Log(FutureGrowthSpace(parent,owner,p)):0f)
                 +(portNeighbor>=0?1.25f:.75f)*Mathf.Log(AreaQuality(owner,p,field,portNeighbor))
                 +JointPortWeight*Mathf.Log(JointPortQuality(owner,p,field))
                 +.55f*Mathf.Log(TerrainQuality(owner,a,p,field))
@@ -1054,6 +1223,16 @@ public partial class RoomMaker
                 if(localTarget.HasValue)heights.Add(Mathf.Clamp(Mathf.RoundToInt(localTarget.Value.y-a.position.y),-rise,rise));
                 int singleHeight=Mathf.Clamp(Mathf.CeilToInt(singleRise*minJumpFraction),1,rise);
                 heights.Add(singleHeight);heights.Add(-singleHeight);
+                if(AsymmetricJump)
+                {
+                    int minVertical=Mathf.Clamp(Mathf.CeilToInt(.85f*rise),1,rise);
+                    int idealVertical=Mathf.Clamp(Mathf.RoundToInt(.95f*rise),1,rise);
+                    heights.Add(minVertical);heights.Add(-minVertical);
+                    heights.Add(idealVertical);heights.Add(-idealVertical);
+                    // Also retain the last integer below the maximum when the
+                    // continuous preferred band falls between two tile heights.
+                    heights.Add(Mathf.Max(1,rise-1));heights.Add(-Mathf.Max(1,rise-1));
+                }
                 for(int h=-rise;h<=rise;h+=stride)heights.Add(h);
                 if(also>=0||arcDestination>=0)
                     for(int h=-rise;h<=rise;h++)heights.Add(h);
