@@ -20,15 +20,17 @@ public partial class RoomMaker
     }
 
     // Isolated preview only; existing runtime generation is unchanged.
-    public V12PhysicalResult GenerateV12PhysicalForDiagnostics(MapTree.Node node,bool fields=true)
+    public V12PhysicalResult GenerateV12PhysicalForDiagnostics(MapTree.Node node,bool fields=true,RoomTopologyType? topologyOverride=null)
     {
         currentNode=node;ResetGraphPlacement();CacheBaseMovementProfile();
         try
         {
             var input=mapTree.CreateRoomGraphContext(node);
             int seed=input.ResolveRoomSeed(),doors=input.DoorCount;
-            var topology=input.Topology;
-            if(input.AutoChooseTopology)
+            var topology=topologyOverride??input.Topology;
+            if(topologyOverride.HasValue&&!RoomV12GraphGenerator.Supports(topology,doors))
+                throw new ArgumentException("Topology "+topology+" does not support "+doors+" doors.");
+            if(!topologyOverride.HasValue&&input.AutoChooseTopology)
             {
                 var random=new SeededRandom(SeedUtility.Derive(seed,SeedDomain.Topology));
                 double total=0;
