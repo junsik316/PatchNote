@@ -6,7 +6,7 @@ public partial class RoomMaker
     // Planning coordinates are translated temporarily into a room with
     // generous margins. The caller's room and physics state are restored.
     // All required links must pass both directions before any are committed.
-    public bool TryReserveRegionAirspace(RoomSpatialHierarchy h,List<Platform> terrain,out string failure)
+    public bool TryReserveRegionAirspace(RoomSpatialHierarchy h,List<Platform> terrain,out string failure,bool validateProfiles=false)
     {
         failure=null;
         if(h==null||terrain==null||terrain.Count==0||h.PhysicalNodes.Count!=terrain.Count||
@@ -47,6 +47,15 @@ public partial class RoomMaker
             Mapsize=new Vector2Int(maxX-minX+2*margin,maxY-minY+2*margin);
             floorTileY=0;
             foreach(var p in terrain){p.position+=shift;platforms.Add(p);added++;}
+            if(validateProfiles)
+            {
+                foreach(var p in terrain)
+                {
+                    var internalArcs=new List<JumpArc>();
+                    if(!CollectInternalArcs(p,internalArcs))
+                    {failure="blocked internal terrain surface "+terrain.IndexOf(p);return false;}
+                }
+            }
             foreach(var link in h.Links)
             {
                 var a=terrain[link.A];var b=terrain[link.B];

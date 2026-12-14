@@ -11,7 +11,7 @@ public static class RoomV12PhysicalChecks
 {
     const string Report="Library/PatchNote.V12PhysicalReport.txt";
     const string Geometry="Library/PatchNote.V12PhysicalGeometry.json";
-    [Serializable] sealed class Surface { public int id,owner,x,y,width; public bool field; }
+    [Serializable] sealed class Surface { public int id,owner,x,y,width,thickness; public int[] surfaceOffsets,bottomTrim; public bool field; }
     [Serializable] sealed class Edge { public int a,b; }
     [Serializable] sealed class Record
     {
@@ -77,7 +77,8 @@ public static class RoomV12PhysicalChecks
                         for(int i=0;i<r.Terrain.Count;i++)
                         {
                             var p=r.Terrain[i];rec.surfaces.Add(new Surface{id=i,owner=r.Owners[i],
-                                x=p.position.x,y=p.position.y,width=p.width,field=r.Field[i]});
+                                x=p.position.x,y=p.position.y,width=p.width,thickness=p.thickness,
+                                surfaceOffsets=p.surfaceOffsets,bottomTrim=p.bottomTrim,field=r.Field[i]});
                         }
                         foreach(var l in r.Hierarchy.Links)rec.links.Add(new Edge{a=l.A,b=l.B});
                     }
