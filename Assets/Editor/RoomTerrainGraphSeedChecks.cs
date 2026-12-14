@@ -231,6 +231,14 @@ public static class RoomTerrainGraphSeedChecks
             }
             h.EntryPhysicalId=0;
             int original=terrain.Count;
+            if(gap==8)
+            {
+                int calls=0;
+                Require(!RoomRegionNetworkBuilder.TryConnect(h,terrain,123,3,8,dy=>10f,0,
+                    out var rejected,(geometry,edges)=>{calls++;return false;})&&calls>0&&
+                    terrain.Count==original&&h.Links.Count==0&&route.PhysicalPath.Count==0,
+                    "exact network rejection must be transactional");
+            }
             if(gap==20)
                 Require(!RoomRegionNetworkBuilder.TryConnect(h,terrain,123,3,8,dy=>10f,0,out var blocked)&&
                     terrain.Count==original&&h.PhysicalNodes.Count==original&&
@@ -268,6 +276,14 @@ public static class RoomTerrainGraphSeedChecks
                 node.RegionIds.Add(0);h.PhysicalNodes.Add(node);r.PhysicalNodeIds.Add(i);
             }
             h.EntryPhysicalId=0;
+            if(gap==8)
+            {
+                int calls=0;
+                Require(!RoomRegionCompoundBuilder.TryConnect(h,terrain,123,3,8,dy=>10f,0,
+                    out var rejected,(geometry,edges)=>{calls++;return false;})&&calls>0&&
+                    terrain.Count==2&&h.Links.Count==0&&r.PhysicalNodeIds.Count==2,
+                    "exact compound rejection must be transactional");
+            }
             if(gap==20)
                 Require(!RoomRegionCompoundBuilder.TryConnect(h,terrain,123,3,8,dy=>10f,0,out var blocked)
                     &&terrain.Count==2&&h.PhysicalNodes.Count==2&&h.Links.Count==0&&
