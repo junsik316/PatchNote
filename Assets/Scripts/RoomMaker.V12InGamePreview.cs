@@ -7,7 +7,7 @@ public partial class RoomMaker
     // Preview on an isolated maker first. Only a verified result replaces
     // the live tiles. No room snapshots or encounter allocations are written.
     public bool TryShowV12Preview(MapTree.Node node,bool fields,out V12PhysicalResult result,
-        out Vector3 spawn,out Vector2Int offset,out string failure)
+        out Vector3 spawn,out Vector2Int offset,out string failure,RoomTopologyType? topologyOverride=null)
     {
         result=null;spawn=Vector3.zero;offset=Vector2Int.zero;failure=null;
         if(node==null||node.type==MapTree.NodeType.boss||tilemap==null||tileset==null)
@@ -21,7 +21,7 @@ public partial class RoomMaker
             UnityEditor.EditorUtility.CopySerialized(this,maker);
             maker.mapTree=mapTree;maker.mapManager=mapManager;
             maker.tilemap=null;maker.tileset=null;maker.doorPrefab=null;
-            result=maker.GenerateV12PhysicalForDiagnostics(node,fields);
+            result=maker.GenerateV12PhysicalForDiagnostics(node,fields,topologyOverride);
         }
         catch(Exception e){failure=e.ToString();return false;}
         finally{UnityEngine.Random.state=randomState;Destroy(temp);}
