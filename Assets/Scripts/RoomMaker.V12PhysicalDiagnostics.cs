@@ -132,6 +132,7 @@ public partial class RoomMaker
         readonly Vector2[] ringExit;
         readonly List<int>[] neighbors;
         readonly Dictionary<long,int> ports=new Dictionary<long,int>();
+        Vector2? branchOrigin,branchAxis;
         Vector2 ringCenter;
         float ringRx,ringRy;
         bool onOuterRing;
@@ -348,6 +349,11 @@ public partial class RoomMaker
                             else if(pref==PlannedTerrainType.Uneven)score+=3*Mathf.Abs(y);
                         }
                         if(onOuterRing&&!field)score+=RingScore(a.position,p.position);
+                        if(branchOrigin.HasValue&&branchAxis.HasValue&&!field)
+                        {
+                            Vector2 offset=Normalized((Vector2)p.position-branchOrigin.Value);
+                            score+=4*Vector2.Dot(offset.normalized,branchAxis.Value);
+                        }
                         score+=(float)rng.NextDouble()*.65f;
                         choices.Add(new Choice{Parent=parent,P=p,Score=score});
                     }
@@ -401,7 +407,10 @@ public partial class RoomMaker
                 Vector2 direction=new Vector2(d.x*ux,d.y*uy).normalized;
                 Vector2 target=origin+new Vector2(d.x*ux,d.y*uy)*(.65f+extra/(float)Mathf.Max(1,exits.Count)*.35f);
                 if(onOuterRing&&exits.Count==1)target=ringExit[owner];
+                int destination=Source(v,owner);
+                if(destination>=0)target=r.Terrain[destination].position;
                 int steps=1+extra/Mathf.Max(1,exits.Count)+(j<extra%Mathf.Max(1,exits.Count)?1:0);
+                branchOrigin=origin;branchAxis=d;
                 for(int k=0;k<steps;k++)
                 {
                     Vector2 aim=Vector2.Lerp(origin,target,(k+1f)/steps);
@@ -411,6 +420,20 @@ public partial class RoomMaker
                     {Failure="terminal port "+owner+"->"+v;return false;}
                     last=next;
                 }
+                // A closure terminal must end within reach of its reserved counterpart.
+                // Extend only this branch, before registering its final platform.
+                if(destination>=0)
+                {
+                    for(int k=0;k<6;k++)
+                    {
+                        bool perimeterOk=!onOuterRing||RingRadius(((Vector2)r.Terrain[last].position+r.Terrain[destination].position)*.5f)>=.55f;
+                        if(perimeterOk&&Link(last,destination))break;
+                        Vector2 aim=r.Terrain[destination].position;
+                        if(!Grow(new List<int>{last},owner,(aim-(Vector2)r.Terrain[last].position).normalized,aim,false,out int next))break;
+                        last=next;
+                    }
+                }
+                branchOrigin=branchAxis=null;
                 RegisterPort(owner,v,last);
             }
             if(exits.Count==0)ExpandArea(owner,start,Vector2.right,null);
@@ -431,6 +454,7 @@ public partial class RoomMaker
         {
             if(r.Graph.Topology!=RoomTopologyType.Ring&&r.Graph.Topology!=RoomTopologyType.ChordedRing)
                 return BuildTree();
+            if(r.Graph.Topology==RoomTopologyType.ChordedRing)return BuildChordFirst();
             r.GrowthRoot=r.Graph.EntryId;
             PlanRing();
             int entry=r.Graph.EntryId;
@@ -465,6 +489,61 @@ public partial class RoomMaker
                 stepIndex++;
             }
             onOuterRing=false;
+            return true;
+        }
+        // The logical graph remains unchanged. The final Join is the chord;
+        // realize it first, then the two disjoint outer arcs.
+        bool BuildChordFirst()
+        {
+            var chord=r.Graph.Growth[r.Graph.Growth.Count-1].NodeIds;
+            int a=chord[0],b=chord[chord.Count-1];
+            var outer=new List<int>{r.Graph.EntryId};
+            int firstJoin=r.Graph.Growth.FindIndex(s=>s.Kind==RoomV12GrowthKind.Join);
+            for(int i=1;i<=firstJoin;i++)
+            {
+                var ids=r.Graph.Growth[i].NodeIds;
+                for(int k=1;k<ids.Count-(i==firstJoin?1:0);k++)outer.Add(ids[k]);
+            }
+            int ai=outer.IndexOf(a),bi=outer.IndexOf(b);
+            if(ai<0||bi<0){Failure="chord endpoints missing";return false;}
+            var upper=new List<int>{a};var lower=new List<int>{a};
+            for(int i=(ai+1)%outer.Count;i!=bi;i=(i+1)%outer.Count)upper.Add(outer[i]);
+            for(int i=(ai+outer.Count-1)%outer.Count;i!=bi;i=(i+outer.Count-1)%outer.Count)lower.Add(outer[i]);
+            upper.Add(b);lower.Add(b);
+            r.GrowthRoot=a;r.Goals=new Vector2[members.Length];
+            float length=Mathf.Max(ux,Mathf.Min(chord.Count-1,Mathf.Min(upper.Count-1,lower.Count-1))*ux*.65f);
+            float sign=attempt%2==0?1:-1;
+            for(int i=0;i<chord.Count;i++)r.Goals[chord[i]]=new Vector2(sign*length*i/(chord.Count-1),0);
+            void Arc(List<int> ids,float side)
+            {
+                float height=Mathf.Max(uy*2,(ids.Count-1)*uy*.55f);
+                for(int i=1;i<ids.Count-1;i++)
+                {
+                    float t=i/(float)(ids.Count-1);
+                    r.Goals[ids[i]]=new Vector2(sign*length*t,side*height*Mathf.Sin(Mathf.PI*t));
+                }
+            }
+            Arc(upper,1);Arc(lower,-1);
+            Publish(Make(a,Vector2Int.zero,Width(a)),a,false);
+            // Prioritize the chord branch, keeping its two outer ports distinct.
+            neighbors[a].Remove(chord[1]);neighbors[a].Insert(0,chord[1]);
+            if(!GrowPorts(a,-1))return false;
+            if(!RealizePath(chord,false))return false;
+            if(!RealizePath(upper,true)||!RealizePath(lower,true))return false;
+            r.Hierarchy.EntryPhysicalId=r.AreaStarts[r.Graph.EntryId];
+            return true;
+        }
+        bool RealizePath(List<int> ids,bool close)
+        {
+            for(int i=1;i<ids.Count;i++)
+            {
+                int prior=ids[i-1],owner=ids[i];
+                if(close&&i==ids.Count-1)
+                {
+                    if(!Close(prior,owner)){Failure="chord arc closure "+prior+"->"+owner;return false;}
+                }
+                else if(!Enter(prior,owner,out _)||!GrowPorts(owner,prior))return false;
+            }
             return true;
         }
         void PlanRing()
