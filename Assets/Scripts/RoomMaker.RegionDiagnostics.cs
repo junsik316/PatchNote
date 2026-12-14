@@ -81,7 +81,7 @@ public partial class RoomMaker
             RoomSharedTerrainPlanner.Analyze(h,head);
             Phase("11.7 terrain");
             bool built=RoomRegionTerrainBuilder.TryBuild(h,graph.EntryNodeId,graph.LayoutSeed,head,
-                out var terrain,out var failure);
+                out var terrain,out var failure,rise,Reach,CheckRegionLinks);
             result.Terrain=terrain;
             if(!built){result.Failure=failure;return result;}
             Phase("11.8 compound");
