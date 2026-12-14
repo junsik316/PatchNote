@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 // V12 logical contract. No Unity, coordinates, platform count or terrain shape.
 // A nonterminal Area is one future combat-area ownership unit.
-public enum RoomV12NodeType { Start, Door, Area }
+public enum RoomV12NodeType { Start, Door, Area, Reward }
 public enum RoomV12GrowthKind { Seed, Extend, Branch, Join }
 
 [Serializable]
@@ -33,7 +33,7 @@ public sealed class RoomV12Graph
 {
     public const int SchemaVersion=1;
     public int Version=SchemaVersion;
-    public int Seed, EntryId, DoorCount, AreaCount;
+    public int Seed, EntryId, DoorCount, AreaCount, RewardCount, HubDegree;
     public RoomTopologyType Topology;
     public List<RoomV12Node> Nodes=new List<RoomV12Node>();
     public List<RoomV12Edge> Edges=new List<RoomV12Edge>();
@@ -44,9 +44,15 @@ public static class RoomV12GraphGenerator
 {
     // Area count is explicit: the next budget stage will choose it.
     // A zero-area topology is rejected when its structural minimum is larger.
+    public static bool Supports(RoomTopologyType topology,int doors)
+    {
+        if(doors<0)return false;
+        if(topology==RoomTopologyType.Convergence||topology==RoomTopologyType.Branching)return doors>=1;
+        return RoomTerrainGraphGenerator.Supports(topology,doors);
+    }
     public static int MinimumAreas(RoomTopologyType topology,int doors)
     {
-        if(!RoomTerrainGraphGenerator.Supports(topology,doors))
+        if(!Supports(topology,doors))
             throw new ArgumentException("Unsupported topology or door count.");
         switch(topology)
         {
@@ -59,17 +65,22 @@ public static class RoomV12GraphGenerator
         }
     }
 
-    public static RoomV12Graph Generate(RoomTopologyType topology,int doors,int areas,int seed)
+    public static RoomV12Graph Generate(RoomTopologyType topology,int doors,int areas,int seed,int hubDegree=3)
     {
         if(areas<MinimumAreas(topology,doors)||areas>4096||doors>4096)
             throw new ArgumentOutOfRangeException(nameof(areas));
         var g=new RoomV12Graph{Topology=topology,DoorCount=doors,AreaCount=areas,Seed=seed};
+        int terminals=doors+(doors==1?1:0);
+        if(topology==RoomTopologyType.Convergence)g.HubDegree=Math.Max(3,Math.Max(terminals,hubDegree));
+        if(topology==RoomTopologyType.Branching)g.HubDegree=Math.Max(4,terminals);
+        g.RewardCount=Math.Max(0,g.HubDegree-terminals);
+        if(g.HubDegree>4096)throw new ArgumentOutOfRangeException(nameof(hubDegree));
         var rng=new SeededRandom(SeedUtility.Derive(seed,SeedDomain.GraphStructure));
         var builder=new Builder(g);
         // Allocate the exact area count across growth segments, not a random
         // per-route node count. The skeleton minimum is reserved first.
         int segments=topology==RoomTopologyType.Separate?Math.Max(1,doors-(doors>=2?1:0)):
-            topology==RoomTopologyType.Branching?doors:
+            (topology==RoomTopologyType.Branching||topology==RoomTopologyType.Convergence)?g.HubDegree:
             topology==RoomTopologyType.ChordedRing?doors+1:doors;
         var extra=new int[segments];
         for(int i=MinimumAreas(topology,doors);i<areas;i++)extra[rng.Next(segments)]++;
@@ -85,10 +96,15 @@ public static class RoomV12GraphGenerator
         }
         else if(topology==RoomTopologyType.Convergence||topology==RoomTopologyType.Branching)
         {
-            // Convergence has a short mandatory trunk; Branching has a
-            // distinct additional trunk Area. All spokes use the same grow op.
-            int hub=builder.Extend(entry,extra[0]+(topology==RoomTopologyType.Branching?2:1),null,-1);
-            for(int i=1;i<doors;i++)builder.Extend(hub,extra[i],RoomV12NodeType.Door,i);
+            int hub=builder.Extend(entry,1+extra[0],null,-1);
+            int second=topology==RoomTopologyType.Branching?builder.Extend(hub,1,null,-1):hub;
+            int nextDoor=doors>=2?1:0;
+            for(int i=1;i<g.HubDegree;i++)
+            {
+                int parent=topology==RoomTopologyType.Branching&&i>=2?second:hub;
+                if(nextDoor<doors)builder.Extend(parent,extra[i],RoomV12NodeType.Door,nextDoor++);
+                else builder.Extend(parent,extra[i],RoomV12NodeType.Reward,-1);
+            }
         }
         else
         {
@@ -173,10 +189,10 @@ public static class RoomV12GraphGenerator
     {
         reason=null;
         if(g==null||g.Version!=RoomV12Graph.SchemaVersion||g.Nodes.Count==0||
-            !RoomTerrainGraphGenerator.Supports(g.Topology,g.DoorCount)||
+            !Supports(g.Topology,g.DoorCount)||
             g.EntryId<0||g.EntryId>=g.Nodes.Count)
         {reason="invalid graph header";return false;}
-        int n=g.Nodes.Count,areas=0,starts=0;
+        int n=g.Nodes.Count,areas=0,starts=0,rewards=0;
         var doors=new HashSet<int>();var degree=new int[n];
         for(int i=0;i<n;i++)
         {
@@ -192,10 +208,10 @@ public static class RoomV12GraphGenerator
             else
             {
                 if(node.DoorIndex!=-1){reason="unexpected door index";return false;}
-                if(node.Type==RoomV12NodeType.Area)areas++;else starts++;
+                if(node.Type==RoomV12NodeType.Area)areas++;else if(node.Type==RoomV12NodeType.Reward)rewards++;else starts++;
             }
         }
-        if(doors.Count!=g.DoorCount||areas!=g.AreaCount||areas<MinimumAreas(g.Topology,g.DoorCount)||starts!=(g.DoorCount<2?1:0)||
+        if(doors.Count!=g.DoorCount||rewards!=g.RewardCount||areas!=g.AreaCount||areas<MinimumAreas(g.Topology,g.DoorCount)||starts!=(g.DoorCount<2?1:0)||
             g.Nodes[g.EntryId].Type!=(g.DoorCount<2?RoomV12NodeType.Start:RoomV12NodeType.Door))
         {reason="node count or entry mismatch";return false;}
         var edges=new HashSet<long>();
@@ -206,7 +222,7 @@ public static class RoomV12GraphGenerator
             {reason="invalid edge";return false;}
             degree[e.A]++;degree[e.B]++;
         }
-        for(int i=0;i<n;i++)if(degree[i]!=g.Nodes[i].Degree)
+        for(int i=0;i<n;i++)if(degree[i]!=g.Nodes[i].Degree||(g.Nodes[i].Type==RoomV12NodeType.Reward&&degree[i]!=1))
         {reason="degree mismatch";return false;}
         int cycles=g.Topology==RoomTopologyType.Ring?1:g.Topology==RoomTopologyType.ChordedRing?2:0;
         if(edges.Count-n+1!=cycles){reason="cycle count mismatch";return false;}
@@ -218,8 +234,8 @@ public static class RoomV12GraphGenerator
         }
         if((g.Topology==RoomTopologyType.Separate||g.Topology==RoomTopologyType.Ring)&&maxDegree>2)
         {reason="unexpected branch";return false;}
-        if((g.Topology==RoomTopologyType.Convergence||g.Topology==RoomTopologyType.Branching)&&
-            (maxDegree!=g.DoorCount||hubs!=(g.DoorCount>=3?1:0)))
+        if((g.Topology==RoomTopologyType.Convergence&&(maxDegree!=g.HubDegree||hubs!=1))||
+            (g.Topology==RoomTopologyType.Branching&&hubs!=2))
         {reason="invalid junction";return false;}
         if(g.Topology==RoomTopologyType.ChordedRing&&hubs!=2)
         {reason="invalid chord junctions";return false;}
