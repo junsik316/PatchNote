@@ -10,6 +10,7 @@ public sealed class RoomV12PreviewWindow : EditorWindow
     Vector2 scroll;
     string status="Enter Play Mode, then select a room.";
     int selected=-1;
+    int mode,roomIndex;
     [MenuItem("PatchNote/Diagnostics/V12 In-game room preview")]
     static void Open()=>GetWindow<RoomV12PreviewWindow>("V12 Room Preview");
 
@@ -51,7 +52,32 @@ public sealed class RoomV12PreviewWindow : EditorWindow
         if(manager.IsV12PreviewActive&&GUILayout.Button("Exit preview / restore original room"))
         {manager.ExitV12Preview();selected=-1;status="Restored original room.";SceneView.RepaintAll();}
         scroll=EditorGUILayout.BeginScrollView(scroll);
-        foreach(var node in manager.mapTree.GetRooms())
+        mode=GUILayout.Toolbar(mode,new[]{"By room","By topology"});
+        if(mode==1)
+        {
+            var rooms=manager.mapTree.GetRooms().FindAll(n=>n.type!=MapTree.NodeType.boss);
+            if(rooms.Count>0)
+            {
+                roomIndex=Mathf.Clamp(roomIndex,0,rooms.Count-1);
+                var names=rooms.ConvertAll(n=>"Room "+n.roomId+" | doors "+n.connections.Count+" | seed "+n.roomSeed);
+                roomIndex=EditorGUILayout.Popup("Source room",roomIndex,names.ToArray());
+                var room=rooms[roomIndex];
+                EditorGUILayout.HelpBox("Same room seed, door count and input budget. Unsupported topologies are disabled. Area count may differ by topology.",MessageType.Info);
+                foreach(RoomTopologyType t in Enum.GetValues(typeof(RoomTopologyType)))
+                {
+                    bool supported=RoomV12GraphGenerator.Supports(t,room.connections.Count);
+                    using(new EditorGUI.DisabledScope(!supported))
+                    if(GUILayout.Button(t.ToString()+(supported?"":" (unsupported door count)")))
+                    {
+                        if(manager.ShowV12Preview(room,fields,out string failure,t))
+                        {selected=-1;generatedFields=fields;status="Preview room "+room.roomId+" / "+t;SceneView.RepaintAll();}
+                        else status=failure;
+                    }
+                }
+            }
+            else EditorGUILayout.LabelField("No non-boss rooms.");
+        }
+        else foreach(var node in manager.mapTree.GetRooms())
         {
             if(node.type==MapTree.NodeType.boss)continue;
             if(GUILayout.Button("Room "+node.roomId+" | "+node.type+" | doors "+node.connections.Count+" | seed "+node.roomSeed))
@@ -70,6 +96,18 @@ public sealed class RoomV12PreviewWindow : EditorWindow
             EditorGUILayout.LabelField("Main / field platforms",r.MainCount+" / "+r.FieldCount);
             EditorGUILayout.LabelField("Budget / unallocated",r.RoomBudget+" / "+r.UnallocatedBudget);
             EditorGUILayout.LabelField("Attempts / physics checks",r.Attempts+" / "+r.Checks);
+            int ownedArea=0;float gapSum=0,centerSum=0;int linkCount=0;
+            for(int i=0;i<r.Terrain.Count;i++)
+                if(r.Graph.Nodes[r.Owners[i]].Type==RoomV12NodeType.Area)ownedArea++;
+            foreach(var l in r.Hierarchy.Links)
+            {
+                var a=r.Terrain[l.A];var b=r.Terrain[l.B];
+                gapSum+=Mathf.Max(0,Mathf.Max(a.Bounds.xMin-b.Bounds.xMax,b.Bounds.xMin-a.Bounds.xMax));
+                centerSum+=Vector2.Distance(a.position,b.position);linkCount++;
+            }
+            EditorGUILayout.LabelField("Owned platforms / area",r.Graph.AreaCount>0?((float)ownedArea/r.Graph.AreaCount).ToString("F2"):"n/a");
+            EditorGUILayout.LabelField("Mean link horizontal gap (tiles)",linkCount>0?(gapSum/linkCount).ToString("F2"):"n/a");
+            EditorGUILayout.LabelField("Mean link center distance (tiles)",linkCount>0?(centerSum/linkCount).ToString("F2"):"n/a");
             int target=0;
             foreach(var n in r.Graph.Nodes)if(n.Type==RoomV12NodeType.Area)target+=Mathf.Min(4,r.FieldBudget[n.Id]/3);
             EditorGUILayout.LabelField("Field target / actual",(generatedFields?target:0)+" / "+r.FieldCount);
