@@ -81,7 +81,7 @@ public partial class RoomMaker
                 r.FieldCount=r.Terrain.Count-r.MainCount;
                 if(!TryReserveRegionAirspace(r.Hierarchy,r.Terrain,out var failure))
                 {r.Failure="final physics: "+failure;continue;}
-                if(!growth.ValidatePhysical()){r.Failure="physical ownership or required edge invariant";continue;}
+                if(!growth.ValidatePhysical()){r.Failure=growth.Failure??"physical ownership or required edge invariant";continue;}
                 return r;
             }
             return r;
@@ -131,7 +131,7 @@ public partial class RoomMaker
         readonly float ux,uy,singleGapX,singleGapY,singleRise,minJumpFraction;
         readonly float[] singleReach;
         int[] treeParents;
-        Vector2[] treeHeadings;
+        Vector2[] treeHeadings,treePlan;
         readonly Vector2[] ringExit;
         readonly List<int>[] neighbors;
         readonly Dictionary<long,int> ports=new Dictionary<long,int>();
@@ -288,7 +288,7 @@ public partial class RoomMaker
             float x=Mathf.Clamp01(RequiredGap(a,b)/Mathf.Max(.001f,safe));
             float y=Mathf.Clamp01(Mathf.Abs(dy)/uy);
             float utilization=Mathf.Sqrt(y*y+(1-y*y)*x*x);
-            return Q(Mathf.Min(1,utilization/.85f));
+            return Falloff(Mathf.Max(0,.82f-utilization),5f)*Falloff(Mathf.Max(0,utilization-.92f),12f);
         }
         static Rect SolidRect(Platform p)
         {
@@ -360,7 +360,7 @@ public partial class RoomMaker
                     while(ancestor>=0&&r.Graph.Nodes[ancestor].Type!=RoomV12NodeType.Area)ancestor=treeParents[ancestor];
                     if(ancestor>=0&&r.Graph.Nodes[owner].Type==RoomV12NodeType.Area)
                     {
-                        Vector2 planned=Normalized(r.Goals[owner]-r.Goals[ancestor]).normalized;
+                        Vector2 planned=Normalized(treePlan[owner]-treePlan[ancestor]).normalized;
                         if(planned.sqrMagnitude>.001f&&Vector2.Dot(Normalized((Vector2)p.position-r.Terrain[r.AreaStarts[ancestor]].position),planned)<=0)return false;
                     }
                 }
@@ -382,6 +382,16 @@ public partial class RoomMaker
             {
                 Vector2 planned=Normalized(r.Goals[owner]-r.Goals[prior]).normalized;
                 if(planned.sqrMagnitude>.001f&&Vector2.Dot(Normalized((Vector2)p.position-r.Terrain[parent].position),planned)<-.25f)return false;
+            }
+            if(prior!=owner&&r.Graph.Nodes[owner].Type==RoomV12NodeType.Area)
+            {
+                foreach(var node in r.Graph.Nodes)
+                {
+                    int j=node.Id;
+                    if(j==owner||j==prior||node.Type!=RoomV12NodeType.Area||members[j].Count==0)continue;
+                    var bounds=r.ActualAreaBounds[j];
+                    if(bounds.width>0&&bounds.height>0&&bounds.Contains(p.position))return false;
+                }
             }
             return true;
         }
@@ -547,12 +557,16 @@ public partial class RoomMaker
             }
             Vector2 mid=((Vector2)port.position+end.position)*.5f;
             candidates.Sort((a,b)=>Distance(a.position,mid).CompareTo(Distance(b.position,mid)));
+            var tested=new HashSet<Vector2Int>();
             int portId=r.Terrain.Count,doorId=portId+1;
             r.Terrain.Add(port);
             try
             {
-                for(int i=0;i<candidates.Count&&i<12;i++)
+                for(int i=0,checks=0;i<candidates.Count&&checks<12;i++)
                 {
+                    var pos=candidates[i].position;
+                    if(!tested.Add(new Vector2Int(Mathf.FloorToInt(pos.x/2f),pos.y)))continue;
+                    checks++;
                     r.Terrain.Add(candidates[i]);
                     try
                     {
@@ -972,6 +986,7 @@ public partial class RoomMaker
                     r.Goals[v]=r.Goals[u]+new Vector2(headings[v].x*span,headings[v].y*uy*.85f)*length;
                 }
             }
+            treePlan=(Vector2[])r.Goals.Clone();
             // Prefer the path to another junction, but always respect parent
             // dependencies. Intermediate Areas grow normally.
             var core=new bool[n];
@@ -1012,9 +1027,12 @@ public partial class RoomMaker
                 if(!r.Hierarchy.Links.Exists(l=>(r.Owners[l.A]==edge.A&&r.Owners[l.B]==edge.B)||
                     (r.Owners[l.A]==edge.B&&r.Owners[l.B]==edge.A)))return false;
             foreach(var l in r.Hierarchy.Links)
-                if(!l.BidirectionalVerified||l.ReservedAirCells.Count==0||!MinimumJump(r.Terrain[l.A],r.Terrain[l.B]))return false;
+                {
+                if(!l.BidirectionalVerified||l.ReservedAirCells.Count==0)return false;
+                if(!MinimumJump(r.Terrain[l.A],r.Terrain[l.B])){Failure="minimum jump "+l.A+"->"+l.B;return false;}
+            }
             for(int i=0;i<r.Terrain.Count;i++)for(int j=0;j<i;j++)
-                if(SingleSpacing(SolidRect(r.Terrain[i]),SolidRect(r.Terrain[j]))+.0001f<1f)return false;
+                if(SingleSpacing(SolidRect(r.Terrain[i]),SolidRect(r.Terrain[j]))+.0001f<1f){Failure="minimum spacing "+j+"->"+i;return false;}
             var portIds=new HashSet<int>();
             foreach(var p in r.Ports)
             {
