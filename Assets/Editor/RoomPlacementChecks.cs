@@ -118,13 +118,13 @@ public static class RoomPlacementChecks
     public static readonly List<DebugEntry> DebugEntries=new List<DebugEntry>();
     private static double Rate(int n, int total) => total == 0 ? 0 : 100.0 * n / total;
 
-    [MenuItem("PatchNote/Diagnostics/Run room placement checks (100)")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Run room placement checks (100)")]
     public static void Run100() => Run(100);
 
-    [MenuItem("PatchNote/Diagnostics/Run room placement checks (1000)")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Run room placement checks (1000)")]
     public static void Run1000() => Run(1000);
 
-    [MenuItem("PatchNote/Diagnostics/Run room placement checks (1000, no shared hub)")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Run room placement checks (1000, no shared hub)")]
     public static void Run1000NoSharedHub() => Run(1000,false,true);
 
     [Serializable] private sealed class FailureCase
@@ -142,10 +142,10 @@ public static class RoomPlacementChecks
     private const string BaselineReportPath="Library/PatchNote.RoomPlacementV83Report.txt";
     private const string ReplayReportPath="Library/PatchNote.RoomPlacementReplayReport.txt";
 
-    [MenuItem("PatchNote/Diagnostics/Open latest placement report")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Open latest placement report")]
     public static void OpenPlacementReport()=>OpenReport(PlacementReportPath);
 
-    [MenuItem("PatchNote/Diagnostics/Open latest replay report")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Open latest replay report")]
     public static void OpenReplayReport()=>OpenReport(ReplayReportPath);
 
     private static void OpenReport(string path)
@@ -181,22 +181,22 @@ public static class RoomPlacementChecks
             "\n[Console preview only; all attempts are in "+path+"]");
     }
 
-    [MenuItem("PatchNote/Diagnostics/Capture v8.3 failure baseline (1000)")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Capture v8.3 failure baseline (1000)")]
     public static void CaptureV83Baseline()=>Run(1000,true);
 
-    [MenuItem("PatchNote/Diagnostics/Replay v8.3 failures (early split)")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Replay v8.3 failures (early split)")]
     public static void ReplayV83Baseline()=>ReplayFailures(V83FailurePath,true);
 
-    [MenuItem("PatchNote/Diagnostics/Replay v8.3 failures (late split)")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Replay v8.3 failures (late split)")]
     public static void ReplayV83Late()=>ReplayFailures(V83FailurePath,false);
 
-    [MenuItem("PatchNote/Diagnostics/Replay v8.3 failures (no snapshots)")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Replay v8.3 failures (no snapshots)")]
     public static void ReplayV83Timing()=>ReplayFailures(V83FailurePath,true,false);
 
-    [MenuItem("PatchNote/Diagnostics/Replay latest failed rooms")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Replay latest failed rooms")]
     public static void ReplayLatest()=>ReplayFailures(FailurePath);
 
-    [MenuItem("PatchNote/Diagnostics/Replay latest failed rooms (no snapshots)")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Replay latest failed rooms (no snapshots)")]
     public static void ReplayLatestTiming()=>ReplayFailures(FailurePath,null,false);
 
     private static void ReplayFailures(string path,bool? earlySplit=null,bool captureSnapshots=true)
@@ -277,7 +277,7 @@ public static class RoomPlacementChecks
         return s.ToString();
     }
 
-    private static RoomMaker FindSource()
+    internal static RoomMaker FindSource()
     {
         if (Selection.activeGameObject != null)
         {
@@ -522,7 +522,7 @@ public sealed class RoomReservationDebugWindow : EditorWindow
     int selected;
     bool ring=true,chord=true,other=true,jumps=true,ports=true,rejected=true,platforms=true;
     bool registered;
-    [MenuItem("PatchNote/Diagnostics/Inspect room reservation snapshots")]
+    [MenuItem("PatchNote/Diagnostics/Legacy/Inspect room reservation snapshots")]
     public static void Open()=>GetWindow<RoomReservationDebugWindow>("Room reservations");
 
     void OnEnable()
