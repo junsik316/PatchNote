@@ -139,14 +139,14 @@ public partial class RoomMaker
             foreach(var node in r.Graph.Nodes)
             {
                 int id=node.Id;if(node.Type!=RoomV12NodeType.Area)continue;
-                float w=1.15f,h=.9f;
+                float w=1.15f,height=.9f;
                 switch(r.Preference[id])
                 {
-                    case PlannedTerrainType.Flat:w=1.35f;h=.35f;break;
-                    case PlannedTerrainType.Hill:w=1.15f;h=1.25f;break;
-                    case PlannedTerrainType.Valley:w=1.4f;h=1.1f;break;
-                    case PlannedTerrainType.Terrace:w=1.35f;h=1.25f;break;
-                    case PlannedTerrainType.Uneven:w=1.25f;h=1.25f;break;
+                    case PlannedTerrainType.Flat:w=1.35f;height=.35f;break;
+                    case PlannedTerrainType.Hill:w=1.15f;height=1.25f;break;
+                    case PlannedTerrainType.Valley:w=1.4f;height=1.1f;break;
+                    case PlannedTerrainType.Terrace:w=1.35f;height=1.25f;break;
+                    case PlannedTerrainType.Uneven:w=1.25f;height=1.25f;break;
                 }
                 float extra=Mathf.Min(2,Mathf.Max(0,node.Degree-2));
                 r.AreaSize[id]=new Vector2(ux*(w+.25f*extra),uy*(h+.3f*extra));
