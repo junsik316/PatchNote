@@ -136,7 +136,7 @@ public partial class RoomMaker
         }
         Platform Make(int owner,Vector2Int pos,int width)
         {
-            return new Platform(pos,width,r.Graph.Nodes[owner].Type==RoomV12NodeType.Door?PlatformType.Door:PlatformType.Normal);
+            return new Platform(pos,width,r.Graph.Nodes[owner].Type==RoomV12NodeType.Door?Platform.PlatformType.Door:Platform.PlatformType.Normal);
         }
         void Publish(Platform p,int owner,bool field)
         {
