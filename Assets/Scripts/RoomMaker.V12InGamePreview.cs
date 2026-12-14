@@ -46,13 +46,17 @@ public partial class RoomMaker
         {
             // Keep diagnostic coordinates unchanged for overlay and reporting.
             var copy=new Platform(p.position+offset,p.width,p.type,p.thickness,p.shape,p.noiseSeed);
+            copy.surfaceOffsets=p.surfaceOffsets==null?null:(int[])p.surfaceOffsets.Clone();
+            copy.bottomTrim=p.bottomTrim==null?null:(int[])p.bottomTrim.Clone();
             copy.terrainRegionIds.AddRange(p.terrainRegionIds);
             platforms.Add(copy);platformPositions.Add(copy.position);
         }
         DrawRoomBoundary();DrawPlatforms();
         // No live doors or enemies: this is a geometry-only sandbox.
         var entry=platforms[result.Hierarchy.EntryPhysicalId];
-        spawn=tilemap.GetCellCenterWorld(new Vector3Int(entry.position.x,entry.position.y+1,0))+Vector3.up*1.5f;
+        var surface=RoomTerrainGeometry.EncounterSurface(entry);
+        int spawnX=surface.MinX+(surface.Width-1)/2;
+        spawn=tilemap.GetCellCenterWorld(new Vector3Int(spawnX,surface.TopY+1,0))+Vector3.up*1.5f;
         return true;
     }
 }
