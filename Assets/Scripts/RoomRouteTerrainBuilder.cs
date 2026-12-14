@@ -11,6 +11,7 @@ public static class RoomRouteTerrainBuilder
         out List<RoomMaker.Platform> terrain,out string failure)
     {
         terrain=new List<RoomMaker.Platform>();failure=null;
+        if(!h.Regions.Exists(r=>r.Id==entry)){failure="missing skeleton entry";return false;}
         if(h.PhysicalNodes.Count!=0||h.Links.Count!=0||reach==null||exact==null)
         {failure="invalid skeleton input";return false;}
         var regions=new List<RoomSpatialHierarchy.SpatialRegion>(h.Regions);
@@ -46,7 +47,7 @@ public static class RoomRouteTerrainBuilder
             bool terminal=r.Role==TerrainNodeRole.Start||r.Role==TerrainNodeRole.Door;
             if(terminal)width=Mathf.Max(width,r.Demand.MinimumWidth);
             if(width>cell.width||cell.height<head+1)
-            {failure="skeleton capacity "+r.Id;return false;}
+            {terrain.Clear();failure="skeleton capacity "+r.Id;return false;}
             // Reuse compatible existing junction surfaces only when all
             // participating regions are logically adjacent.
             int reused=-1;
@@ -60,6 +61,11 @@ public static class RoomRouteTerrainBuilder
                     if(other.Role==TerrainNodeRole.Start||other.Role==TerrainNodeRole.Door||
                         !r.Ports.Exists(port=>port.TargetRegionId==id)){compatible=false;break;}
                 }
+                if(!compatible)continue;
+                foreach(var other in regions)
+                    if(other.Id!=r.Id&&!membership[i].Contains(other.Id)&&
+                        !r.Ports.Exists(port=>port.TargetRegionId==other.Id)&&
+                        other.Cells.Exists(c=>c.Overlaps(p.Bounds))){compatible=false;break;}
                 if(!compatible)continue;
                 var overlap=RoomRegionOverlapPlanner.Intersect(cell,p.Bounds);
                 if(overlap.width>=width&&overlap.height>0&&p.position.y+head<cell.yMax)
@@ -112,8 +118,21 @@ public static class RoomRouteTerrainBuilder
                 if(connections>bestConnections||(connections==bestConnections&&gap>bestGap))
                 {best=p;bestLinks=accepted;bestConnections=connections;bestGap=gap;}
             }
-            if(best==null){failure="skeleton junction "+r.Id;return false;}
+            if(best==null){terrain.Clear();failure="skeleton junction "+r.Id;return false;}
             terrain.Add(best);membership.Add(new List<int>{r.Id});links=bestLinks;
+        }
+        // Keep entry physical index zero for existing consumers.
+        int first=membership.FindIndex(m=>m.Contains(entry));
+        if(first>0)
+        {
+            var p=terrain[first];terrain.RemoveAt(first);terrain.Insert(0,p);
+            var m=membership[first];membership.RemoveAt(first);membership.Insert(0,m);
+            foreach(var e in links)
+            {
+                int a=e.A==first?0:e.A<first?e.A+1:e.A;
+                int b=e.B==first?0:e.B<first?e.B+1:e.B;
+                e.A=Mathf.Min(a,b);e.B=Mathf.Max(a,b);
+            }
         }
         // Publish only after all surfaces are staged. Ports bind to a
         // traversal surface in their region; original landing windows remain
