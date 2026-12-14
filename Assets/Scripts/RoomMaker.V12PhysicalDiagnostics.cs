@@ -68,6 +68,7 @@ public partial class RoomMaker
                 r.FieldCount=r.Terrain.Count-r.MainCount;
                 if(!TryReserveRegionAirspace(r.Hierarchy,r.Terrain,out var failure))
                 {r.Failure="final physics: "+failure;continue;}
+                if(!growth.ValidatePhysical()){r.Failure="physical ownership or required edge invariant";continue;}
                 return r;
             }
             return r;
@@ -290,6 +291,22 @@ public partial class RoomMaker
                     target,false,out _))break;
             }
             return false;
+        }
+        public bool ValidatePhysical()
+        {
+            foreach(var node in r.Graph.Nodes)if(members[node.Id].Count==0)return false;
+            foreach(var edge in r.Graph.Edges)
+                if(!r.Hierarchy.Links.Exists(l=>(r.Owners[l.A]==edge.A&&r.Owners[l.B]==edge.B)||
+                    (r.Owners[l.A]==edge.B&&r.Owners[l.B]==edge.A)))return false;
+            foreach(var l in r.Hierarchy.Links)
+                if(!l.BidirectionalVerified||l.ReservedAirCells.Count==0)return false;
+            long budget=0;
+            for(int i=0;i<r.Budget.Length;i++)
+            {
+                if(r.MainBudget[i]+r.FieldBudget[i]!=r.Budget[i])return false;
+                budget+=r.Budget[i];
+            }
+            return budget+r.UnallocatedBudget==r.RoomBudget;
         }
         public void ResolveFieldMembership()
         {
