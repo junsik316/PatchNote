@@ -285,7 +285,7 @@ public partial class RoomMaker
                     if(target.HasValue)direction=(target.Value-(Vector2)r.Terrain[members[prior][0]].position).normalized;
                     if(!Grow(members[prior],owner,direction,target,false,out int p))
                     {Failure="grow step "+stepIndex+" "+prior+"->"+owner;return false;}
-                    // High-budget Areas can grow a second backbone surface, never an independent island.
+                    // Keep cyclic closure growth conservative; other Areas get independent movement targets.
                     if(r.Graph.Nodes[owner].Type==RoomV12NodeType.Area&&!join)
                         ExpandArea(owner,p,direction,target);
                 }
@@ -337,7 +337,7 @@ public partial class RoomMaker
                     int v=children[j];
                     float angle=u==root&&children.Count>1?
                         attempt*.35f+j*2*Mathf.PI/children.Count:
-                        heading+(children.Count==1?0:(j-(children.Count-1)*.5f)*Mathf.PI/Mathf.Max(1,children.Count-1));
+                        heading+(children.Count==1?(float)(new SeededRandom(r.Graph.Nodes[v].Seed).NextDouble()-.5)*.65f:(j-(children.Count-1)*.5f)*Mathf.PI/Mathf.Max(1,children.Count-1));
                     headings[v]=new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
                     float length=span*Mathf.Max(1,r.MovementTarget[u]);
                     r.Goals[v]=r.Goals[u]+headings[v]*length;
@@ -350,7 +350,15 @@ public partial class RoomMaker
                 for(int v=node.Id;v>=0&&!core[v];v=parent[v])core[v]=true;
             Publish(Make(root,Vector2Int.zero,Width(root)),root,false);
             if(r.Graph.Nodes[root].Type==RoomV12NodeType.Area)
-                ExpandArea(root,0,headings[root],null);
+            {
+                // Seed outward toward distinct branches before filling the rest.
+                foreach(int v in adj[root])
+                {
+                    if(members[root].Count>=r.MovementTarget[root])break;
+                    Grow(new List<int>{0},root,headings[v],r.Goals[v],false,out _);
+                }
+                ExpandArea(root,members[root][members[root].Count-1],headings[root],null);
+            }
             var done=new bool[n];done[root]=true;
             for(int count=1;count<n;count++)
             {
