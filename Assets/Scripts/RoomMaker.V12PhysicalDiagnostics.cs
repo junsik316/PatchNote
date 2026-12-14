@@ -146,6 +146,10 @@ public partial class RoomMaker
             public float Score;
         }
         int[] chordLane;
+        readonly Dictionary<long,Vector2> plannedPorts=new Dictionary<long,Vector2>();
+        readonly Dictionary<int,List<Vector2>> plannedRegions=new Dictionary<int,List<Vector2>>();
+        readonly Dictionary<long,List<Vector2>> plannedBranches=new Dictionary<long,List<Vector2>>();
+        bool cycleSpacePlan;
         Vector2 chordOrigin,chordAxis;
         const float SpecialGrowthWeight=3f;
         readonly Vector2[] ringExit;
@@ -539,6 +543,7 @@ public partial class RoomMaker
         {
             Vector2 d=treeParents!=null&&treeParents[neighbor]==owner?
                 treeHeadings[neighbor]:Normalized(r.Goals[neighbor]-origin);
+            if(cycleSpacePlan&&plannedPorts.TryGetValue(PortKey(owner,neighbor),out var portGoal))d=Normalized(portGoal-origin);
             return d.sqrMagnitude>.001f?d.normalized:Vector2.right;
         }
         bool FuturePortFootprint(int owner,int neighbor,Platform p,out Rect future)
@@ -773,6 +778,111 @@ public partial class RoomMaker
             float t=d.sqrMagnitude>.00001f?Mathf.Clamp01(-Vector2.Dot(u,d)/d.sqrMagnitude):0;
             return (u+d*t).magnitude;
         }
+        // A sampled centreline in movement coordinates. Arc length is measured
+        // after normalization; unequal horizontal/vertical reach is preserved.
+        sealed class CycleCurve
+        {
+            public readonly List<Vector2> Points=new List<Vector2>();
+            public readonly List<float> Lengths=new List<float>();
+            public float Length=>Lengths[Lengths.Count-1];
+        }
+        CycleCurve SampleCurve(Func<float,Vector2> at)
+        {
+            var c=new CycleCurve();
+            for(int i=0;i<=128;i++)
+            {
+                Vector2 p=at(i/128f);
+                c.Lengths.Add(i==0?0:c.Lengths[i-1]+Distance(p,c.Points[i-1]));
+                c.Points.Add(p);
+            }
+            return c;
+        }
+        Vector2 CurveAt(CycleCurve c,float fraction)
+        {
+            float d=Mathf.Clamp01(fraction)*c.Length;
+            int k=c.Lengths.BinarySearch(d);
+            if(k>=0)return c.Points[k];
+            k=~k;
+            if(k<=0)return c.Points[0];
+            if(k>=c.Points.Count)return c.Points[c.Points.Count-1];
+            return Vector2.Lerp(c.Points[k-1],c.Points[k],(d-c.Lengths[k-1])/Mathf.Max(.0001f,c.Lengths[k]-c.Lengths[k-1]));
+        }
+        float NodeSpaceWeight(int id)
+        {
+            return Mathf.Max(1,r.MovementTarget[id])*(.78f+.22f*Width(id)/Mathf.Max(1f,landing));
+        }
+        float PathSpaceWeight(List<int> ids,bool hubs)
+        {
+            float sum=0;
+            for(int i=0;i<ids.Count;i++)
+                sum+=hubs&&(i==0||i==ids.Count-1)?NodeSpaceWeight(ids[i])*.35f:NodeSpaceWeight(ids[i]);
+            return sum;
+        }
+        void AddRegion(int id,CycleCurve curve,float lo,float hi)
+        {
+            if(!plannedRegions.TryGetValue(id,out var points))
+                plannedRegions[id]=points=new List<Vector2>();
+            // Separate intervals at a hub with an explicit sentinel.
+            if(points.Count>0)points.Add(new Vector2(float.NaN,float.NaN));
+            for(int k=0;k<=16;k++)points.Add(CurveAt(curve,Mathf.Lerp(lo,hi,k/16f)));
+        }
+        void AddBranch(int owner,int neighbor,CycleCurve curve,float lo,float hi)
+        {
+            var points=new List<Vector2>();
+            for(int k=0;k<=16;k++)points.Add(CurveAt(curve,Mathf.Lerp(lo,hi,k/16f)));
+            plannedBranches[PortKey(owner,neighbor)]=points;
+            plannedPorts[PortKey(owner,neighbor)]=points[points.Count-1];
+        }
+        // Partition a continuous curve before any physical platform is placed.
+        // Door gets a centre, Area gets entry/exit samples; hub arms share owner.
+        void PartitionCurve(List<int> ids,CycleCurve curve,bool closed,bool hubs)
+        {
+            float total=PathSpaceWeight(ids,hubs),progress=0;
+            for(int i=0;i<ids.Count;i++)
+            {
+                int id=ids[i];
+                bool hub=hubs&&(i==0||i==ids.Count-1);
+                float w=NodeSpaceWeight(id)*(hub?.35f:1f);
+                float lo=progress/total,hi=(progress+w)/total;
+                progress+=w;
+                AddRegion(id,curve,lo,hi);
+                bool area=r.Graph.Nodes[id].Type==RoomV12NodeType.Area;
+                float entry=hub?(i==0?lo:hi):area?Mathf.Lerp(lo,hi,.18f):(lo+hi)*.5f;
+                r.Goals[id]=CurveAt(curve,entry);
+                if(!area)continue;
+                if(i+1<ids.Count||closed)
+                    AddBranch(id,ids[(i+1)%ids.Count],curve,entry,Mathf.Lerp(lo,hi,.82f));
+                if(hub&&i==ids.Count-1)
+                    AddBranch(id,ids[i-1],curve,hi,Mathf.Lerp(lo,hi,.18f));
+            }
+        }
+        float RegionDistance(List<Vector2> points,Vector2 position)
+        {
+            Vector2 p=Normalized(position);float best=float.PositiveInfinity;
+            for(int i=0;i<points.Count;i++)
+            {
+                if(float.IsNaN(points[i].x))continue;
+                Vector2 a=Normalized(points[i]);
+                best=Mathf.Min(best,(p-a).magnitude);
+                if(i==0||float.IsNaN(points[i-1].x))continue;
+                Vector2 b=Normalized(points[i-1]),d=a-b;
+                float t=d.sqrMagnitude>.00001f?Mathf.Clamp01(Vector2.Dot(p-b,d)/d.sqrMagnitude):0;
+                best=Mathf.Min(best,(p-b-d*t).magnitude);
+            }
+            return best;
+        }
+        float SkeletonQuality(int parent,int owner,Platform p,int neighbor)
+        {
+            if(!cycleSpacePlan||!plannedRegions.TryGetValue(owner,out var region))return 1f;
+            if(neighbor>=0&&plannedBranches.TryGetValue(PortKey(owner,neighbor),out var branch))region=branch;
+            float d=RegionDistance(region,p.position);
+            float midpoint=RegionDistance(region,((Vector2)p.position+r.Terrain[parent].position)*.5f);
+            // Entry hops span two adjacent node intervals, so only internal
+            // links are evaluated against the midpoint of the assigned corridor.
+            float q=Falloff(Mathf.Max(0,d-.22f),2.2f);
+            if(r.Owners[parent]==owner)q*=Falloff(Mathf.Max(0,midpoint-.45f),1.2f);
+            return Q(q);
+        }
         float RingGrowthQuality(Platform a,Platform p,int also)
         {
             if(!onOuterRing)return 1f;
@@ -813,8 +923,8 @@ public partial class RoomMaker
                 case RoomTopologyType.Separate:return SeparateGrowthQuality(parent,owner,p,neighbor);
                 case RoomTopologyType.Convergence:return ConvergenceGrowthQuality(owner,p,neighbor);
                 case RoomTopologyType.Branching:return BranchingGrowthQuality(parent,owner,p,neighbor);
-                case RoomTopologyType.Ring:return RingGrowthQuality(r.Terrain[parent],p,also);
-                case RoomTopologyType.ChordedRing:return ChordedRingGrowthQuality(parent,owner,p,neighbor);
+                case RoomTopologyType.Ring:return cycleSpacePlan?SkeletonQuality(parent,owner,p,neighbor)*RingGrowthQuality(r.Terrain[parent],p,also):RingGrowthQuality(r.Terrain[parent],p,also);
+                case RoomTopologyType.ChordedRing:return cycleSpacePlan?SkeletonQuality(parent,owner,p,neighbor):ChordedRingGrowthQuality(parent,owner,p,neighbor);
                 default:return 1f;
             }
         }
@@ -935,10 +1045,10 @@ public partial class RoomMaker
                 Vector2 heading=Normalized(target.HasValue?target.Value-(Vector2)a.position:direction).normalized;
                 // A shared parent's local goal must follow the port sector rather
                 // than be pulled back toward a different parent's one-hop goal.
-                if(parents.Count>1&&owner==activePortOwner&&activePortNeighbor>=0&&also<0&&!onOuterRing&&arcDestination<0&&Source(activePortNeighbor,owner)<0)
+                if(!cycleSpacePlan&&parents.Count>1&&owner==activePortOwner&&activePortNeighbor>=0&&also<0&&!onOuterRing&&arcDestination<0&&Source(activePortNeighbor,owner)<0)
                     heading=Normalized(direction).normalized;
                 if(heading.sqrMagnitude<.001f)heading=Normalized(direction).normalized;
-                Vector2? localTarget=field?target:also>=0?target:LocalStepGoal(a,owner,width,heading);
+                Vector2? localTarget=field||also>=0||(cycleSpacePlan&&plannedRegions.ContainsKey(owner))?target:LocalStepGoal(a,owner,width,heading);
                 int stride=Mathf.Max(1,rise/3);
                 var heights=new SortedSet<int>{-rise,0,rise};
                 if(localTarget.HasValue)heights.Add(Mathf.Clamp(Mathf.RoundToInt(localTarget.Value.y-a.position.y),-rise,rise));
@@ -1045,12 +1155,13 @@ public partial class RoomMaker
                 activePortNeighbor=v;
                 Vector2 target=origin+(LocalStepGoal(r.Terrain[start],owner,Width(owner),d)-origin)*steps;
                 if(onOuterRing&&exits.Count==1)target=ringExit[owner];
+                if(cycleSpacePlan&&plannedPorts.TryGetValue(PortKey(owner,v),out var plannedPort))target=plannedPort;
                 int destination=Source(v,owner);
                 if(destination>=0)target=r.Terrain[destination].position;
 
                 for(int k=0;k<steps;k++)
                 {
-                    Vector2 aim=destination>=0||onOuterRing||arcDestination>=0?
+                    Vector2 aim=cycleSpacePlan||destination>=0||onOuterRing||arcDestination>=0?
                         Vector2.Lerp(r.Terrain[last].position,target,1f/Mathf.Max(1,steps-k)):
                         LocalStepGoal(r.Terrain[last],owner,Width(owner),d);
                     Vector2 dir=(aim-(Vector2)r.Terrain[last].position).normalized;
@@ -1060,7 +1171,7 @@ public partial class RoomMaker
                     // port branch. After its first hop retain the selected transit
                     // chain, so the allocated branch budget remains on the route.
                     var parents=k==0?AreaParents(owner):new List<int>{last};
-                    if(destination<0&&!onOuterRing&&arcDestination<0)dir=direction;
+                    if(!cycleSpacePlan&&destination<0&&!onOuterRing&&arcDestination<0)dir=direction;
                     if(destination>=0&&!onOuterRing&&k==steps-1&&
                         Grow(parents,owner,dir,aim,false,out next,destination,v))
                     {last=next;break;}
@@ -1193,38 +1304,43 @@ public partial class RoomMaker
             foreach(int v in lower)chordLane[v]=-1;
             foreach(int v in chord)chordLane[v]=0;
             chordLane[a]=chordLane[b]=2;
-            float PathHops(List<int> ids)
-            {
-                float hops=1;
-                for(int i=1;i<ids.Count-1;i++)hops+=Mathf.Max(1,r.MovementTarget[ids[i]]);
-                return hops;
-            }
-            float shortest=Mathf.Min(PathHops(upper),Mathf.Min(PathHops(lower),PathHops(chord)));
-            float length=Mathf.Max(ux,shortest*(singleGapX+landing)*(.85f+.06f*(attempt%3)));
+            cycleSpacePlan=true;
+            float cw=PathSpaceWeight(chord,true),uw=PathSpaceWeight(upper,true),lw=PathSpaceWeight(lower,true);
+            // Fit a shared endpoint distance to the shortest of all three
+            // paths. Scale each outer bend to its own movement budget.
+            float span=Mathf.Max(.8f,Mathf.Min(cw,Mathf.Min(uw,lw))*(.58f+.04f*(attempt%3)));
             float sign=attempt%2==0?1:-1;
-            chordOrigin=Vector2.zero;chordAxis=new Vector2(sign,0);
-            float chordTotal=PathHops(chord),chordProgress=0;
-            for(int i=0;i<chord.Count;i++)
+            float tilt=(attempt/2)*.24f*(attempt%2==0?1:-1);
+            Vector2 axis=new Vector2(sign*Mathf.Cos(tilt),Mathf.Sin(tilt));
+            Vector2 normal=new Vector2(-axis.y,axis.x);if(normal.y<0)normal=-normal;
+            Vector2 World(Vector2 p)=>new Vector2(p.x*ux,p.y*uy);
+            Vector2 At(float t,float h)=>World(axis*(span*t)+normal*h);
+            CycleCurve ArcCurve(float weight,float side)
             {
-                r.Goals[chord[i]]=new Vector2(sign*length*(i==chord.Count-1?1:chordProgress/chordTotal),0);
-                if(i<chord.Count-1)chordProgress+=i==0?1:Mathf.Max(1,r.MovementTarget[chord[i]]);
-            }
-            void Arc(List<int> ids,float side)
-            {
-                float height=Mathf.Max(uy*2,(ids.Count-1)*uy*.55f);
-                for(int i=1;i<ids.Count-1;i++)
+                float desired=Mathf.Max(span,weight*.82f),lo=0,hi=Mathf.Max(1,desired);
+                for(int i=0;i<12;i++)
                 {
-                    float t=i/(float)(ids.Count-1);
-                    r.Goals[ids[i]]=new Vector2(sign*length*t,side*height*Mathf.Sin(Mathf.PI*t));
+                    float h=(lo+hi)*.5f;
+                    var c=SampleCurve(t=>At(t,side*h*Mathf.Sin(Mathf.PI*t)));
+                    if(c.Length<desired)lo=h;else hi=h;
                 }
+                return SampleCurve(t=>At(t,side*(lo+hi)*.5f*Mathf.Sin(Mathf.PI*t)));
             }
-            Arc(upper,1);Arc(lower,-1);
+            float chordBend=Mathf.Sqrt(Mathf.Max(0,cw*cw*.55f-span*span))*.28f;
+            var centre=SampleCurve(t=>At(t,chordBend*Mathf.Sin(Mathf.PI*t)));
+            var up=ArcCurve(uw,1);var down=ArcCurve(lw,-1);
+            PartitionCurve(chord,centre,false,true);
+            PartitionCurve(upper,up,false,true);
+            PartitionCurve(lower,down,false,true);
+            r.Goals[a]=Vector2.zero;r.Goals[b]=At(1,0);
+            chordOrigin=Vector2.zero;chordAxis=axis;
             Publish(Make(a,Vector2Int.zero,Width(a)),a,false);
             // Prioritize the chord branch, keeping its two outer ports distinct.
             neighbors[a].Remove(chord[1]);neighbors[a].Insert(0,chord[1]);
             if(!GrowPorts(a,-1))return false;
             if(!RealizePath(chord,false))return false;
-            if(!RealizeOuterArc(upper,1)||!RealizeOuterArc(lower,-1))return false;
+            if(uw<=lw){if(!RealizeOuterArc(upper,1)||!RealizeOuterArc(lower,-1))return false;}
+            else if(!RealizeOuterArc(lower,-1)||!RealizeOuterArc(upper,1))return false;
             r.Hierarchy.EntryPhysicalId=r.AreaStarts[r.Graph.EntryId];
             return true;
         }
@@ -1244,16 +1360,8 @@ public partial class RoomMaker
             // Both arcs use the same world-up convention as the initial plan.
             if(arcNormal.y<0)arcNormal=-arcNormal;
             arcSide=side;arcDestination=last;
-            float height=Mathf.Max(1f,(ids.Count-2)*.45f)*(1f-.07f*attempt);
-            float totalHops=1,progressHops=1;
-            for(int j=1;j<ids.Count-1;j++)totalHops+=Mathf.Max(1,r.MovementTarget[ids[j]]);
-            for(int i=1;i<ids.Count-1;i++)
-            {
-                float t=progressHops/totalHops;
-                progressHops+=Mathf.Max(1,r.MovementTarget[ids[i]]);
-                Vector2 offset=arcNormal*(side*height*Mathf.Sin(Mathf.PI*t));
-                r.Goals[ids[i]]=Vector2.Lerp(arcOrigin,arcEnd,t)+new Vector2(offset.x*ux,offset.y*uy);
-            }
+            // Keep the original assigned corridor. Actual terminal ports only
+            // update the closure endpoint, never overwrite the global plan.
             for(int i=1;i<ids.Count-1;i++)
             {
                 int prior=ids[i-1],owner=ids[i];
@@ -1306,21 +1414,30 @@ public partial class RoomMaker
                 var ids=r.Graph.Growth[i].NodeIds;
                 for(int k=1;k<ids.Count-(i==firstJoin?1:0);k++)cycle.Add(ids[k]);
             }
-            float total=0;foreach(int id in cycle)total+=Mathf.Max(1,r.MovementTarget[id]);
-            float scale=1f-attempt*.07f;
-            ringRx=Mathf.Max(ux*.65f,total*ux*.55f/(2*Mathf.PI))*scale;
-            ringRy=Mathf.Max(uy*1.25f,total*uy*.7f/(2*Mathf.PI))*scale;
+            cycleSpacePlan=true;
+            float total=PathSpaceWeight(cycle,false);
             float phase=attempt*.8f;
-            ringCenter=-new Vector2(ringRx*Mathf.Cos(phase),ringRy*Mathf.Sin(phase));
-            Vector2 At(float t)=>ringCenter+new Vector2(ringRx*Mathf.Cos(t),ringRy*Mathf.Sin(t));
-            float progress=0;
-            foreach(int id in cycle)
+            // Search physical aspect ratios, with circumference in normalized
+            // movement units and a mild preference for compact world bounds.
+            float desired=total*(.79f+.025f*(attempt%3));
+            float ratio=attempt%3==0?1.25f:attempt%3==1?1.7f:2.2f;
+            float lo=.1f,hi=Mathf.Max(2,desired);
+            for(int k=0;k<16;k++)
             {
-                float arc=Mathf.Max(1,r.MovementTarget[id]);
-                r.Goals[id]=At(phase+2*Mathf.PI*progress/total);
-                ringExit[id]=At(phase+2*Mathf.PI*(progress+arc*.75f)/total);
-                progress+=arc;
+                float scale=(lo+hi)*.5f;
+                float rx=scale*uy*ratio,ry=scale*uy;
+                var probe=SampleCurve(t=>new Vector2(rx*Mathf.Cos(phase+2*Mathf.PI*t),ry*Mathf.Sin(phase+2*Mathf.PI*t)));
+                if(probe.Length<desired)lo=scale;else hi=scale;
             }
+            ringRy=Mathf.Max(uy*1.25f,(lo+hi)*.5f*uy);
+            ringRx=Mathf.Max(ux*.65f,ringRy*ratio);
+            ringCenter=-new Vector2(ringRx*Mathf.Cos(phase),ringRy*Mathf.Sin(phase));
+            var curve=SampleCurve(t=>ringCenter+new Vector2(ringRx*Mathf.Cos(phase+2*Mathf.PI*t),ringRy*Mathf.Sin(phase+2*Mathf.PI*t)));
+            PartitionCurve(cycle,curve,true,false);
+            r.Goals[r.Graph.EntryId]=Vector2.zero;
+            foreach(int id in cycle)
+                foreach(int next in neighbors[id])
+                    if(plannedPorts.TryGetValue(PortKey(id,next),out var goal))ringExit[id]=goal;
             for(int i=firstJoin+1;i<r.Graph.Growth.Count;i++)
             {
                 var ids=r.Graph.Growth[i].NodeIds;
