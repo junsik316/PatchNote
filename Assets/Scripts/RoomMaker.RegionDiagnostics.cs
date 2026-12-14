@@ -41,8 +41,9 @@ public partial class RoomMaker
             Phase("11.1 graph and hierarchy");
             var graph=RoomTerrainGraphGenerator.Generate(mapTree.CreateRoomGraphContext(node));
             result.Graph=graph;
-            PlanEnemyRules();
-            var slots=AllocateGraphEncounters(graph);
+            // Skeleton-only benchmark: enemy selection is deferred until geometry exists.
+            var slots=new List<int>[graph.Nodes.Count];
+            for(int i=0;i<slots.Length;i++)slots[i]=new List<int>();
             var h=RoomSpatialHierarchy.FromLogicalGraph(graph,slots);
             result.Hierarchy=h;
             int rise=MaximumSafeRise();
@@ -54,21 +55,6 @@ public partial class RoomMaker
             int landing=Mathf.CeilToInt(PlayerWidth+2f*CollisionMargin)+2;
             Phase("11.2 demand");
             var widths=new int[graph.Nodes.Count];
-            var spawner=mapManager.enemySpawner;
-            if(spawner!=null)
-            {
-                foreach(var n in graph.Nodes)
-                {
-                    var types=new List<EnemyArchetype>();
-                    foreach(int id in slots[n.Id])
-                    {
-                        var rule=spawner.spawnRules[id];
-                        if(rule.enemyPrefab!=null)types.Add(rule.enemyPrefab.UsesPrefabProfile?
-                            rule.enemyPrefab.Archetype:rule.archetype);
-                    }
-                    widths[n.Id]=RoomTerrainGeometry.EncounterWidth(types,spawner.edgePadding,spawner.formationGap);
-                }
-            }
             RoomRegionDemandPlanner.Calculate(h,widths,landing,rise,reach,head,
                 DoorPlatformWidth,StartPlatformWidth,GraphConnectionEntryWidth,GraphConnectionEdgeMargin);
             Phase("11.3-4 layout and overlap");
@@ -79,30 +65,18 @@ public partial class RoomMaker
             if(h.UnresolvedPortPairs!=0){result.Failure="unresolved ports: "+h.UnresolvedPortPairs;return result;}
             Phase("11.6 shared candidates");
             RoomSharedTerrainPlanner.Analyze(h,head);
-            Phase("11.7 terrain");
-            bool built=RoomRegionTerrainBuilder.TryBuild(h,graph.EntryNodeId,graph.LayoutSeed,head,
-                out var terrain,out var failure,rise,Reach,CheckRegionLinks);
+            Phase("11.7-9 route skeleton");
+            bool built=RoomRouteTerrainBuilder.TryBuild(h,graph.EntryNodeId,graph.LayoutSeed,head,rise,Reach,
+                CheckRegionLinks,out var terrain,out var failure);
             result.Terrain=terrain;
             if(!built){result.Failure=failure;return result;}
-            Phase("11.8 compound");
-            if(!RoomRegionCompoundBuilder.TryConnect(h,terrain,graph.LayoutSeed,head,rise,Reach,24,out failure,CheckRegionLinks))
-            {result.Failure=failure;return result;}
-            Phase("11.9 network");
-            if(!RoomRegionNetworkBuilder.TryConnect(h,terrain,graph.LayoutSeed,head,rise,Reach,24,out failure,CheckRegionLinks))
-            {result.Failure=failure;return result;}
             Phase("11.10 airspace");
             if(!TryReserveRegionAirspace(h,terrain,out failure))
             {result.Failure=failure;return result;}
-            Phase("11.11 encounters");
-            if(!RoomRegionEncounterPlanner.TryAllocate(h,terrain,spawner==null?0:spawner.spawnRules.Count,out failure))
-            {result.Failure=failure;return result;}
             Phase("invariants");
-            int budget=0,slotCount=0;
-            foreach(var a in h.EncounterAllocations){budget+=a.DifficultyBudget;slotCount+=a.EncounterSlots.Count;}
-            int expected=0;foreach(var a in slots)expected+=a.Count;
-            if(budget!=graph.DifficultySpent||slotCount!=expected||
-                h.Links.Exists(l=>!l.BidirectionalVerified||l.ReservedAirCells.Count==0))
-            {result.Failure="budget or verification invariant";return result;}
+            if(h.Links.Exists(l=>!l.BidirectionalVerified||l.ReservedAirCells.Count==0)||
+                h.Routes.Exists(r=>r.PhysicalPath.Count==0))
+            {result.Failure="skeleton verification invariant";return result;}
             Phase("complete");
             return result;
         }
