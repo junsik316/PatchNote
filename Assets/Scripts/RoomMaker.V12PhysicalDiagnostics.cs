@@ -132,6 +132,10 @@ public partial class RoomMaker
         readonly float[] singleReach;
         int[] treeParents;
         Vector2[] treeHeadings,treePlan;
+        int activePortNeighbor=-1;
+        int[] chordLane;
+        Vector2 chordOrigin,chordAxis;
+        const float SpecialGrowthWeight=3f;
         readonly Vector2[] ringExit;
         readonly List<int>[] neighbors;
         readonly Dictionary<long,int> ports=new Dictionary<long,int>();
@@ -341,16 +345,92 @@ public partial class RoomMaker
             }
             return Q(Mathf.Min(1,nearest/1.45f))*Falloff(Mathf.Sqrt(pressure),.55f);
         }
-        Vector2 StepOffset(Vector2 heading,int fromWidth,int toWidth)
+        // A local goal is selected from the actual bidirectional jump envelope.
+        // heading is expressed in normalized movement coordinates.
+        Vector2 LocalStepGoal(Platform from,int owner,int width,Vector2 heading)
         {
-            float x=Mathf.Max(singleGapX,ux*.82f-maker.PlayerWidth-2*maker.CollisionMargin);
-            return new Vector2(heading.x*(x+(fromWidth+toWidth)*.5f),heading.y*uy*.85f);
+            if(heading.sqrMagnitude<.001f)heading=Vector2.right;
+            heading.Normalize();
+            Vector2 best=from.position;float bestScore=float.NegativeInfinity;
+            float body=maker.PlayerWidth+2*maker.CollisionMargin;
+            for(int dy=-rise;dy<=rise;dy++)
+            {
+                float safe=Mathf.Min(reach[dy+rise],reach[-dy+rise]);
+                float min=Mathf.Min(singleReach[dy+rise],singleReach[-dy+rise])*minJumpFraction;
+                for(int side=-1;side<=1;side+=2)
+                for(int sample=0;sample<5;sample++)
+                {
+                    float fraction=sample==0?.87f:sample==1?.72f:sample==2?1f:sample==3?Mathf.Min(1,(min+1f)/Mathf.Max(.001f,safe)):0f;
+                    int gap=Mathf.Max(1,Mathf.FloorToInt(safe*fraction-body+.0001f));
+                    if(sample==4&&Mathf.Abs(dy)<head+1)continue;
+                    int x=sample==4?from.position.x+side*Mathf.Max(1,width/3):
+                        side>0?from.Bounds.xMax+gap+width/2:from.Bounds.xMin-gap-width+width/2;
+                    var p=Make(owner,new Vector2Int(x,from.position.y+dy),width);
+                    if(!Coarse(from,p)||!MinimumJump(from,p))continue;
+                    Vector2 delta=Normalized((Vector2)p.position-from.position);
+                    float score=2.5f*Vector2.Dot(delta.normalized,heading)+Mathf.Log(MovementQuality(from,p));
+                    if(score>bestScore){bestScore=score;best=p.position;}
+                }
+            }
+            return best;
+        }
+        Rect RoomBounds()
+        {
+            if(r.Terrain.Count==0)return new Rect();
+            Rect b=SolidRect(r.Terrain[0]);
+            for(int i=1;i<r.Terrain.Count;i++)
+            {
+                Rect q=SolidRect(r.Terrain[i]);
+                b=Union(b,q);
+            }
+            return b;
+        }
+        static Rect Union(Rect a,Rect b)=>Rect.MinMaxRect(Mathf.Min(a.xMin,b.xMin),Mathf.Min(a.yMin,b.yMin),Mathf.Max(a.xMax,b.xMax),Mathf.Max(a.yMax,b.yMax));
+        float ShapeQuality(Rect b)
+        {
+            float w=Mathf.Max(head,b.width),h=Mathf.Max(head,b.height);
+            // Symmetric in world tile coordinates, not in movement units.
+            return Falloff(Mathf.Max(0,Mathf.Abs(Mathf.Log(w/h))-Mathf.Log(1.5f)),.45f);
+        }
+        Vector2 SeparateHeading(int parent,int owner,Vector2 preferred,int steps)
+        {
+            Platform from=r.Terrain[parent];Rect bounds=RoomBounds();
+            Vector2 best=preferred;float bestScore=float.NegativeInfinity;
+            for(int i=0;i<16;i++)
+            {
+                float angle=i*Mathf.PI/8f+attempt*.19f;
+                Vector2 d=new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
+                Vector2 goal=LocalStepGoal(from,owner,Width(owner),d);
+                Vector2 delta=goal-(Vector2)from.position;
+                if(delta.sqrMagnitude<.001f)continue;
+                var first=Make(owner,Vector2Int.RoundToInt(goal),Width(owner));
+                if(!SeparationAllowed(first,parent)||!Fits(first))continue;
+                float pressure=0;Rect predicted=SolidRect(first);
+                for(int k=1;k<=Mathf.Clamp(steps,1,4);k++)
+                {
+                    var p=Make(owner,Vector2Int.RoundToInt((Vector2)from.position+delta*k),Width(owner));
+                    Rect b=SolidRect(p);predicted=Union(predicted,b);
+                    foreach(var node in r.Graph.Nodes)
+                    {
+                        int j=node.Id;
+                        if(j==owner||j==r.Owners[parent]||node.Type!=RoomV12NodeType.Area||members[j].Count==0)continue;
+                        Rect area=r.ActualAreaBounds[j];area.yMin-=head*.5f;area.yMax+=head*.5f;
+                        pressure+=3f*OverlapRatio(b,area)+Mathf.Pow(Mathf.Max(0,1-SingleSpacing(b,area)),2);
+                    }
+                }
+                Rect expanded=Union(bounds,predicted);
+                float areaGrowth=(expanded.width*expanded.height-bounds.width*bounds.height)/Mathf.Max(1,ux*uy);
+                float score=3f*Mathf.Log(ShapeQuality(expanded))-.12f*areaGrowth-2f*pressure
+                    +.25f*Vector2.Dot(d,preferred.normalized);
+                if(score>bestScore){bestScore=score;best=d;}
+            }
+            return best.sqrMagnitude>.001f?best.normalized:Vector2.right;
         }
         bool ForwardAllowed(int parent,int owner,Platform p,bool field,int portNeighbor,int also)
         {
             if(field||also>=0)return true; // closure uses the two actual endpoints
             int prior=r.Owners[parent];
-            if(treeParents!=null)
+            if(treeParents!=null&&r.Graph.Topology!=RoomTopologyType.Separate)
             {
                 // Check only transitions and terminal ports, not every internal zigzag.
                 if(prior!=owner&&treeParents[owner]==prior)
@@ -372,6 +452,7 @@ public partial class RoomMaker
             }
             else if(onOuterRing&&prior!=owner)
             {
+                if(RingSegmentRadius(r.Terrain[parent].position,p.position)<.35f)return false;
                 Vector2 a=(Vector2)r.Terrain[parent].position-ringCenter,b=(Vector2)p.position-ringCenter;
                 float aa=Mathf.Atan2(a.y/ringRy,a.x/ringRx)*Mathf.Rad2Deg;
                 float bb=Mathf.Atan2(b.y/ringRy,b.x/ringRx)*Mathf.Rad2Deg;
@@ -465,25 +546,136 @@ public partial class RoomMaker
         }
         float GrowthQuality(Platform parent,Platform p,Vector2 direction,Vector2? target,bool field)
         {
-            float g=1;
+            if(field)return 1f;
             if(target.HasValue)
+                return Falloff(Distance(p.position,target.Value),1.1f);
+            if(direction.sqrMagnitude>.001f)
+                return Q(.5f+.5f*Vector2.Dot(Normalized((Vector2)p.position-parent.position).normalized,Normalized(direction).normalized));
+            return 1f;
+        }
+        float SeparateGrowthQuality(int parent,int owner,Platform p,int neighbor)
+        {
+            Rect before=RoomBounds(),after=Union(before,SolidRect(p));
+            float shape=ShapeQuality(after);
+            // Only penalize new elongation. A turn into unused space can win.
+            float relative=Q(shape/Mathf.Max(.001f,ShapeQuality(before)));
+            float pressure=0;
+            foreach(var node in r.Graph.Nodes)
             {
-                float scale=Mathf.Max(1,Distance(parent.position,target.Value)*.45f);
-                g=Falloff(Distance(p.position,target.Value)/scale,.95f);
+                int j=node.Id;
+                if(j==owner||j==r.Owners[parent]||node.Type!=RoomV12NodeType.Area||members[j].Count==0)continue;
+                Rect area=r.ActualAreaBounds[j];area.yMin-=head*.5f;area.yMax+=head*.5f;
+                pressure+=2f*OverlapRatio(SolidRect(p),area)+Mathf.Pow(Mathf.Max(0,1-SingleSpacing(SolidRect(p),area)),2);
             }
-            else if(!field&&direction.sqrMagnitude>.001f)
-                g=Q(.5f+.5f*Vector2.Dot(Normalized((Vector2)p.position-parent.position).normalized,Normalized(direction).normalized));
-            if(onOuterRing&&!field)
+            return Q(Mathf.Sqrt(relative)*Falloff(Mathf.Sqrt(pressure),1.5f));
+        }
+        float HubAngleQuality(int owner,Platform p,int neighbor)
+        {
+            int degree=neighbors[owner].Count;
+            if(treeParents==null||neighbor<0||degree<3||r.AreaStarts[owner]<0)return 1f;
+            Vector2 origin=r.Terrain[r.AreaStarts[owner]].position;
+            Vector2 proposed=Normalized((Vector2)p.position-origin);
+            if(proposed.sqrMagnitude<.001f)return QualityFloor;
+            float proposedAngle=Mathf.Atan2(proposed.y,proposed.x)*Mathf.Rad2Deg;
+            float ideal=360f/degree;
+            var angles=new List<float>(degree);
+            float anchor=0;
+            foreach(int v in neighbors[owner])
             {
-                g*=Falloff(Mathf.Abs(RingRadius(p.position)-1),1.8f);
-                g*=Falloff(Mathf.Max(0,.65f-RingRadius(((Vector2)parent.position+p.position)*.5f)),6f);
+                Vector2 d;
+                if(v==neighbor)d=proposed;
+                else
+                {
+                    int port=Source(owner,v);
+                    if(port>=0)d=Normalized((Vector2)r.Terrain[port].position-origin);
+                    else if(treeParents[owner]==v)
+                    {
+                        int from=Source(v,owner);
+                        d=from>=0?Normalized((Vector2)r.Terrain[from].position-origin):-treeHeadings[owner];
+                    }
+                    else d=treeHeadings[v];
+                }
+                if(d.sqrMagnitude<.001f)continue;
+                angles.Add(Mathf.Repeat(Mathf.Atan2(d.y,d.x)*Mathf.Rad2Deg,360f));
+                if(v==neighbor)
+                {
+                    Vector2 expected=treeHeadings[v];
+                    if(expected.sqrMagnitude>.001f)anchor=Mathf.Abs(Mathf.DeltaAngle(Mathf.Atan2(expected.y,expected.x)*Mathf.Rad2Deg,proposedAngle))/ideal;
+                }
             }
-            if(arcDestination>=0&&!field)
+            if(angles.Count<2)return 1f;
+            angles.Sort();float error=0,minGap=360f;
+            for(int i=0;i<angles.Count;i++)
+            {
+                float gap=(i+1<angles.Count?angles[i+1]:angles[0]+360f)-angles[i];
+                minGap=Mathf.Min(minGap,gap);
+                float d=gap/ideal-1f;error+=d*d;
+            }
+            return Q(Falloff(Mathf.Sqrt(error/angles.Count),1.7f)*Falloff(Mathf.Max(0,.6f-minGap/ideal),4f)*Falloff(anchor,.45f));
+        }
+        float ConvergenceGrowthQuality(int owner,Platform p,int neighbor)
+        {
+            return HubAngleQuality(owner,p,neighbor);
+        }
+        float BranchingGrowthQuality(int parent,int owner,Platform p,int neighbor)
+        {
+            float angle=HubAngleQuality(owner,p,neighbor);
+            // Existing and prospective area separation is scored by common A;
+            // this term protects distinct branch directions without double-counting A.
+            return angle;
+        }
+        float RingSegmentRadius(Vector2 a,Vector2 b)
+        {
+            Vector2 u=new Vector2((a.x-ringCenter.x)/ringRx,(a.y-ringCenter.y)/ringRy);
+            Vector2 v=new Vector2((b.x-ringCenter.x)/ringRx,(b.y-ringCenter.y)/ringRy);
+            Vector2 d=v-u;
+            float t=d.sqrMagnitude>.00001f?Mathf.Clamp01(-Vector2.Dot(u,d)/d.sqrMagnitude):0;
+            return (u+d*t).magnitude;
+        }
+        float RingGrowthQuality(Platform a,Platform p,int also)
+        {
+            if(!onOuterRing)return 1f;
+            Vector2 u=(Vector2)a.position-ringCenter,v=(Vector2)p.position-ringCenter;
+            float aa=Mathf.Atan2(u.y/ringRy,u.x/ringRx)*Mathf.Rad2Deg;
+            float bb=Mathf.Atan2(v.y/ringRy,v.x/ringRx)*Mathf.Rad2Deg;
+            float turn=Mathf.DeltaAngle(aa,bb);
+            float radius=RingSegmentRadius(a.position,p.position);
+            if(also>=0)radius=Mathf.Min(radius,RingSegmentRadius(p.position,r.Terrain[also].position));
+            return Q(Falloff(Mathf.Abs(RingRadius(p.position)-1),.7f)
+                *Falloff(Mathf.Max(0,.68f-radius),5f)
+                *Falloff(Mathf.Max(0,5f-turn)/45f,1.3f));
+        }
+        float ChordedRingGrowthQuality(int parent,int owner,Platform p,int neighbor)
+        {
+            if(arcDestination>=0)
             {
                 float side=Vector2.Dot(Normalized((Vector2)p.position-arcOrigin),arcNormal)*arcSide;
-                g*=Falloff(Mathf.Max(0,-side),1.5f);
+                float mid=Vector2.Dot(Normalized(((Vector2)r.Terrain[parent].position+p.position)*.5f-arcOrigin),arcNormal)*arcSide;
+                return Q(Falloff(Mathf.Max(0,-side),2.5f)*Falloff(Mathf.Max(0,-mid),1.5f));
             }
-            return Q(g);
+            if(chordLane==null)return 1f;
+            int lane=neighbor>=0?chordLane[neighbor]:chordLane[owner];
+            if(lane==2)lane=chordLane[owner];
+            if(lane==2)return 1f; // hub itself
+            Vector2 normal=new Vector2(-chordAxis.y,chordAxis.x);
+            if(normal.y<0)normal=-normal;
+            float offset=Vector2.Dot(Normalized((Vector2)p.position-chordOrigin),normal);
+            if(lane==0)return Falloff(Mathf.Max(0,Mathf.Abs(offset)-.65f),.85f);
+            return Falloff(Mathf.Max(0,.25f-lane*offset),1.5f);
+        }
+        float TopologyGrowthQuality(int parent,int owner,Platform p,bool field,int also,int portNeighbor)
+        {
+            if(field)return 1f;
+            int neighbor=portNeighbor>=0?portNeighbor:activePortNeighbor;
+            switch(r.Graph.Topology)
+            {
+                case RoomTopologyType.Separate:return SeparateGrowthQuality(parent,owner,p,neighbor);
+                case RoomTopologyType.Convergence:return ConvergenceGrowthQuality(owner,p,neighbor);
+                case RoomTopologyType.Branching:return BranchingGrowthQuality(parent,owner,p,neighbor);
+                case RoomTopologyType.Ring:return RingGrowthQuality(r.Terrain[parent],p,also);
+                case RoomTopologyType.ChordedRing:return ChordedRingGrowthQuality(parent,owner,p,neighbor);
+                default:return 1f;
+            }
         }
         float TerrainQuality(int owner,Platform parent,Platform p,bool field)
         {
@@ -520,6 +712,7 @@ public partial class RoomMaker
             // log(product) is monotonic, avoids underflow, and is not an additive quality model.
             return .8f*Mathf.Log(MovementQuality(a,p))+1.6f*Mathf.Log(PlatformQuality(p))
                 +Mathf.Log(GrowthQuality(a,p,direction,target,field))
+                +SpecialGrowthWeight*Mathf.Log(TopologyGrowthQuality(parent,owner,p,field,also,portNeighbor))
                 +(portNeighbor>=0?1.25f:.75f)*Mathf.Log(AreaQuality(owner,p,field,portNeighbor))
                 +.55f*Mathf.Log(TerrainQuality(owner,a,p,field))
                 +1.5f*Mathf.Log(ClosureQuality(p,also,portNeighbor))
@@ -590,14 +783,18 @@ public partial class RoomMaker
             return true;
         }
         sealed class Choice { public int Parent;public Platform P;public float Score; }
-        bool Grow(List<int> parents,int owner,Vector2 direction,Vector2? target,bool field,out int id,int also=-1,int portNeighbor=-1)
+        bool Grow(List<int> parents,int owner,Vector2 direction,Vector2? target,bool field,out int id,int also=-1,int portNeighbor=-1,int shortArcEnd=-1)
         {
             id=-1;var choices=new List<Choice>();int width=field?landing:Width(owner);
             foreach(int parent in parents)
             {
                 var a=r.Terrain[parent];var seen=new HashSet<Vector2Int>();
+                Vector2 heading=Normalized(target.HasValue?target.Value-(Vector2)a.position:direction).normalized;
+                if(heading.sqrMagnitude<.001f)heading=Normalized(direction).normalized;
+                Vector2? localTarget=field?target:also>=0?target:LocalStepGoal(a,owner,width,heading);
                 int stride=Mathf.Max(1,rise/3);
                 var heights=new SortedSet<int>{-rise,0,rise};
+                if(localTarget.HasValue)heights.Add(Mathf.Clamp(Mathf.RoundToInt(localTarget.Value.y-a.position.y),-rise,rise));
                 int singleHeight=Mathf.Clamp(Mathf.CeilToInt(singleRise*minJumpFraction),1,rise);
                 heights.Add(singleHeight);heights.Add(-singleHeight);
                 for(int h=-rise;h<=rise;h+=stride)heights.Add(h);
@@ -616,7 +813,7 @@ public partial class RoomMaker
                         {
                             var p=Make(owner,new Vector2Int(x,y),width);
                             if(!Coarse(a,p)||!Coarse(end,p)||!SeparationAllowed(p,parent,also)||!Fits(p))continue;
-                            choices.Add(new Choice{Parent=parent,P=p,Score=CandidateScore(parent,owner,p,direction,target,field,also,portNeighbor)});
+                            choices.Add(new Choice{Parent=parent,P=p,Score=CandidateScore(parent,owner,p,direction,localTarget,field,also,portNeighbor)});
                         }
                     }
                     continue;
@@ -625,7 +822,7 @@ public partial class RoomMaker
                 for(int side=-1;side<=1;side+=2)
                 {
                     float safe=Mathf.Min(reach[dy+rise],reach[-dy+rise]);
-                    var fractions=new List<float>{.85f,.7f,.95f,1f,.6f,.5f,0f};
+                    var fractions=new List<float>{.87f,.72f,.85f,.7f,.95f,1f,.6f,.5f,0f};
                     float minimum=Mathf.Min(singleReach[dy+rise],singleReach[-dy+rise])*minJumpFraction;
                     if(safe>.001f&&minimum<=safe)fractions.Add(Mathf.Min(1,(minimum+1f)/safe));
 
@@ -638,13 +835,16 @@ public partial class RoomMaker
                         if(!seen.Add(pos))continue;
                         var p=Make(owner,pos,width);
                         if(!Coarse(a,p)||(also>=0&&!Coarse(p,r.Terrain[also]))||!SeparationAllowed(p,parent,also)||!ForwardAllowed(parent,owner,p,field,portNeighbor,also)||!Fits(p))continue;
-                        float score=CandidateScore(parent,owner,p,direction,target,field,also,portNeighbor);
+                        float score=CandidateScore(parent,owner,p,direction,localTarget,field,also,portNeighbor);
                         choices.Add(new Choice{Parent=parent,P=p,Score=score});
                     }
                 }
             }
             choices.Sort((a,b)=>b.Score.CompareTo(a.Score));
             bool pair=portNeighbor>=0&&portNeighbor==arcLastDoor&&arcDestination>=0&&!field;
+            if(!pair&&shortArcEnd>=0&&portNeighbor>=0&&!field)
+                for(int i=0;i<choices.Count&&i<12;i++)
+                    if(TryPublishClosurePair(choices[i].P,owner,portNeighbor,shortArcEnd,choices[i].Parent,out id))return true;
             int limit=pair?20:also>=0?64:36;
             for(int i=0;i<choices.Count&&i<limit;i++)
             {
@@ -687,21 +887,33 @@ public partial class RoomMaker
                 d.Normalize();
                 Vector2 direction=new Vector2(d.x*ux,d.y*uy).normalized;
                 int steps=1+extra/Mathf.Max(1,exits.Count)+(j<extra%Mathf.Max(1,exits.Count)?1:0);
-                Vector2 target=origin+StepOffset(d,Width(owner),Width(owner))*steps;
+                if(r.Graph.Topology==RoomTopologyType.Separate)
+                {
+                    d=SeparateHeading(start,owner,d,steps+1);
+                    if(treeParents!=null)treeHeadings[v]=d;
+                }
+                activePortNeighbor=v;
+                Vector2 target=origin+(LocalStepGoal(r.Terrain[start],owner,Width(owner),d)-origin)*steps;
                 if(onOuterRing&&exits.Count==1)target=ringExit[owner];
                 int destination=Source(v,owner);
                 if(destination>=0)target=r.Terrain[destination].position;
 
                 for(int k=0;k<steps;k++)
                 {
-                    Vector2 aim=Vector2.Lerp(origin,target,(k+1f)/steps);
+                    Vector2 aim=destination>=0||onOuterRing||arcDestination>=0?
+                        Vector2.Lerp(r.Terrain[last].position,target,1f/Mathf.Max(1,steps-k)):
+                        LocalStepGoal(r.Terrain[last],owner,Width(owner),d);
                     Vector2 dir=(aim-(Vector2)r.Terrain[last].position).normalized;
                     if(dir.sqrMagnitude<.001f)dir=direction;
                     int next;
                     if(destination>=0&&!onOuterRing&&k==steps-1&&
                         Grow(new List<int>{last},owner,dir,aim,false,out next,destination,v))
                     {last=next;break;}
-                    if(!Grow(new List<int>{last},owner,dir,aim,false,out next,-1,k==steps-1?v:-1))
+                    int shortArcEnd=-1;
+                    if(k==steps-1&&chordLane!=null&&arcDestination<0&&r.Graph.Nodes[owner].Degree>=3&&r.Graph.Nodes[v].Type==RoomV12NodeType.Door&&r.AreaStarts[v]<0)
+                        foreach(int other in neighbors[v])
+                            if(other!=owner&&r.Graph.Nodes[other].Degree>=3)shortArcEnd=Source(other,v);
+                    if(!Grow(new List<int>{last},owner,dir,aim,false,out next,-1,k==steps-1?v:-1,shortArcEnd))
                     {
                         if(k==steps-1&&v==arcLastDoor&&arcDestination>=0)
                         {
@@ -735,6 +947,7 @@ public partial class RoomMaker
                     }
                 }
                 RegisterPort(owner,v,last);
+                activePortNeighbor=-1;
             }
             if(exits.Count==0)ExpandArea(owner,start,Vector2.right,null);
             return true;
@@ -745,7 +958,11 @@ public partial class RoomMaker
             if(from<0){Failure="missing terminal port "+prior+"->"+owner;return false;}
             Vector2 goal=r.Goals[owner];
             if(treeParents!=null&&treeParents[owner]==prior)
-                goal=(Vector2)r.Terrain[from].position+StepOffset(treeHeadings[owner],r.Terrain[from].width,Width(owner));
+            {
+                if(r.Graph.Topology==RoomTopologyType.Separate&&r.Graph.Nodes[prior].Type!=RoomV12NodeType.Area)
+                    treeHeadings[owner]=SeparateHeading(from,owner,treeHeadings[owner],Mathf.Max(1,r.MovementTarget[owner]));
+                goal=LocalStepGoal(r.Terrain[from],owner,Width(owner),treeHeadings[owner]);
+            }
             Vector2 dir=(goal-(Vector2)r.Terrain[from].position).normalized;
             if(dir.sqrMagnitude<.001f)dir=Vector2.right;
             if(!Grow(new List<int>{from},owner,dir,goal,false,out id))
@@ -814,9 +1031,27 @@ public partial class RoomMaker
             for(int i=(ai+outer.Count-1)%outer.Count;i!=bi;i=(i+outer.Count-1)%outer.Count)lower.Add(outer[i]);
             upper.Add(b);lower.Add(b);
             r.GrowthRoot=a;r.Goals=new Vector2[members.Length];
-            float length=Mathf.Max(ux,Mathf.Min(chord.Count-1,Mathf.Min(upper.Count-1,lower.Count-1))*ux*.65f);
+            chordLane=new int[members.Length];
+            foreach(int v in upper)chordLane[v]=1;
+            foreach(int v in lower)chordLane[v]=-1;
+            foreach(int v in chord)chordLane[v]=0;
+            chordLane[a]=chordLane[b]=2;
+            float PathHops(List<int> ids)
+            {
+                float hops=1;
+                for(int i=1;i<ids.Count-1;i++)hops+=Mathf.Max(1,r.MovementTarget[ids[i]]);
+                return hops;
+            }
+            float shortest=Mathf.Min(PathHops(upper),Mathf.Min(PathHops(lower),PathHops(chord)));
+            float length=Mathf.Max(ux,shortest*(singleGapX+landing)*(.85f+.06f*(attempt%3)));
             float sign=attempt%2==0?1:-1;
-            for(int i=0;i<chord.Count;i++)r.Goals[chord[i]]=new Vector2(sign*length*i/(chord.Count-1),0);
+            chordOrigin=Vector2.zero;chordAxis=new Vector2(sign,0);
+            float chordTotal=PathHops(chord),chordProgress=0;
+            for(int i=0;i<chord.Count;i++)
+            {
+                r.Goals[chord[i]]=new Vector2(sign*length*(i==chord.Count-1?1:chordProgress/chordTotal),0);
+                if(i<chord.Count-1)chordProgress+=i==0?1:Mathf.Max(1,r.MovementTarget[chord[i]]);
+            }
             void Arc(List<int> ids,float side)
             {
                 float height=Mathf.Max(uy*2,(ids.Count-1)*uy*.55f);
@@ -850,12 +1085,15 @@ public partial class RoomMaker
             Vector2 hubAxis=Normalized((Vector2)r.Terrain[r.AreaStarts[ids[ids.Count-1]]].position-r.Terrain[r.AreaStarts[ids[0]]].position);
             if(Vector2.Dot(arcNormal,new Vector2(-hubAxis.y,hubAxis.x))<0)arcNormal=-arcNormal;
             // Both arcs use the same world-up convention as the initial plan.
-            if(hubAxis.x<0)arcNormal=-arcNormal;
+            if(arcNormal.y<0)arcNormal=-arcNormal;
             arcSide=side;arcDestination=last;
             float height=Mathf.Max(1f,(ids.Count-2)*.45f)*(1f-.07f*attempt);
+            float totalHops=1,progressHops=1;
+            for(int j=1;j<ids.Count-1;j++)totalHops+=Mathf.Max(1,r.MovementTarget[ids[j]]);
             for(int i=1;i<ids.Count-1;i++)
             {
-                float t=i/(float)(ids.Count-1);
+                float t=progressHops/totalHops;
+                progressHops+=Mathf.Max(1,r.MovementTarget[ids[i]]);
                 Vector2 offset=arcNormal*(side*height*Mathf.Sin(Mathf.PI*t));
                 r.Goals[ids[i]]=Vector2.Lerp(arcOrigin,arcEnd,t)+new Vector2(offset.x*ux,offset.y*uy);
             }
@@ -980,7 +1218,7 @@ public partial class RoomMaker
                     int v=children[j];
                     float angle=u==root&&children.Count>1?
                         attempt*.65f+j*2*Mathf.PI/children.Count:
-                        heading+(children.Count==1?(float)(new SeededRandom(r.Graph.Nodes[v].Seed).NextDouble()-.5)*.65f:(j-(children.Count-1)*.5f)*Mathf.PI/Mathf.Max(1,children.Count-1));
+                        heading+(children.Count==1?(float)(new SeededRandom(r.Graph.Nodes[v].Seed).NextDouble()-.5)*.65f:Mathf.PI+(j+1)*2*Mathf.PI/(children.Count+1));
                     headings[v]=new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
                     float length=Mathf.Max(1,(r.MovementTarget[u]+r.MovementTarget[v])*.5f);
                     r.Goals[v]=r.Goals[u]+new Vector2(headings[v].x*span,headings[v].y*uy*.85f)*length;
@@ -1017,7 +1255,7 @@ public partial class RoomMaker
         {
             int a=Source(from,to),b=Source(to,from);
             if(a<0||b<0)return false;
-            if(onOuterRing&&RingRadius(((Vector2)r.Terrain[a].position+r.Terrain[b].position)*.5f)<.55f)return false;
+            if(onOuterRing&&RingSegmentRadius(r.Terrain[a].position,r.Terrain[b].position)<.55f)return false;
             return Link(a,b);
         }
         public bool ValidatePhysical()
