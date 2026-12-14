@@ -68,7 +68,7 @@ public static class RoomRegionPlacementChecks
             var maker=go.AddComponent<RoomMaker>();EditorUtility.CopySerialized(source,maker);
             maker.mapTree=map;maker.mapManager=source.mapManager;maker.LogRoomGeneration=false;
             maker.tilemap=null;maker.tileset=null;maker.doorPrefab=null;
-            records.AppendLine("v11.11 integrated planning-space benchmark; no fallback, rendering, floor recovery or save/restore.");
+            records.AppendLine("v11.11.3.1 route skeleton benchmark; no density, encounters, fallback, rendering or save/restore.");
             records.AppendLine("World sequence 0.., stage 1+world%3, non-boss rooms; same source settings as legacy.");
             void Check(MapTree.Node node,int world,int stage)
             {
@@ -91,9 +91,9 @@ public static class RoomRegionPlacementChecks
                         if(!phaseTimes.TryGetValue(p.Key,out var list))phaseTimes[p.Key]=list=new List<double>();
                         list.Add(p.Value);
                     }
-                    if(r.Terrain.Count>0)terrainBuilt++;
+                    if(r.Hierarchy!=null&&r.Hierarchy.PhysicalNodes.Count>0)terrainBuilt++;
                     if(r.PhaseMs.ContainsKey("11.10 airspace"))networkBuilt++;
-                    if(r.PhaseMs.ContainsKey("11.11 encounters"))airspacePassed++;
+                    if(r.PhaseMs.ContainsKey("invariants"))airspacePassed++;
                 }
                 if(ok)
                 {
