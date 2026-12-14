@@ -122,7 +122,6 @@ public partial class RoomMaker
         readonly List<int>[] members;
         readonly SeededRandom rng;
         readonly float ux,uy;
-        readonly bool cyclic;
         readonly Vector2[] ringExit;
         Vector2 ringCenter;
         float ringRx,ringRy;
@@ -133,7 +132,6 @@ public partial class RoomMaker
             maker=m;r=result;landing=l;head=h;rise=up;reach=horizontal;attempt=variant;
             rng=new SeededRandom(SeedUtility.Attempt(r.Graph.Seed,variant));
             ux=Mathf.Max(1,reach[rise]);uy=Mathf.Max(1,rise);
-            cyclic=r.Graph.Topology==RoomTopologyType.Ring||r.Graph.Topology==RoomTopologyType.ChordedRing;
             members=new List<int>[r.Graph.Nodes.Count];
             ringExit=new Vector2[members.Length];
             r.MovementUnitX=ux;r.MovementUnitY=uy;
@@ -268,13 +266,16 @@ public partial class RoomMaker
                     if(q.Contains(p.position))score-=3;
                 }
             }
-            if(onOuterRing)
-            {
-                Vector2 d=p.position-ringCenter;
-                float radial=new Vector2(d.x/ringRx,d.y/ringRy).magnitude;
-                score-=7*Mathf.Abs(radial-1);
-            }
             return score;
+        }
+        float RingRadius(Vector2 p)
+        {
+            Vector2 d=p-ringCenter;
+            return new Vector2(d.x/ringRx,d.y/ringRy).magnitude;
+        }
+        float RingScore(Vector2 a,Vector2 b)
+        {
+            return -7*Mathf.Abs(RingRadius(b)-1)-12*Mathf.Max(0,.65f-RingRadius((a+b)*.5f));
         }
         sealed class Choice { public int Parent;public Platform P;public float Score; }
         bool Grow(List<int> parents,int owner,Vector2 direction,Vector2? target,bool field,out int id)
@@ -321,6 +322,7 @@ public partial class RoomMaker
                             else if(pref==PlannedTerrainType.Terrace)score-=4*Mathf.Abs(y-(members[owner].Count%2==0?.65f:0));
                             else if(pref==PlannedTerrainType.Uneven)score+=3*Mathf.Abs(y);
                         }
+                        if(onOuterRing&&!field)score+=RingScore(a.position,p.position);
                         score+=(float)rng.NextDouble()*.65f;
                         choices.Add(new Choice{Parent=parent,P=p,Score=score});
                     }
@@ -355,15 +357,11 @@ public partial class RoomMaker
             r.Hierarchy.EntryPhysicalId=0;
             int stepIndex=0;
             int ringSteps=r.Graph.Growth.FindIndex(s=>s.Kind==RoomV12GrowthKind.Join);
-            int ringEdges=0,ringProgress=0;
-            if(ringSteps>=0)for(int i=1;i<=ringSteps;i++)ringEdges+=r.Graph.Growth[i].NodeIds.Count-1;
             foreach(var step in r.Graph.Growth)
             {
                 if(step.Kind==RoomV12GrowthKind.Seed){stepIndex++;continue;}
                 bool join=step.Kind==RoomV12GrowthKind.Join;
                 int last=step.NodeIds.Count-1;
-                int targetOwner=step.NodeIds[last];
-                Vector2? target=join?(Vector2?)r.Terrain[members[targetOwner][0]].position:null;
                 float angle=(stepIndex-1)*2.399963f+attempt*.71f;
                 Vector2 direction=step.Kind==RoomV12GrowthKind.Extend?Vector2.right:
                     new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
@@ -431,7 +429,8 @@ public partial class RoomMaker
             {
                 Vector2 dir=target.HasValue?(target.Value-(Vector2)r.Terrain[last].position).normalized:direction;
                 if(dir.sqrMagnitude<.001f)dir=direction;
-                if(!Grow(new List<int>{last},owner,dir,target,false,out int next))break;
+                if(!Grow(new List<int>{last},owner,dir,target,false,out int next)&&
+                    !Grow(new List<int>{last},owner,dir,null,false,out next))break;
                 last=next;
             }
         }
@@ -516,7 +515,7 @@ public partial class RoomMaker
                     {
                         int index=adj[owner].FindIndex(v=>parent[v]==owner);
                         int child=index>=0?adj[owner][index]:-1;
-                        Vector2? exit=child>=0?r.Goals[child]:(Vector2?)null;
+                        Vector2? exit=child>=0?Vector2.Lerp(r.Goals[owner],r.Goals[child],.45f):(Vector2?)null;
                         ExpandArea(owner,p,headings[owner],exit);
                     }
                 done[owner]=true;
@@ -528,7 +527,8 @@ public partial class RoomMaker
         {
             for(int count=0;count<=8;count++)
             {
-                foreach(int a in members[from])foreach(int b in members[to])if(Link(a,b))return true;
+                foreach(int a in members[from])foreach(int b in members[to])
+                    if((!onOuterRing||RingRadius(((Vector2)r.Terrain[a].position+r.Terrain[b].position)*.5f)>=.55f)&&Link(a,b))return true;
                 if(count==8)break;
                 int nearest=members[to][0];
                 Vector2 target=r.Terrain[nearest].position;
