@@ -361,7 +361,7 @@ public class MapManager : MonoBehaviour
     public Vector2Int V12PreviewOffset { get; private set; }
     private MapTree.Node v12OriginalRoom;
 
-    public bool ShowV12Preview(MapTree.Node node,bool fields,out string failure)
+    public bool ShowV12Preview(MapTree.Node node,bool fields,out string failure,RoomTopologyType? topologyOverride=null)
     {
         failure=null;
         var player=GetRegisteredPlayer();
@@ -371,7 +371,7 @@ public class MapManager : MonoBehaviour
         isTransitioning=true;
         try
         {
-            if(!roomMaker.TryShowV12Preview(node,fields,out var result,out var spawn,out var offset,out failure))return false;
+            if(!roomMaker.TryShowV12Preview(node,fields,out var result,out var spawn,out var offset,out failure,topologyOverride))return false;
             if(!IsV12PreviewActive)v12OriginalRoom=currentNode;
             IsV12PreviewActive=true;V12PreviewResult=result;V12PreviewOffset=offset;
             isStageChecking=false;
