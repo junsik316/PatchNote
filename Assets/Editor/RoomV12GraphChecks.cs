@@ -12,7 +12,7 @@ public static class RoomV12GraphChecks
         foreach(RoomTopologyType topology in Enum.GetValues(typeof(RoomTopologyType)))
         for(int doors=0;doors<=9;doors++)
         {
-            if(!RoomTerrainGraphGenerator.Supports(topology,doors))continue;
+            if(!RoomV12GraphGenerator.Supports(topology,doors))continue;
             int minimum=RoomV12GraphGenerator.MinimumAreas(topology,doors);
             foreach(int extra in new[]{0,1,4,12})
             for(int seed=-10;seed<10;seed++)
