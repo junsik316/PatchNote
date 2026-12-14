@@ -97,7 +97,8 @@ public static class RoomRouteTerrainBuilder
                 }
             }
             // Rank cheaply before exact validation, with a bounded budget.
-            choices.Sort((a,b)=>Score(b,r,terrain,membership,rise,reach).CompareTo(Score(a,r,terrain,membership,rise,reach)));
+            var currentTerrain=terrain;
+            choices.Sort((a,b)=>Score(b,r,currentTerrain,membership,rise,reach).CompareTo(Score(a,r,currentTerrain,membership,rise,reach)));
             int tries=0;
             foreach(var p in choices)
             {
