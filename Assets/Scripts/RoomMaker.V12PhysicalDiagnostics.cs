@@ -133,7 +133,7 @@ public partial class RoomMaker
         readonly List<int>[] neighbors;
         readonly Dictionary<long,int> ports=new Dictionary<long,int>();
         Vector2? branchOrigin,branchAxis;
-        int arcDestination=-1,arcRemaining;
+        int arcDestination=-1,arcRemaining,arcLastDoor=-1;
         Vector2 arcOrigin,arcEnd,arcNormal;
         float arcSide;
         Vector2 ringCenter;
@@ -355,7 +355,7 @@ public partial class RoomMaker
                             fractions.Add((g+maker.PlayerWidth+2*maker.CollisionMargin)/Mathf.Max(1,safe));
                     foreach(float fraction in fractions)
                     {
-                        int gap=Mathf.Max(1,Mathf.FloorToInt(safe*fraction-maker.PlayerWidth-2*maker.CollisionMargin));
+                        int gap=Mathf.Max(1,Mathf.FloorToInt(safe*fraction-maker.PlayerWidth-2*maker.CollisionMargin+.0001f));
                         if(fraction==0&&Mathf.Abs(dy)<head+1)continue;
                         int x=fraction==0?a.position.x+side*Mathf.Max(1,width/3):side>0?a.Bounds.xMax+gap+width/2:a.Bounds.xMin-gap-width+width/2;
                         var pos=new Vector2Int(x,a.position.y+dy);
@@ -367,6 +367,8 @@ public partial class RoomMaker
                         float gapRatio=((fraction==0?0:gap)+maker.PlayerWidth+2*maker.CollisionMargin)/Mathf.Max(1,safe);
                         score+=4f*Mathf.Min(1,Mathf.Max(0,gapRatio)/.85f);
                         score+=DistributionScore(p);
+                        if(arcLastDoor>=0&&arcDestination>=0&&owner!=arcLastDoor&&!field)
+                            score-=4f*Mathf.Max(0,Distance(pos,arcEnd)-1.5f);
                         if(!field)score+=ArcScore(pos,arcRemaining);
                         if(target.HasValue)score+=6*(Distance(a.position,target.Value)-Distance(pos,target.Value))-2*Distance(pos,target.Value);
                         else
@@ -603,6 +605,7 @@ public partial class RoomMaker
                 int from=Source(prior,owner);
                 if(from<0){Failure="missing arc source";return false;}
                 arcRemaining=1;
+                arcLastDoor=i==ids.Count-3&&r.Graph.Nodes[ids[i+1]].Type==RoomV12NodeType.Door?ids[i+1]:-1;
                 for(int k=i;k<ids.Count-1;k++)arcRemaining+=Mathf.Max(1,r.MovementTarget[ids[k]]);
                 bool final=i==ids.Count-2;
                 if(final&&r.Graph.Nodes[owner].Type!=RoomV12NodeType.Area)
@@ -614,7 +617,7 @@ public partial class RoomMaker
                 }
                 else if(!Enter(prior,owner,out _)||!GrowPorts(owner,prior))return false;
             }
-            arcDestination=-1;arcRemaining=0;
+            arcDestination=-1;arcRemaining=0;arcLastDoor=-1;
             if(!Close(ids[ids.Count-2],ids[ids.Count-1]))
             {Failure="chord arc closure "+ids[ids.Count-2]+"->"+ids[ids.Count-1];return false;}
             return true;
