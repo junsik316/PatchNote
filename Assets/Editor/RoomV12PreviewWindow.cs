@@ -93,6 +93,7 @@ public sealed class RoomV12PreviewWindow : EditorWindow
             var r=manager.V12PreviewResult;
             EditorGUILayout.Space();
             EditorGUILayout.LabelField(r.Graph.Topology+" | seed "+r.Graph.Seed,EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("Movement units X / Y",r.MovementUnitX.ToString("F1")+" / "+r.MovementUnitY.ToString("F1"));
             EditorGUILayout.LabelField("Growth root / player entry",r.GrowthRoot+" / "+r.Graph.EntryId);
             EditorGUILayout.LabelField("Logical nodes / areas",r.Graph.Nodes.Count+" / "+r.Graph.AreaCount);
             EditorGUILayout.LabelField("Main / field platforms",r.MainCount+" / "+r.FieldCount);
@@ -126,7 +127,13 @@ public sealed class RoomV12PreviewWindow : EditorWindow
                 {selected=selected==n.Id?-1:n.Id;SceneView.RepaintAll();}
                 EditorGUILayout.LabelField("Budget total / main / field",r.Budget[n.Id]+" / "+r.MainBudget[n.Id]+" / "+r.FieldBudget[n.Id]);
                 EditorGUILayout.LabelField("Owned main / field / shared",main+" / "+field+" / "+shared);
-                if(n.Type==RoomV12NodeType.Area)EditorGUILayout.LabelField("Main target / actual",r.MovementTarget[n.Id]+" / "+main);
+                if(n.Type==RoomV12NodeType.Area)
+                {
+                    EditorGUILayout.LabelField("Main target / actual",r.MovementTarget[n.Id]+" / "+main);
+                    var size=r.AreaSize[n.Id];var actual=r.ActualAreaBounds[n.Id];
+                    EditorGUILayout.LabelField("Target width / rise",size.x.ToString("F1")+" / "+size.y.ToString("F1"));
+                    EditorGUILayout.LabelField("Actual width / rise",actual.width.ToString("F1")+" / "+actual.height.ToString("F1"));
+                }
                 EditorGUILayout.LabelField("Owned surface width / preference",width+" / "+r.Preference[n.Id]);
                 if(n.Type==RoomV12NodeType.Area)EditorGUILayout.LabelField("Field target",(generatedFields?Mathf.Min(4,r.FieldBudget[n.Id]/3):0).ToString());
             }
@@ -154,6 +161,13 @@ public sealed class RoomV12PreviewWindow : EditorWindow
             Handles.color=NodeColor(node.Id);
             Handles.DrawWireDisc(point,Vector3.forward,1f);
             Handles.Label(point,"Goal N"+node.Id+" "+node.Type);
+            if(node.Type==RoomV12NodeType.Area)
+            {
+                var size=r.AreaSize[node.Id];var b=r.ActualAreaBounds[node.Id];
+                Vector3[] target={World(g.x-size.x*.5f,g.y-size.y*.5f),World(g.x+size.x*.5f,g.y-size.y*.5f),World(g.x+size.x*.5f,g.y+size.y*.5f),World(g.x-size.x*.5f,g.y+size.y*.5f),World(g.x-size.x*.5f,g.y-size.y*.5f)};
+                for(int j=1;j<target.Length;j++)Handles.DrawDottedLine(target[j-1],target[j],5);
+                Handles.DrawPolyLine(World(b.xMin,b.yMin),World(b.xMax,b.yMin),World(b.xMax,b.yMax),World(b.xMin,b.yMax),World(b.xMin,b.yMin));
+            }
         }
         if(areas)
         foreach(var region in r.Hierarchy.Regions)
