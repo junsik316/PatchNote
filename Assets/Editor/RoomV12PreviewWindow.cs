@@ -11,6 +11,7 @@ public sealed class RoomV12PreviewWindow : EditorWindow
     string status="Enter Play Mode, then select a room.";
     int selected=-1;
     int mode,roomIndex;
+    static readonly RoomTopologyType[] PreviewTopologies={RoomTopologyType.Separate,RoomTopologyType.Convergence,RoomTopologyType.Branching,RoomTopologyType.Ring,RoomTopologyType.ChordedRing};
     [MenuItem("PatchNote/Diagnostics/V12 In-game room preview")]
     static void Open()=>GetWindow<RoomV12PreviewWindow>("V12 Room Preview");
 
@@ -49,7 +50,7 @@ public sealed class RoomV12PreviewWindow : EditorWindow
         goals=EditorGUILayout.Toggle("Soft layout goals",goals);
         if(GUI.changed)SceneView.RepaintAll();
         EditorGUILayout.LabelField("World / stage",manager.ActiveWorldSeed+" / "+manager.stageNumber);
-        EditorGUILayout.LabelField(status,EditorStyles.wordWrappedLabel);
+        EditorGUILayout.HelpBox(status,MessageType.None);
         if(manager.IsV12PreviewActive&&GUILayout.Button("Exit preview / restore original room"))
         {manager.ExitV12Preview();selected=-1;status="Restored original room.";SceneView.RepaintAll();}
         scroll=EditorGUILayout.BeginScrollView(scroll);
@@ -62,17 +63,23 @@ public sealed class RoomV12PreviewWindow : EditorWindow
                 roomIndex=Mathf.Clamp(roomIndex,0,rooms.Count-1);
                 var names=rooms.ConvertAll(n=>"Room "+n.roomId+" | doors "+n.connections.Count+" | seed "+n.roomSeed);
                 roomIndex=EditorGUILayout.Popup("Source room",roomIndex,names.ToArray());
+                if(GUILayout.Button("Select room supporting all topologies (3+ doors)"))
+                {
+                    int index=rooms.FindIndex(n=>n.connections.Count>=3);
+                    if(index>=0)roomIndex=index;else status="No non-boss room with 3+ doors in this stage.";
+                }
                 var room=rooms[roomIndex];
+                EditorGUILayout.LabelField("Selected room / actual door count",room.roomId+" / "+room.connections.Count);
                 EditorGUILayout.HelpBox("Same room seed, door count and input budget. Unsupported topologies are disabled. Area count may differ by topology.",MessageType.Info);
-                foreach(RoomTopologyType t in Enum.GetValues(typeof(RoomTopologyType)))
+                foreach(RoomTopologyType t in PreviewTopologies)
                 {
                     bool supported=RoomV12GraphGenerator.Supports(t,room.connections.Count);
                     using(new EditorGUI.DisabledScope(!supported))
-                    if(GUILayout.Button(t.ToString()+(supported?"":" (unsupported door count)")))
+                    if(GUILayout.Button(t.ToString()+" ["+room.connections.Count+" doors]"+(supported?"":" (requires "+(t==RoomTopologyType.ChordedRing?3:t==RoomTopologyType.Ring?2:1)+"+)")))
                     {
                         if(manager.ShowV12Preview(room,fields,out string failure,t))
                         {selected=-1;generatedFields=fields;status="Preview room "+room.roomId+" / "+t;SceneView.RepaintAll();}
-                        else status=failure;
+                        else status=t+" generation failed for room "+room.roomId+": "+failure;
                     }
                 }
             }
@@ -97,6 +104,7 @@ public sealed class RoomV12PreviewWindow : EditorWindow
             EditorGUILayout.LabelField("Growth root / player entry",r.GrowthRoot+" / "+r.Graph.EntryId);
             EditorGUILayout.LabelField("Logical nodes / areas",r.Graph.Nodes.Count+" / "+r.Graph.AreaCount);
             EditorGUILayout.LabelField("Main / field platforms",r.MainCount+" / "+r.FieldCount);
+            EditorGUILayout.LabelField("Dedicated terminal ports",r.Ports.Count.ToString());
             EditorGUILayout.LabelField("Budget / unallocated",r.RoomBudget+" / "+r.UnallocatedBudget);
             EditorGUILayout.LabelField("Attempts / physics checks",r.Attempts+" / "+r.Checks);
             int ownedArea=0;float gapSum=0,centerSum=0;int linkCount=0;
@@ -127,6 +135,9 @@ public sealed class RoomV12PreviewWindow : EditorWindow
                 {selected=selected==n.Id?-1:n.Id;SceneView.RepaintAll();}
                 EditorGUILayout.LabelField("Budget total / main / field",r.Budget[n.Id]+" / "+r.MainBudget[n.Id]+" / "+r.FieldBudget[n.Id]);
                 EditorGUILayout.LabelField("Owned main / field / shared",main+" / "+field+" / "+shared);
+                EditorGUILayout.LabelField("Start platform",r.AreaStarts[n.Id].ToString());
+                foreach(var port in r.Ports)if(port.Owner==n.Id)
+                    EditorGUILayout.LabelField("Port to N"+port.Neighbor,"P"+port.PhysicalId);
                 if(n.Type==RoomV12NodeType.Area)
                 {
                     EditorGUILayout.LabelField("Main target / actual",r.MovementTarget[n.Id]+" / "+main);
@@ -179,6 +190,15 @@ public sealed class RoomV12PreviewWindow : EditorWindow
                 var vertices=new[]{World(cell.xMin,cell.yMin),World(cell.xMax,cell.yMin),World(cell.xMax,cell.yMax),World(cell.xMin,cell.yMax)};
                 Handles.DrawSolidRectangleWithOutline(vertices,new Color(c.r,c.g,c.b,.08f),c);
             }
+        }
+        if(labels)
+        foreach(var port in r.Ports)
+        {
+            if(selected>=0&&selected!=port.Owner)continue;
+            var p=r.Terrain[port.PhysicalId].position;
+            Handles.color=Color.cyan;
+            Handles.DrawWireDisc(World(p.x,p.y+1),Vector3.forward,1.25f);
+            Handles.Label(World(p.x,p.y+3),"Port "+port.Owner+" -> "+port.Neighbor);
         }
         if(links)
         foreach(var l in r.Hierarchy.Links)
