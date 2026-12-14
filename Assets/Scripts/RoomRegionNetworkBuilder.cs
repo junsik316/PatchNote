@@ -8,7 +8,7 @@ public static class RoomRegionNetworkBuilder
 {
     public static bool TryConnect(RoomSpatialHierarchy h,List<RoomMaker.Platform> terrain,
         int seed,int headClearance,int safeRise,Func<int,float> safeReach,int bridgeBudget,
-        out string failure)
+        out string failure,Func<List<RoomMaker.Platform>,List<RoomSpatialHierarchy.PhysicalLink>,bool> exact=null)
     {
         failure=null;
         if(h==null||terrain==null||safeReach==null)throw new ArgumentNullException();
@@ -47,7 +47,7 @@ public static class RoomRegionNetworkBuilder
                 {
                     if(!Reach(work[a],work[b],rise,safeReach))continue;
                     float score=Gap(work[a],work[b]);
-                    if(score>best){best=score;selected=new List<int>{a,b};}
+                    if(score>best&&CheckCandidate(work,links,a,b,null,exact)){best=score;selected=new List<int>{a,b};}
                 }
             }
             if(selected==null)
@@ -78,7 +78,7 @@ public static class RoomRegionNetworkBuilder
                         }
                         if(!valid||!Reach(previous,work[b],rise,safeReach))continue;
                         score=Mathf.Min(score,Gap(previous,work[b]));
-                        if(score>best){best=score;chainBest=chain;from=a;to=b;}
+                        if(score>best&&CheckCandidate(work,links,a,b,chain,exact)){best=score;chainBest=chain;from=a;to=b;}
                     }
                     if(chainBest==null)continue;
                     selected=new List<int>{from};
@@ -134,6 +134,24 @@ public static class RoomRegionNetworkBuilder
         h.Links.Clear();h.Links.AddRange(links);
         for(int i=0;i<h.Routes.Count;i++)h.Routes[i].PhysicalPath.AddRange(routePaths[i]);
         return true;
+    }
+
+    // Validate the complete candidate chain together with every previously
+    // accepted edge, so adding a bridge cannot silently obstruct an old jump.
+    static bool CheckCandidate(List<RoomMaker.Platform> work,List<RoomSpatialHierarchy.PhysicalLink> links,
+        int a,int b,List<RoomMaker.Platform> chain,
+        Func<List<RoomMaker.Platform>,List<RoomSpatialHierarchy.PhysicalLink>,bool> exact)
+    {
+        if(exact==null)return true;
+        var geometry=new List<RoomMaker.Platform>(work);
+        var edges=new List<RoomSpatialHierarchy.PhysicalLink>(links);
+        int previous=a;
+        if(chain!=null)foreach(var p in chain)
+        {
+            int id=geometry.Count;geometry.Add(p);AddLink(edges,previous,id);previous=id;
+        }
+        AddLink(edges,previous,b);
+        return exact(geometry,edges);
     }
 
     static List<int> Members(RoomSpatialHierarchy.SpatialRegion r,RoomSpatialHierarchy.RegionPort p)

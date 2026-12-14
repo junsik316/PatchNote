@@ -85,10 +85,10 @@ public partial class RoomMaker
             result.Terrain=terrain;
             if(!built){result.Failure=failure;return result;}
             Phase("11.8 compound");
-            if(!RoomRegionCompoundBuilder.TryConnect(h,terrain,graph.LayoutSeed,head,rise,Reach,24,out failure))
+            if(!RoomRegionCompoundBuilder.TryConnect(h,terrain,graph.LayoutSeed,head,rise,Reach,24,out failure,CheckRegionLinks))
             {result.Failure=failure;return result;}
             Phase("11.9 network");
-            if(!RoomRegionNetworkBuilder.TryConnect(h,terrain,graph.LayoutSeed,head,rise,Reach,24,out failure))
+            if(!RoomRegionNetworkBuilder.TryConnect(h,terrain,graph.LayoutSeed,head,rise,Reach,24,out failure,CheckRegionLinks))
             {result.Failure=failure;return result;}
             Phase("11.10 airspace");
             if(!TryReserveRegionAirspace(h,terrain,out failure))

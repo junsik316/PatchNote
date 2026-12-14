@@ -75,6 +75,17 @@ public partial class RoomMaker
         return true;
     }
 
+    // Use the existing exact preview without committing any hierarchy data.
+    public bool CheckRegionLinks(List<Platform> terrain,List<RoomSpatialHierarchy.PhysicalLink> links)
+    {
+        var preview=new RoomSpatialHierarchy();
+        for(int i=0;i<terrain.Count;i++)
+            preview.PhysicalNodes.Add(new RoomSpatialHierarchy.PhysicalNode{Id=i,SavedPlatformIndex=i});
+        foreach(var l in links)
+            preview.Links.Add(new RoomSpatialHierarchy.PhysicalLink{A=l.A,B=l.B});
+        return TryReserveRegionAirspace(preview,terrain,out _);
+    }
+
     private void CollectRegionAirCells(JumpArc arc,Vector2Int shift,HashSet<Vector2Int> cells)
     {
         int steps=Mathf.Max(60,Mathf.CeilToInt(arc.duration/.025f));

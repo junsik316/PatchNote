@@ -14,7 +14,7 @@ public static class RoomRegionCompoundBuilder
 
     public static bool TryConnect(RoomSpatialHierarchy hierarchy,List<RoomMaker.Platform> terrain,
         int seed,int headClearance,int safeRise,Func<int,float> safeReach,
-        int bridgeBudget,out string failure)
+        int bridgeBudget,out string failure,Func<List<RoomMaker.Platform>,List<RoomSpatialHierarchy.PhysicalLink>,bool> exact=null)
     {
         failure=null;
         if(hierarchy==null||terrain==null||safeReach==null)throw new ArgumentNullException();
@@ -46,6 +46,7 @@ public static class RoomRegionCompoundBuilder
             foreach(var e in edges)
             {
                 if(groups[e.A]==groups[e.B]||!Reach(work[e.A],work[e.B],rise,safeReach))continue;
+                if(!CheckCandidate(work,links,e.A,e.B,null,exact))continue;
                 AddLink(links,e.A,e.B);Join(groups,ids,e.A,e.B);
             }
             // For remaining components try the closest pairs, minimizing
@@ -59,7 +60,7 @@ public static class RoomRegionCompoundBuilder
                 foreach(var e in edges)
                 {
                     if(groups[e.A]==groups[e.B])continue;
-                    if(!TryBridge(region,regions,work,e.A,e.B,count,seed,head,rise,safeReach,out var chain))continue;
+                    if(!TryBridge(region,regions,work,e.A,e.B,count,seed,head,rise,safeReach,out var chain,links,exact))continue;
                     int previous=e.A;
                     foreach(var p in chain)
                     {
@@ -130,7 +131,8 @@ public static class RoomRegionCompoundBuilder
     static bool TryBridge(RoomSpatialHierarchy.SpatialRegion region,
         List<RoomSpatialHierarchy.SpatialRegion> regions,List<RoomMaker.Platform> work,
         int a,int b,int count,int seed,int head,int rise,Func<int,float> reach,
-        out List<RoomMaker.Platform> best)
+        out List<RoomMaker.Platform> best,List<RoomSpatialHierarchy.PhysicalLink> links,
+        Func<List<RoomMaker.Platform>,List<RoomSpatialHierarchy.PhysicalLink>,bool> exact)
     {
         best=null;float bestScore=float.NegativeInfinity;
         int width=Mathf.Max(3,region.Demand.MinimumLandingWidth);
@@ -157,9 +159,24 @@ public static class RoomRegionCompoundBuilder
             }
             if(!valid||!Reach(previous,work[b],rise,reach))continue;
             score=Mathf.Min(score,Gap(previous,work[b]));
-            if(score>bestScore){bestScore=score;best=chain;}
+            if(score>bestScore&&CheckCandidate(work,links,a,b,chain,exact)){bestScore=score;best=chain;}
         }
         return best!=null;
+    }
+
+    static bool CheckCandidate(List<RoomMaker.Platform> work,List<RoomSpatialHierarchy.PhysicalLink> links,
+        int a,int b,List<RoomMaker.Platform> chain,
+        Func<List<RoomMaker.Platform>,List<RoomSpatialHierarchy.PhysicalLink>,bool> exact)
+    {
+        if(exact==null)return true;
+        var geometry=new List<RoomMaker.Platform>(work);
+        var edges=new List<RoomSpatialHierarchy.PhysicalLink>(links);
+        int previous=a;
+        if(chain!=null)foreach(var p in chain)
+        {
+            int id=geometry.Count;geometry.Add(p);AddLink(edges,previous,id);previous=id;
+        }
+        AddLink(edges,previous,b);return exact(geometry,edges);
     }
 
     static bool Fits(RoomMaker.Platform p,RoomSpatialHierarchy.SpatialRegion region,
