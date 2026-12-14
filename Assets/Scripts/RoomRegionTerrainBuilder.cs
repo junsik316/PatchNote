@@ -15,7 +15,9 @@ public static class RoomRegionTerrainBuilder
     }
 
     public static bool TryBuild(RoomSpatialHierarchy hierarchy,int entryRegionId,int seed,
-        int headClearance,out List<RoomMaker.Platform> terrain,out string failure)
+        int headClearance,out List<RoomMaker.Platform> terrain,out string failure,
+        int safeRise=0,Func<int,float> safeReach=null,
+        Func<List<RoomMaker.Platform>,List<RoomSpatialHierarchy.PhysicalLink>,bool> exact=null)
     {
         if(hierarchy==null)throw new ArgumentNullException(nameof(hierarchy));
         terrain=new List<RoomMaker.Platform>();failure=null;
@@ -79,12 +81,37 @@ public static class RoomRegionTerrainBuilder
             if(best==null)continue;
             drafts.Add(best);shared.Add(a.Id);shared.Add(b.Id);
         }
+        // Realize reciprocal route landings before optional encounter surfaces.
+        // The existing compound/network builders still resolve indirect paths.
+        if(safeReach!=null&&exact!=null)
+        {
+            var seen=new HashSet<(int,int)>();
+            var ordered=new List<RoomSpatialHierarchy.SpatialRoute>(hierarchy.Routes);
+            ordered.Sort((a,b)=>a.Kind==b.Kind?a.Id.CompareTo(b.Id):
+                a.Kind==TerrainRouteKind.Main?-1:b.Kind==TerrainRouteKind.Main?1:a.Id.CompareTo(b.Id));
+            bool PlacePair(int aId,int bId)
+            {
+                if(!seen.Add((Mathf.Min(aId,bId),Mathf.Max(aId,bId))))return true;
+                var a=byId[aId];var b=byId[bId];
+                var pa=a.Ports.Find(p=>p.TargetRegionId==bId);
+                var pb=b.Ports.Find(p=>p.TargetRegionId==aId);
+                return pa!=null&&pb!=null&&PlaceRoutePair(a,pa,b,pb,drafts,regions,head,seed,safeRise,safeReach,exact);
+            }
+            foreach(var route in ordered)
+            for(int i=1;i<route.RegionIds.Count;i++)
+                if(!PlacePair(route.RegionIds[i-1],route.RegionIds[i]))
+                {failure="route landing "+route.RegionIds[i-1]+"-"+route.RegionIds[i];return false;}
+            foreach(var r in regions)foreach(var p in r.Ports)
+                if(!PlacePair(r.Id,p.TargetRegionId))
+                {failure="route landing "+r.Id+"-"+p.TargetRegionId;return false;}
+        }
         // Terminals get exactly one surface; other regions get surfaces
         // driven by uncovered port and combat requirements.
         foreach(var r in regions)
         {
             if(Terminal(r))
             {
+                if(drafts.Exists(d=>d.Regions.Contains(r.Id)))continue;
                 if(!AddWithin(r,r.Cells[0],Required(r),r.IsCombat?r.Id:-1,
                     drafts,regions,head,seed,true))
                 {failure="terminal terrain "+r.Id;return false;}
@@ -149,6 +176,106 @@ public static class RoomRegionTerrainBuilder
             terrain.Add(p);
         }
         hierarchy.EntryPhysicalId=0;
+        return true;
+    }
+
+    sealed class PairChoice
+    {
+        public Draft A,B;
+        public int Coverage;
+        public float Gap;
+        public bool Direct;
+    }
+
+    static List<Draft> LandingChoices(RoomSpatialHierarchy.SpatialRegion r,
+        RoomSpatialHierarchy.RegionPort port,List<Draft> drafts,
+        List<RoomSpatialHierarchy.SpatialRegion> regions,int head,int seed)
+    {
+        var result=drafts.FindAll(d=>d.Regions.Contains(r.Id)&&Covers(d.Platform,port.LandingArea));
+        if(result.Count>0)return result;
+        // A terminal has one physical surface; its first placement must
+        // accommodate every required port rather than generate duplicate doors.
+        if(Terminal(r)&&drafts.Exists(d=>d.Regions.Contains(r.Id)))return result;
+        var cell=r.Cells[0];var landing=port.LandingArea;
+        bool owner=r.IsCombat&&!drafts.Exists(d=>d.Owner==r.Id);
+        int minimum=Mathf.Max(landing.width,r.Demand.MinimumLandingWidth);
+        if(Terminal(r))minimum=Mathf.Max(minimum,Mathf.Max(Required(r),r.Demand.MinimumWidth));
+        var widths=new[]{minimum,Mathf.Max(minimum,Required(r)),cell.width};
+        var seen=new HashSet<RectInt>();
+        foreach(int w in widths)
+        {
+            if(w>cell.width)continue;
+            int lo=Mathf.Max(cell.xMin,landing.xMax-w),hi=Mathf.Min(cell.xMax-w,landing.xMin);
+            int bottom=Mathf.Max(cell.yMin,landing.yMin),top=Mathf.Min(cell.yMax-head-1,landing.yMax-1);
+            if(lo>hi||bottom>top)continue;
+            foreach(int y in new[]{bottom,top,(bottom+top)/2})
+            foreach(int x in new[]{lo,hi,(lo+hi)/2})
+            {
+                var d=Make(x,w,y,seed,drafts.Count);
+                if(!seen.Add(d.Platform.Bounds))continue;
+                d.Regions.Add(r.Id);
+                if(owner&&Capacity(d.Platform,r,Required(r)))d.Owner=r.Id;
+                if(Terminal(r)&&r.Role==TerrainNodeRole.Door)d.Platform.type=RoomMaker.Platform.PlatformType.Door;
+                if(Terminal(r)&&r.Ports.Exists(p=>!Covers(d.Platform,p.LandingArea)))continue;
+                if(Fits(d,drafts,regions,head))result.Add(d);
+            }
+        }
+        return result;
+    }
+
+    static bool PlaceRoutePair(RoomSpatialHierarchy.SpatialRegion a,RoomSpatialHierarchy.RegionPort pa,
+        RoomSpatialHierarchy.SpatialRegion b,RoomSpatialHierarchy.RegionPort pb,List<Draft> drafts,
+        List<RoomSpatialHierarchy.SpatialRegion> regions,int head,int seed,int rise,Func<int,float> reach,
+        Func<List<RoomMaker.Platform>,List<RoomSpatialHierarchy.PhysicalLink>,bool> exact)
+    {
+        var left=LandingChoices(a,pa,drafts,regions,head,seed);
+        var right=LandingChoices(b,pb,drafts,regions,head,seed);
+        var pairs=new List<PairChoice>();
+        foreach(var x in left)foreach(var y in right)
+        {
+            if(ReferenceEquals(x,y))return true;
+            var staged=new List<Draft>(drafts);
+            if(!staged.Contains(x))staged.Add(x);
+            if(!staged.Contains(y)&&!Fits(y,staged,regions,head))continue;
+            var p=x.Platform;var q=y.Platform;
+            int dy=q.position.y-p.position.y;
+            float dx=Mathf.Max(0,Mathf.Max(p.Bounds.xMin-q.Bounds.xMax,q.Bounds.xMin-p.Bounds.xMax));
+            bool direct=Mathf.Abs(dy)<=rise&&dx+1<=Mathf.Min(reach(dy),reach(-dy));
+            pairs.Add(new PairChoice{A=x,B=y,Direct=direct,Gap=Mathf.Sqrt(dx*dx+dy*dy),
+                Coverage=Coverage(p,a)+Coverage(q,b)+(x.Owner==a.Id?1:0)+(y.Owner==b.Id?1:0)});
+        }
+        // Direct candidates prefer capacity then longest safe edge. Indirect
+        // candidates minimize the remaining gap for the later corridor search.
+        pairs.Sort((x,y)=>
+        {
+            int c=y.Direct.CompareTo(x.Direct);if(c!=0)return c;
+            c=y.Coverage.CompareTo(x.Coverage);if(c!=0)return c;
+            c=x.Direct?y.Gap.CompareTo(x.Gap):x.Gap.CompareTo(y.Gap);if(c!=0)return c;
+            c=x.A.Platform.position.y.CompareTo(y.A.Platform.position.y);if(c!=0)return c;
+            c=x.A.Platform.position.x.CompareTo(y.A.Platform.position.x);if(c!=0)return c;
+            c=x.B.Platform.position.y.CompareTo(y.B.Platform.position.y);if(c!=0)return c;
+            c=x.B.Platform.position.x.CompareTo(y.B.Platform.position.x);if(c!=0)return c;
+            c=x.A.Platform.width.CompareTo(y.A.Platform.width);return c!=0?c:x.B.Platform.width.CompareTo(y.B.Platform.width);
+        });
+        PairChoice selected=null;int checks=0;
+        foreach(var p in pairs)
+        {
+            if(!p.Direct||checks++>=8)break;
+            var geometry=drafts.ConvertAll(d=>d.Platform);
+            if(!geometry.Contains(p.A.Platform))geometry.Add(p.A.Platform);
+            if(!geometry.Contains(p.B.Platform))geometry.Add(p.B.Platform);
+            if(exact(geometry,new List<RoomSpatialHierarchy.PhysicalLink>{
+                new RoomSpatialHierarchy.PhysicalLink{A=geometry.IndexOf(p.A.Platform),B=geometry.IndexOf(p.B.Platform)}}))
+            {selected=p;break;}
+        }
+        // No direct witness: leave the closest compatible landings for
+        // bridge search. They are not asserted as verified links.
+        if(selected==null)
+            foreach(var p in pairs)
+                if(selected==null||p.Gap<selected.Gap)selected=p;
+        if(selected==null)return false;
+        if(!drafts.Contains(selected.A))drafts.Add(selected.A);
+        if(!drafts.Contains(selected.B))drafts.Add(selected.B);
         return true;
     }
 
