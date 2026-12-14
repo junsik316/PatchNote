@@ -195,7 +195,7 @@ public static class RoomV12GraphGenerator
                 if(node.Type==RoomV12NodeType.Area)areas++;else starts++;
             }
         }
-        if(doors.Count!=g.DoorCount||areas!=g.AreaCount||starts!=(g.DoorCount<2?1:0)||
+        if(doors.Count!=g.DoorCount||areas!=g.AreaCount||areas<MinimumAreas(g.Topology,g.DoorCount)||starts!=(g.DoorCount<2?1:0)||
             g.Nodes[g.EntryId].Type!=(g.DoorCount<2?RoomV12NodeType.Start:RoomV12NodeType.Door))
         {reason="node count or entry mismatch";return false;}
         var edges=new HashSet<long>();
@@ -210,6 +210,19 @@ public static class RoomV12GraphGenerator
         {reason="degree mismatch";return false;}
         int cycles=g.Topology==RoomTopologyType.Ring?1:g.Topology==RoomTopologyType.ChordedRing?2:0;
         if(edges.Count-n+1!=cycles){reason="cycle count mismatch";return false;}
+        int hubs=0,maxDegree=0;
+        foreach(var node in g.Nodes)
+        {
+            maxDegree=Math.Max(maxDegree,node.Degree);
+            if(node.Type==RoomV12NodeType.Area&&node.Degree>=3)hubs++;
+        }
+        if((g.Topology==RoomTopologyType.Separate||g.Topology==RoomTopologyType.Ring)&&maxDegree>2)
+        {reason="unexpected branch";return false;}
+        if((g.Topology==RoomTopologyType.Convergence||g.Topology==RoomTopologyType.Branching)&&
+            (maxDegree!=g.DoorCount||hubs!=(g.DoorCount>=3?1:0)))
+        {reason="invalid junction";return false;}
+        if(g.Topology==RoomTopologyType.ChordedRing&&hubs!=2)
+        {reason="invalid chord junctions";return false;}
         // Replay the growth program. Every new node is introduced once and
         // every Join must end on an already realized node.
         var owner=new Dictionary<int,int>();var replayEdges=new HashSet<long>();
