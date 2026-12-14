@@ -1215,8 +1215,18 @@ public partial class RoomMaker
             for(int y=minY;y<=maxY;y++)
             {
                 int dp=y-port.position.y,de=y-end.position.y;
-                float rp=ux;
-                float re=ux;
+                float rp=Mathf.Min(reach[dp+rise],reach[-dp+rise]);
+                float re=Mathf.Min(reach[de+rise],reach[-de+rise]);
+                foreach(var surface in RoomTerrainGeometry.Surfaces(port))
+                {
+                    int d=y-surface.TopY;
+                    if(Mathf.Abs(d)<=rise)rp=Mathf.Max(rp,Mathf.Min(reach[d+rise],reach[-d+rise]));
+                }
+                foreach(var surface in RoomTerrainGeometry.Surfaces(end))
+                {
+                    int d=y-surface.TopY;
+                    if(Mathf.Abs(d)<=rise)re=Mathf.Max(re,Mathf.Min(reach[d+rise],reach[-d+rise]));
+                }
                 // Intersection of allowable center intervals at this height.
                 int lo=Mathf.CeilToInt(Mathf.Max(port.Bounds.xMin+2*half-rp-width+width/2,
                     end.Bounds.xMin+2*half-re-width+width/2));
@@ -1309,7 +1319,8 @@ public partial class RoomMaker
                     for(int y=Mathf.Max(a.position.y,end.position.y)-rise;y<=Mathf.Min(a.position.y,end.position.y)+rise;y++)
                     {
                         int da=y-a.position.y,de=y-end.position.y;
-                        float ra=ux,re=ux;
+                        float ra=0,re=0;
+                        foreach(float horizontal in reach){ra=Mathf.Max(ra,horizontal);re=ra;}
                         int lo=Mathf.CeilToInt(Mathf.Max(a.Bounds.xMin+span-ra-width+width/2,end.Bounds.xMin+span-re-width+width/2));
                         int hi=Mathf.FloorToInt(Mathf.Min(a.Bounds.xMax-span+ra+width/2,end.Bounds.xMax-span+re+width/2));
                         for(int x=lo;x<=hi;x++)
