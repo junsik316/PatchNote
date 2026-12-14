@@ -133,6 +133,18 @@ public partial class RoomMaker
         int[] treeParents;
         Vector2[] treeHeadings,treePlan;
         int activePortNeighbor=-1;
+        int activePortOwner=-1;
+        List<int> pendingPorts;
+        readonly List<List<PortOption>> jointPortOptions=new List<List<PortOption>>();
+        const int PortOptionsPerExit=8;
+        const float JointPortWeight=1.5f;
+        sealed class PortOption
+        {
+            public Platform P;
+            public Rect Future;
+            public bool HasFuture;
+            public float Score;
+        }
         int[] chordLane;
         Vector2 chordOrigin,chordAxis;
         const float SpecialGrowthWeight=3f;
@@ -514,6 +526,135 @@ public partial class RoomMaker
             }
             return pressure;
         }
+        // All connected main platforms inside an Area are legal starting points.
+        // Fields never become backbone parents, and terminals remain distinct.
+        List<int> AreaParents(int owner)
+        {
+            var result=new List<int>();
+            foreach(int id in members[owner])
+                if(!r.Field[id]&&r.Owners[id]==owner)result.Add(id);
+            return result;
+        }
+        Vector2 PortHeading(int owner,int neighbor,Vector2 origin)
+        {
+            Vector2 d=treeParents!=null&&treeParents[neighbor]==owner?
+                treeHeadings[neighbor]:Normalized(r.Goals[neighbor]-origin);
+            return d.sqrMagnitude>.001f?d.normalized:Vector2.right;
+        }
+        bool FuturePortFootprint(int owner,int neighbor,Platform p,out Rect future)
+        {
+            future=new Rect();
+            int nextOwner=neighbor;
+            if(r.Graph.Nodes[neighbor].Type==RoomV12NodeType.Door)
+            {
+                nextOwner=-1;
+                foreach(int next in neighbors[neighbor])
+                    if(next!=owner&&members[next].Count==0&&r.Graph.Nodes[next].Type==RoomV12NodeType.Area)
+                    {nextOwner=next;break;}
+            }
+            if(nextOwner<0||members[nextOwner].Count!=0||r.Graph.Nodes[nextOwner].Type!=RoomV12NodeType.Area)return false;
+            Vector2 d=treeParents!=null?treeHeadings[nextOwner]:Normalized(r.Goals[nextOwner]-(Vector2)p.position).normalized;
+            if(d.sqrMagnitude<.001f)d=Vector2.right;
+            Vector2 size=r.AreaSize[nextOwner]*.75f;
+            Vector2 center=(Vector2)p.position+new Vector2(d.x*(ux*.65f+size.x*.5f+p.width*.5f),d.y*(uy*.75f+size.y*.5f));
+            future=new Rect(center-size*.5f,size);
+            return true;
+        }
+        // Bounded, cheap joint lookahead: construct several legal approximate
+        // terminal options for every outstanding sibling. Never publish these
+        // speculative platforms or reserve their airspace.
+        void PrepareJointPorts(int owner,bool field)
+        {
+            jointPortOptions.Clear();
+            if(field||owner!=activePortOwner||pendingPorts==null||pendingPorts.Count<2)return;
+            var parents=AreaParents(owner);
+            Vector2 origin=r.Terrain[r.AreaStarts[owner]].position;
+            foreach(int neighbor in pendingPorts)
+            {
+                if(neighbor==activePortNeighbor)continue;
+                Vector2 heading=PortHeading(owner,neighbor,origin);
+                var options=new List<PortOption>();
+                var seen=new HashSet<Vector2Int>();
+                // Best outward parents first; cap the preview work, not real Grow.
+                var ordered=new List<int>(parents);
+                ordered.Sort((a,b)=>
+                {
+                    float da=Vector2.Dot(Normalized((Vector2)r.Terrain[a].position-origin),heading);
+                    float db=Vector2.Dot(Normalized((Vector2)r.Terrain[b].position-origin),heading);
+                    int c=db.CompareTo(da);return c!=0?c:a.CompareTo(b);
+                });
+                if(ordered.Count>4)ordered.RemoveRange(4,ordered.Count-4);
+                int anchor=r.AreaStarts[owner];
+                if(!ordered.Contains(anchor))ordered.Add(anchor);
+                foreach(int parent in ordered)
+                {
+                    for(int turn=-2;turn<=2;turn++)
+                    {
+                        float angle=Mathf.Atan2(heading.y,heading.x)+turn*.35f;
+                        Vector2 d=new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
+                        Vector2 goal=LocalStepGoal(r.Terrain[parent],owner,Width(owner),d);
+                        var pos=Vector2Int.RoundToInt(goal);
+                        if(seen.Contains(pos))continue;
+                        var p=Make(owner,pos,Width(owner));
+                        if(!Coarse(r.Terrain[parent],p)||!MinimumJump(r.Terrain[parent],p)||
+                            !SeparationAllowed(p,parent)||!Fits(p))continue;
+                        Vector2 outward=Normalized((Vector2)p.position-origin);
+                        float alignment=Vector2.Dot(outward.normalized,heading);
+                        if(alignment<.05f)continue;
+                        seen.Add(pos);
+                        var option=new PortOption{P=p,Score=alignment+.35f*MovementQuality(r.Terrain[parent],p)};
+                        option.HasFuture=FuturePortFootprint(owner,neighbor,p,out option.Future);
+                        options.Add(option);
+                    }
+                }
+                options.Sort((a,b)=>b.Score.CompareTo(a.Score));
+                if(options.Count>PortOptionsPerExit)options.RemoveRange(PortOptionsPerExit,options.Count-PortOptionsPerExit);
+                jointPortOptions.Add(options);
+            }
+            // Reserve the most constrained exits first in the greedy joint preview.
+            jointPortOptions.Sort((a,b)=>a.Count.CompareTo(b.Count));
+        }
+        bool PortPairFits(Platform a,Platform b)
+        {
+            var x=a.Bounds;var y=b.Bounds;
+            return SingleSpacing(SolidRect(a),SolidRect(b))+.0001f>=1f&&
+                !x.Overlaps(y)&&!x.Overlaps(new RectInt(y.xMin,y.yMax,b.width,head))&&
+                !y.Overlaps(new RectInt(x.xMin,x.yMax,a.width,head));
+        }
+        float PortPairQuality(PortOption a,PortOption b)
+        {
+            if(!PortPairFits(a.P,b.P))return 0f;
+            float pressure=0;
+            if(a.HasFuture)pressure+=2f*OverlapRatio(a.Future,SolidRect(b.P));
+            if(b.HasFuture)pressure+=2f*OverlapRatio(b.Future,SolidRect(a.P));
+            if(a.HasFuture&&b.HasFuture)
+                pressure+=3f*OverlapRatio(a.Future,b.Future)+.5f*Mathf.Pow(Mathf.Max(0,1-SingleSpacing(a.Future,b.Future)),2);
+            return Q(Mathf.Exp(-pressure));
+        }
+        float JointPortQuality(int owner,Platform p,bool field)
+        {
+            if(field||owner!=activePortOwner||activePortNeighbor<0||jointPortOptions.Count==0)return 1f;
+            var current=new PortOption{P=p};
+            current.HasFuture=FuturePortFootprint(owner,activePortNeighbor,p,out current.Future);
+            var chosen=new List<PortOption>{current};
+            float sum=0,worst=1;
+            foreach(var group in jointPortOptions)
+            {
+                // A missing preview is uncertain, not proof that the port cannot
+                // be grown from a later transit. Keep it a soft preference.
+                float best=group.Count==0?.7f:QualityFloor;
+                PortOption winner=null;
+                foreach(var option in group)
+                {
+                    float quality=1;
+                    foreach(var previous in chosen)quality=Mathf.Min(quality,PortPairQuality(option,previous));
+                    if(quality>best){best=quality;winner=option;}
+                }
+                if(winner!=null)chosen.Add(winner);
+                sum+=Mathf.Log(Q(best));worst=Mathf.Min(worst,best);
+            }
+            return Q(Mathf.Sqrt(Mathf.Exp(sum/jointPortOptions.Count)*worst));
+        }
         float AreaQuality(int owner,Platform p,bool field,int portNeighbor)
         {
             Rect footprint=field||r.Graph.Nodes[owner].Type!=RoomV12NodeType.Area?SolidRect(p):Footprint(owner,p);
@@ -714,6 +855,7 @@ public partial class RoomMaker
                 +Mathf.Log(GrowthQuality(a,p,direction,target,field))
                 +SpecialGrowthWeight*Mathf.Log(TopologyGrowthQuality(parent,owner,p,field,also,portNeighbor))
                 +(portNeighbor>=0?1.25f:.75f)*Mathf.Log(AreaQuality(owner,p,field,portNeighbor))
+                +JointPortWeight*Mathf.Log(JointPortQuality(owner,p,field))
                 +.55f*Mathf.Log(TerrainQuality(owner,a,p,field))
                 +1.5f*Mathf.Log(ClosureQuality(p,also,portNeighbor))
                 +Mathf.Log(1f-.025f*(float)rng.NextDouble());
@@ -786,10 +928,15 @@ public partial class RoomMaker
         bool Grow(List<int> parents,int owner,Vector2 direction,Vector2? target,bool field,out int id,int also=-1,int portNeighbor=-1,int shortArcEnd=-1)
         {
             id=-1;var choices=new List<Choice>();int width=field?landing:Width(owner);
+            PrepareJointPorts(owner,field);
             foreach(int parent in parents)
             {
                 var a=r.Terrain[parent];var seen=new HashSet<Vector2Int>();
                 Vector2 heading=Normalized(target.HasValue?target.Value-(Vector2)a.position:direction).normalized;
+                // A shared parent's local goal must follow the port sector rather
+                // than be pulled back toward a different parent's one-hop goal.
+                if(parents.Count>1&&owner==activePortOwner&&activePortNeighbor>=0&&also<0&&!onOuterRing&&arcDestination<0&&Source(activePortNeighbor,owner)<0)
+                    heading=Normalized(direction).normalized;
                 if(heading.sqrMagnitude<.001f)heading=Normalized(direction).normalized;
                 Vector2? localTarget=field?target:also>=0?target:LocalStepGoal(a,owner,width,heading);
                 int stride=Mathf.Max(1,rise/3);
@@ -876,6 +1023,8 @@ public partial class RoomMaker
             if(r.Graph.Nodes[owner].Type!=RoomV12NodeType.Area)return true;
             int start=r.AreaStarts[owner];
             var exits=neighbors[owner].FindAll(v=>v!=incoming);
+            activePortOwner=owner;
+            pendingPorts=new List<int>(exits);
             int extra=Mathf.Max(0,r.MovementTarget[owner]-1-exits.Count);
             for(int j=0;j<exits.Count;j++)
             {
@@ -892,6 +1041,7 @@ public partial class RoomMaker
                     d=SeparateHeading(start,owner,d,steps+1);
                     if(treeParents!=null)treeHeadings[v]=d;
                 }
+                direction=new Vector2(d.x*ux,d.y*uy).normalized;
                 activePortNeighbor=v;
                 Vector2 target=origin+(LocalStepGoal(r.Terrain[start],owner,Width(owner),d)-origin)*steps;
                 if(onOuterRing&&exits.Count==1)target=ringExit[owner];
@@ -906,14 +1056,19 @@ public partial class RoomMaker
                     Vector2 dir=(aim-(Vector2)r.Terrain[last].position).normalized;
                     if(dir.sqrMagnitude<.001f)dir=direction;
                     int next;
+                    // Share the existing connected Area at the start of each
+                    // port branch. After its first hop retain the selected transit
+                    // chain, so the allocated branch budget remains on the route.
+                    var parents=k==0?AreaParents(owner):new List<int>{last};
+                    if(destination<0&&!onOuterRing&&arcDestination<0)dir=direction;
                     if(destination>=0&&!onOuterRing&&k==steps-1&&
-                        Grow(new List<int>{last},owner,dir,aim,false,out next,destination,v))
+                        Grow(parents,owner,dir,aim,false,out next,destination,v))
                     {last=next;break;}
                     int shortArcEnd=-1;
                     if(k==steps-1&&chordLane!=null&&arcDestination<0&&r.Graph.Nodes[owner].Degree>=3&&r.Graph.Nodes[v].Type==RoomV12NodeType.Door&&r.AreaStarts[v]<0)
                         foreach(int other in neighbors[v])
                             if(other!=owner&&r.Graph.Nodes[other].Degree>=3)shortArcEnd=Source(other,v);
-                    if(!Grow(new List<int>{last},owner,dir,aim,false,out next,-1,k==steps-1?v:-1,shortArcEnd))
+                    if(!Grow(parents,owner,dir,aim,false,out next,-1,k==steps-1?v:-1,shortArcEnd))
                     {
                         if(k==steps-1&&v==arcLastDoor&&arcDestination>=0)
                         {
@@ -947,8 +1102,10 @@ public partial class RoomMaker
                     }
                 }
                 RegisterPort(owner,v,last);
+                pendingPorts.Remove(v);
                 activePortNeighbor=-1;
             }
+            activePortOwner=-1;pendingPorts=null;jointPortOptions.Clear();
             if(exits.Count==0)ExpandArea(owner,start,Vector2.right,null);
             return true;
         }
@@ -1179,8 +1336,9 @@ public partial class RoomMaker
             {
                 Vector2 dir=target.HasValue?(target.Value-(Vector2)r.Terrain[last].position).normalized:direction;
                 if(dir.sqrMagnitude<.001f)dir=direction;
-                if(!Grow(new List<int>{last},owner,dir,target,false,out int next)&&
-                    !Grow(new List<int>{last},owner,dir,null,false,out next))break;
+                var parents=AreaParents(owner);
+                if(!Grow(parents,owner,dir,target,false,out int next)&&
+                    !Grow(parents,owner,dir,null,false,out next))break;
                 last=next;
             }
         }
@@ -1271,6 +1429,26 @@ public partial class RoomMaker
             }
             for(int i=0;i<r.Terrain.Count;i++)for(int j=0;j<i;j++)
                 if(SingleSpacing(SolidRect(r.Terrain[i]),SolidRect(r.Terrain[j]))+.0001f<1f){Failure="minimum spacing "+j+"->"+i;return false;}
+            // Every main platform in an Area must be reachable from its entry
+            // through same-owner main links. A shared hub cannot be disconnected.
+            foreach(var node in r.Graph.Nodes)
+            {
+                if(node.Type!=RoomV12NodeType.Area)continue;
+                int owner=node.Id,entry=r.AreaStarts[owner];
+                var reached=new HashSet<int>{entry};var queue=new Queue<int>();queue.Enqueue(entry);
+                while(queue.Count>0)
+                {
+                    int from=queue.Dequeue();
+                    foreach(var l in r.Hierarchy.Links)
+                    {
+                        int to=l.A==from?l.B:l.B==from?l.A:-1;
+                        if(to>=0&&r.Owners[to]==owner&&!r.Field[to]&&reached.Add(to))queue.Enqueue(to);
+                    }
+                }
+                foreach(int id in members[owner])
+                    if(r.Owners[id]==owner&&!r.Field[id]&&!reached.Contains(id))
+                    {Failure="disconnected area backbone "+owner+" platform "+id;return false;}
+            }
             var portIds=new HashSet<int>();
             foreach(var p in r.Ports)
             {
