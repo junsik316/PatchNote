@@ -119,7 +119,8 @@ public partial class RoomMaker
             r.FieldBudget[id]=r.Budget[id]-r.MainBudget[id];
             var rng=new SeededRandom(r.Graph.Nodes[id].Seed);
             r.Preference[id]=(PlannedTerrainType)rng.Next(5);
-            r.MovementTarget[id]=Math.Min(6,(r.Preference[id]==PlannedTerrainType.Flat?2:3)+Math.Max(0,r.Graph.Nodes[id].Degree-2));
+            r.MovementTarget[id]=r.RegionFirst?1+r.Graph.Nodes[id].Degree:
+                Math.Min(6,(r.Preference[id]==PlannedTerrainType.Flat?2:3)+Math.Max(0,r.Graph.Nodes[id].Degree-2));
         }
     }
 
@@ -1601,7 +1602,7 @@ public partial class RoomMaker
             if(r.Graph.Topology==RoomTopologyType.Ring){PlanRing();r.GrowthRoot=r.Graph.EntryId;return;}
             if(r.Graph.Topology==RoomTopologyType.ChordedRing)
             {
-                if(!PlanChordSkeleton(out _,out _,out _))return;return;
+                PlanChordSkeleton(out _,out _,out _);return;
             }
             int root=r.Graph.EntryId;
             foreach(var n in r.Graph.Nodes)
@@ -1726,6 +1727,17 @@ public partial class RoomMaker
                         var b=CopyRegionPiece(t.Pieces[t.Ports[v]],shift);
                         if(!MinimumJump(r.Terrain[RegionPort(v,owner)],b)){ok=false;break;}
                     }
+                    if(ok)
+                    {
+                        foreach(var piece in t.Pieces)
+                        {
+                            var p=CopyRegionPiece(piece,shift);
+                            foreach(var other in r.Terrain)
+                                if(!FitsAgainst(p,other)||SingleSpacing(SolidRect(p),SolidRect(other))<.9999f)
+                                {ok=false;break;}
+                            if(!ok)break;
+                        }
+                    }
                     if(ok)choices.Add((shift,RegionPlacementScore(owner,shift)));
                 }
             }
@@ -1816,7 +1828,7 @@ public partial class RoomMaker
         // realize it first, then the two disjoint outer arcs.
         bool PlanChordSkeleton(out List<int> chord,out List<int> upper,out List<int> lower)
         {
-            chord=r.Graph.Growth[r.Graph.Growth.Count-1].NodeIds;upper=null;lower=null;
+            chord=new List<int>(r.Graph.Growth[r.Graph.Growth.Count-1].NodeIds);upper=null;lower=null;
             int a=chord[0],b=chord[chord.Count-1];
             var outer=new List<int>{r.Graph.EntryId};
             int firstJoin=r.Graph.Growth.FindIndex(s=>s.Kind==RoomV12GrowthKind.Join);
