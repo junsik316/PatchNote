@@ -14,6 +14,7 @@ public partial class RoomMaker
         public List<bool> Field=new List<bool>();
         public int[] Budget,MainBudget,FieldBudget,MovementTarget;
         public int GrowthRoot;
+        public bool RegionFirst;
         public int[] AreaStarts;
         public List<V12Port> Ports=new List<V12Port>();
         public Vector2[] Goals, AreaSize;
@@ -31,7 +32,7 @@ public partial class RoomMaker
     }
 
     // Isolated preview only; existing runtime generation is unchanged.
-    public V12PhysicalResult GenerateV12PhysicalForDiagnostics(MapTree.Node node,bool fields=true,RoomTopologyType? topologyOverride=null)
+    public V12PhysicalResult GenerateV12PhysicalForDiagnostics(MapTree.Node node,bool fields=true,RoomTopologyType? topologyOverride=null,bool regionFirst=false)
     {
         currentNode=node;ResetGraphPlacement();CacheBaseMovementProfile();
         try
@@ -62,7 +63,7 @@ public partial class RoomMaker
                 Math.Max(4,Math.Max(1,doors)*Math.Max(1,input.TargetDifficulty)*3);
             int areas=Math.Max(minimum,Math.Min(minimum+8,budget/6));
             var graph=RoomV12GraphGenerator.Generate(topology,doors,areas,seed,Mathf.Clamp(3+budget/30,3,6));
-            var r=new V12PhysicalResult{Graph=graph};
+            var r=new V12PhysicalResult{Graph=graph,RegionFirst=regionFirst};
             EvaluateV12(r,budget);
             int rise=MaximumSafeRise();
             int landing=Mathf.Max(4,Mathf.CeilToInt(PlayerWidth+2*CollisionMargin)+2);
@@ -74,14 +75,14 @@ public partial class RoomMaker
                 r.Attempts=attempt+1;r.Failure=null;r.Terrain.Clear();r.Owners.Clear();r.Field.Clear();
                 r.MainCount=r.FieldCount=0;r.Hierarchy=new RoomSpatialHierarchy();
                 var growth=new V12GrowthPreview(this,r,landing,head,rise,reach,attempt);
-                if(!growth.Build()){r.Failure=growth.Failure;continue;}
+                if(!(regionFirst?growth.BuildRegions():growth.Build())){r.Failure=growth.Failure;continue;}
                 r.MainCount=r.Terrain.Count;
-                if(fields)growth.AddFields();
-                growth.ResolveFieldMembership();
+                if(fields&&!regionFirst)growth.AddFields();
+                if(!regionFirst)growth.ResolveFieldMembership();
                 r.FieldCount=r.Terrain.Count-r.MainCount;
-                if(!TryReserveRegionAirspace(r.Hierarchy,r.Terrain,out var failure,true))
+                if(!TryReserveRegionAirspace(r.Hierarchy,r.Terrain,out var failure,true,regionFirst?r.Owners:null))
                 {r.Failure="final physics: "+failure;continue;}
-                if(!growth.ValidatePhysical()){r.Failure=growth.Failure??"physical ownership or required edge invariant";continue;}
+                if(!(regionFirst?growth.ValidateRegions():growth.ValidatePhysical())){r.Failure=growth.Failure??"physical ownership or required edge invariant";continue;}
                 return r;
             }
             return r;
@@ -1506,6 +1507,270 @@ public partial class RoomMaker
             RebaseTree(owner,r.Terrain[id].position);
             return true;
         }
+        // V13 region-first experiment. A local template is immutable after
+        // creation; the room search only translates complete templates.
+        sealed class RegionTemplate
+        {
+            public readonly List<Platform> Pieces=new List<Platform>();
+            public readonly List<(int,int)> Links=new List<(int,int)>();
+            public readonly Dictionary<int,int> Ports=new Dictionary<int,int>();
+        }
+        RegionTemplate[] templates;
+        bool[] placed;
+        int[] regionBase;
+        int regionSearchRemaining;
+        Platform CopyRegionPiece(Platform p,Vector2Int shift)
+        {
+            return new Platform(p.position+shift,p.width,p.type,p.thickness,p.shape,p.noiseSeed)
+                {surfaceOffsets=p.surfaceOffsets,bottomTrim=p.bottomTrim};
+        }
+        RoomSpatialHierarchy LocalHierarchy(int count,List<(int,int)> edges)
+        {
+            var h=new RoomSpatialHierarchy();
+            for(int i=0;i<count;i++)h.PhysicalNodes.Add(new RoomSpatialHierarchy.PhysicalNode{Id=i,SavedPlatformIndex=i});
+            foreach(var e in edges)h.Links.Add(new RoomSpatialHierarchy.PhysicalLink{A=e.Item1,B=e.Item2});
+            return h;
+        }
+        bool MakeRegion(int owner,out RegionTemplate result)
+        {
+            result=new RegionTemplate();
+            var t=result;
+            var node=r.Graph.Nodes[owner];
+            // Structure size is independent of difficulty. Use the graph degree
+            // to reserve a distinct terminal per edge, not a movement budget.
+            int width=node.Type==RoomV12NodeType.Area?AnchorWidth(owner):Width(owner);
+            t.Pieces.Add(Make(owner,Vector2Int.zero,width));
+            if(node.Type!=RoomV12NodeType.Area)
+            {
+                foreach(int v in neighbors[owner])t.Ports[v]=0;
+                return true;
+            }
+            var ordered=new List<int>(neighbors[owner]);
+            ordered.Sort((a,b)=>{
+                Vector2 da=Normalized(r.Goals[a]-r.Goals[owner]),db=Normalized(r.Goals[b]-r.Goals[owner]);
+                return Mathf.Atan2(da.y,da.x).CompareTo(Mathf.Atan2(db.y,db.x));});
+            foreach(int v in ordered)
+            {
+                Vector2 d=Normalized(r.Goals[v]-r.Goals[owner]).normalized;
+                if(d.sqrMagnitude<.001f)d=Vector2.right;
+                var choices=new List<Choice>();
+                int w=landing;
+                for(int parent=0;parent<t.Pieces.Count;parent++)
+                {
+                    var a=t.Pieces[parent];
+                    for(int dy=-rise;dy<=rise;dy++)
+                    for(int side=-1;side<=1;side+=2)
+                    for(int k=0;k<4;k++)
+                    {
+                        float safe=Mathf.Min(reach[dy+rise],reach[-dy+rise]);
+                        int gap=Mathf.Max(1,Mathf.FloorToInt(safe*(.65f+.1f*k)-maker.PlayerWidth-2*maker.CollisionMargin));
+                        int x=side>0?a.Bounds.xMax+gap+w/2:a.Bounds.xMin-gap-w+w/2;
+                        if(k==3&&Mathf.Abs(dy)>=head+1)x=a.position.x+side*Mathf.Max(1,w/3);
+                        var p=new Platform(new Vector2Int(x,a.position.y+dy),w,Platform.PlatformType.Normal);
+                        if(!Coarse(a,p)||!MinimumJump(a,p))continue;
+                        bool ok=true;foreach(var other in t.Pieces)
+                        {
+                            if(SingleSpacing(SolidRect(other),SolidRect(p))<.9999f||
+                                other.Bounds.Overlaps(p.Bounds)){ok=false;break;}
+                        }
+                        if(!ok)continue;
+                        Vector2 delta=Normalized(p.position).normalized;
+                        float score=2f*Vector2.Dot(delta,d)+Mathf.Log(MovementQuality(a,p))-.12f*Normalized(p.position).magnitude;
+                        choices.Add(new Choice{Parent=parent,P=p,Score=score});
+                    }
+                }
+                choices.Sort((a,b)=>b.Score.CompareTo(a.Score));
+                bool found=false;
+                for(int k=0;k<Mathf.Min(32,choices.Count);k++)
+                {
+                    var c=choices[k];int id=t.Pieces.Count;
+                    t.Pieces.Add(c.P);t.Links.Add((c.Parent,id));
+                    r.Checks++;
+                    if(maker.TryReserveRegionAirspace(LocalHierarchy(t.Pieces.Count,t.Links),t.Pieces,out _,true))
+                    {t.Ports[v]=id;found=true;break;}
+                    t.Pieces.RemoveAt(id);t.Links.RemoveAt(t.Links.Count-1);
+                }
+                if(!found){Failure="local region port "+owner+"->"+v;return false;}
+            }
+            return true;
+        }
+        void PlanRegionSkeleton()
+        {
+            // Reuse V12 ring curve partition. For chorded rings retain a shared
+            // chord and two separate outer arcs, but never place terrain here.
+            if(r.Graph.Topology==RoomTopologyType.Ring){PlanRing();r.GrowthRoot=r.Graph.EntryId;return;}
+            if(r.Graph.Topology==RoomTopologyType.ChordedRing)
+            {
+                if(!PlanChordSkeleton(out _,out _,out _))return;return;
+            }
+            int root=r.Graph.EntryId;
+            foreach(var n in r.Graph.Nodes)
+                if(n.Type==RoomV12NodeType.Area&&n.Degree>r.Graph.Nodes[root].Degree)root=n.Id;
+            r.GrowthRoot=root;r.Goals=new Vector2[members.Length];
+            treeParents=new int[members.Length];treeHeadings=new Vector2[members.Length];
+            for(int i=0;i<members.Length;i++)treeParents[i]=-2;
+            treeParents[root]=-1;treeHeadings[root]=Vector2.right;
+            var order=new List<int>{root};
+            for(int i=0;i<order.Count;i++)
+            {
+                int u=order[i];var children=neighbors[u].FindAll(v=>treeParents[v]==-2);
+                for(int j=0;j<children.Count;j++)
+                {
+                    int v=children[j];treeParents[v]=u;order.Add(v);
+                    float a=Mathf.Atan2(treeHeadings[u].y,treeHeadings[u].x);
+                    a+=u==root?attempt*.65f+j*2*Mathf.PI/Mathf.Max(1,children.Count):
+                        children.Count==1?0f:(j-(children.Count-1)*.5f)*1.2f;
+                    Vector2 d=new Vector2(Mathf.Cos(a),Mathf.Sin(a));treeHeadings[v]=d;
+                    r.Goals[v]=r.Goals[u]+new Vector2(d.x*(AnchorWidth(u)*.5f+AnchorWidth(v)*.5f+ux),d.y*uy*2f);
+                }
+            }
+            treePlan=(Vector2[])r.Goals.Clone();
+        }
+        int RegionPort(int owner,int neighbor)
+        {return regionBase[owner]+templates[owner].Ports[neighbor];}
+        bool PublishRegion(int owner,Vector2Int shift)
+        {
+            var t=templates[owner];int first=r.Terrain.Count;
+            var proposed=new List<Platform>(r.Terrain);
+            var owners=new List<int>(r.Owners);
+            foreach(var p in t.Pieces)
+            {
+                var copy=CopyRegionPiece(p,shift);
+                foreach(var other in r.Terrain)
+                    if(SingleSpacing(SolidRect(copy),SolidRect(other))<.9999f||!FitsAgainst(copy,other))return false;
+                proposed.Add(copy);owners.Add(owner);
+            }
+            var edges=new List<(int,int)>();
+            foreach(var l in r.Hierarchy.Links)edges.Add((l.A,l.B));
+            foreach(var e in t.Links)edges.Add((first+e.Item1,first+e.Item2));
+            foreach(int v in neighbors[owner])if(placed[v])
+                edges.Add((first+t.Ports[v],RegionPort(v,owner)));
+            var h=LocalHierarchy(proposed.Count,edges);r.Checks++;
+            if(!maker.TryReserveRegionAirspace(h,proposed,out _,true,owners))return false;
+            regionBase[owner]=first;
+            for(int i=first;i<proposed.Count;i++)Publish(proposed[i],owner,false);
+            r.Hierarchy.Links.Clear();r.Hierarchy.Links.AddRange(h.Links);
+            placed[owner]=true;
+            return true;
+        }
+        bool FitsAgainst(Platform p,Platform other)
+        {
+            var b=p.Bounds;var c=other.Bounds;
+            return !b.Overlaps(c)&&!new RectInt(b.xMin,b.yMax,b.width,head).Overlaps(c)&&
+                !b.Overlaps(new RectInt(c.xMin,c.yMax,c.width,head));
+        }
+        void UndoRegion(int owner,int count,List<RoomSpatialHierarchy.PhysicalLink> oldLinks)
+        {
+            int n=r.Terrain.Count-count;
+            r.Terrain.RemoveRange(count,n);r.Owners.RemoveRange(count,n);r.Field.RemoveRange(count,n);
+            r.Hierarchy.PhysicalNodes.RemoveRange(count,n);
+            r.Hierarchy.Links.Clear();r.Hierarchy.Links.AddRange(oldLinks);
+            var region=r.Hierarchy.Regions[owner];region.PhysicalNodeIds.Clear();region.Cells.Clear();
+            members[owner].Clear();r.AreaStarts[owner]=-1;r.ActualAreaBounds[owner]=new Rect();placed[owner]=false;
+        }
+        float RegionPlacementScore(int owner,Vector2Int shift)
+        {
+            var t=templates[owner];float score=0;
+            Rect footprint=SolidRect(CopyRegionPiece(t.Pieces[0],shift));
+            foreach(var p in t.Pieces)footprint=Union(footprint,SolidRect(CopyRegionPiece(p,shift)));
+            score+=Mathf.Log(ShapeQuality(Union(RoomBounds(),footprint)));
+            score+=Mathf.Log(Falloff(Mathf.Max(0,Distance(shift,r.Goals[owner])-1f),.2f));
+            foreach(var node in r.Graph.Nodes)
+            {
+                int v=node.Id;if(!placed[v]||node.Type!=RoomV12NodeType.Area)continue;
+                score-=2f*OverlapRatio(footprint,r.ActualAreaBounds[v]);
+            }
+            if(cycleSpacePlan&&plannedRegions.TryGetValue(owner,out var region))
+                foreach(var p in t.Pieces)score+=Mathf.Log(Falloff(Mathf.Max(0,RegionDistance(region,p.position+shift)-.5f),.65f))/t.Pieces.Count;
+            foreach(int v in neighbors[owner])if(placed[v])
+            {
+                var a=r.Terrain[RegionPort(v,owner)];var b=CopyRegionPiece(t.Pieces[t.Ports[v]],shift);
+                score+=Mathf.Log(MovementQuality(a,b));
+                if(r.Graph.Topology==RoomTopologyType.Ring)
+                    score+=Mathf.Log(Falloff(Mathf.Max(0,.5f-RingSegmentRadius(a.position,b.position)),5f));
+                if(r.Graph.Topology==RoomTopologyType.Branching||r.Graph.Topology==RoomTopologyType.Convergence)
+                {
+                    Vector2 expected=Normalized(r.Goals[owner]-r.Goals[v]).normalized;
+                    Vector2 actual=Normalized((Vector2)shift-r.Terrain[regionBase[v]].position).normalized;
+                    score+=Mathf.Log(Q(.5f+.5f*Vector2.Dot(expected,actual)));
+                }
+            }
+            return score;
+        }
+        bool GrowRegions(int done)
+        {
+            if(done==templates.Length)return true;
+            if(regionSearchRemaining<=0)return false;
+            int owner=-1,connected=0;
+            for(int i=0;i<templates.Length;i++)if(!placed[i])
+            {
+                int c=neighbors[i].FindAll(v=>placed[v]).Count;
+                if(c>connected){owner=i;connected=c;}
+            }
+            if(owner<0)return false;
+            var t=templates[owner];int prior=neighbors[owner].Find(v=>placed[v]);
+            var a=r.Terrain[RegionPort(prior,owner)];var local=t.Pieces[t.Ports[prior]];
+            var choices=new List<(Vector2Int,float)>();var seen=new HashSet<Vector2Int>();
+            for(int dy=-rise;dy<=rise;dy++)
+            {
+                float safe=Mathf.Min(reach[dy+rise],reach[-dy+rise]);
+                int lo=a.Bounds.xMin-local.width-Mathf.CeilToInt(safe)+local.width/2;
+                int hi=a.Bounds.xMax+Mathf.CeilToInt(safe)+local.width/2;
+                for(int x=lo;x<=hi;x++)
+                {
+                    var shift=new Vector2Int(x,a.position.y+dy)-local.position;
+                    if(!seen.Add(shift))continue;
+                    bool ok=true;
+                    foreach(int v in neighbors[owner])if(placed[v])
+                    {
+                        var b=CopyRegionPiece(t.Pieces[t.Ports[v]],shift);
+                        if(!MinimumJump(r.Terrain[RegionPort(v,owner)],b)){ok=false;break;}
+                    }
+                    if(ok)choices.Add((shift,RegionPlacementScore(owner,shift)));
+                }
+            }
+            choices.Sort((x,y)=>y.Item2.CompareTo(x.Item2));
+            for(int i=0;i<Mathf.Min(48,choices.Count)&&regionSearchRemaining>0;i++)
+            {
+                regionSearchRemaining--;
+                int count=r.Terrain.Count;var oldLinks=new List<RoomSpatialHierarchy.PhysicalLink>(r.Hierarchy.Links);
+                if(!PublishRegion(owner,choices[i].Item1))continue;
+                if(GrowRegions(done+1))return true;
+                UndoRegion(owner,count,oldLinks);
+            }
+            return false;
+        }
+        public bool BuildRegions()
+        {
+            PlanRegionSkeleton();
+            if(Failure!=null)return false;
+            templates=new RegionTemplate[members.Length];placed=new bool[members.Length];regionBase=new int[members.Length];
+            for(int i=0;i<templates.Length;i++)if(!MakeRegion(i,out templates[i]))return false;
+            int root=r.GrowthRoot;regionSearchRemaining=160;
+            if(!PublishRegion(root,Vector2Int.zero)||!GrowRegions(1))
+            {Failure="region placement exhausted";return false;}
+            for(int i=0;i<templates.Length;i++)
+                if(r.Graph.Nodes[i].Type==RoomV12NodeType.Area)
+                    foreach(int v in neighbors[i])RegisterPort(i,v,RegionPort(i,v));
+            r.Hierarchy.EntryPhysicalId=regionBase[r.Graph.EntryId];
+            return true;
+        }
+        public bool ValidateRegions()
+        {
+            var expected=new HashSet<(int,int)>();
+            foreach(var e in r.Graph.Edges)
+            {
+                int a=RegionPort(e.A,e.B),b=RegionPort(e.B,e.A);
+                expected.Add((Mathf.Min(a,b),Mathf.Max(a,b)));
+            }
+            foreach(var l in r.Hierarchy.Links)
+            {
+                if(!l.BidirectionalVerified||l.ReservedAirCells.Count==0)return false;
+                if(r.Owners[l.A]!=r.Owners[l.B]&&!expected.Remove((Mathf.Min(l.A,l.B),Mathf.Max(l.A,l.B))))return false;
+            }
+            if(expected.Count!=0)return false;
+            return ValidatePhysical();
+        }
         public bool Build()
         {
             if(r.Graph.Topology!=RoomTopologyType.Ring&&r.Graph.Topology!=RoomTopologyType.ChordedRing)
@@ -1549,9 +1814,9 @@ public partial class RoomMaker
         }
         // The logical graph remains unchanged. The final Join is the chord;
         // realize it first, then the two disjoint outer arcs.
-        bool BuildChordFirst()
+        bool PlanChordSkeleton(out List<int> chord,out List<int> upper,out List<int> lower)
         {
-            var chord=r.Graph.Growth[r.Graph.Growth.Count-1].NodeIds;
+            chord=r.Graph.Growth[r.Graph.Growth.Count-1].NodeIds;upper=null;lower=null;
             int a=chord[0],b=chord[chord.Count-1];
             var outer=new List<int>{r.Graph.EntryId};
             int firstJoin=r.Graph.Growth.FindIndex(s=>s.Kind==RoomV12GrowthKind.Join);
@@ -1562,7 +1827,7 @@ public partial class RoomMaker
             }
             int ai=outer.IndexOf(a),bi=outer.IndexOf(b);
             if(ai<0||bi<0){Failure="chord endpoints missing";return false;}
-            var upper=new List<int>{a};var lower=new List<int>{a};
+            upper=new List<int>{a};lower=new List<int>{a};
             for(int i=(ai+1)%outer.Count;i!=bi;i=(i+1)%outer.Count)upper.Add(outer[i]);
             for(int i=(ai+outer.Count-1)%outer.Count;i!=bi;i=(i+outer.Count-1)%outer.Count)lower.Add(outer[i]);
             upper.Add(b);lower.Add(b);
@@ -1602,6 +1867,12 @@ public partial class RoomMaker
             PartitionCurve(lower,down,false,true);
             r.Goals[a]=Vector2.zero;r.Goals[b]=At(1,0);
             chordOrigin=Vector2.zero;chordAxis=axis;
+            return true;
+        }
+        bool BuildChordFirst()
+        {
+            if(!PlanChordSkeleton(out var chord,out var upper,out var lower))return false;
+            int a=chord[0];float uw=PathSpaceWeight(upper,true),lw=PathSpaceWeight(lower,true);
             Publish(Make(a,Vector2Int.zero,AnchorWidth(a)),a,false);
             // Prioritize the chord branch, keeping its two outer ports distinct.
             neighbors[a].Remove(chord[1]);neighbors[a].Insert(0,chord[1]);
