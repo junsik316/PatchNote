@@ -32,7 +32,11 @@ public static class RoomV12PhysicalChecks
     public static void Backbone()=>Run(1000,false);
     [MenuItem("PatchNote/Diagnostics/Open v12 physical report")]
     public static void Open(){if(File.Exists(Report))EditorUtility.RevealInFinder(Path.GetFullPath(Report));}
-    static void Run(int requested,bool fields)
+    [MenuItem("PatchNote/Diagnostics/Run v13 region checks (100)")]
+    public static void RunV13()=>Run(100,false,true);
+    [MenuItem("PatchNote/Diagnostics/Run v13 region checks (1000)")]
+    public static void RunV13Full()=>Run(1000,false,true);
+    static void Run(int requested,bool fields,bool regionFirst=false)
     {
         if(EditorApplication.isPlayingOrWillChangePlaymode){Debug.LogError("Run in Edit Mode.");return;}
         var source=RoomPlacementChecks.FindSource();
@@ -60,7 +64,7 @@ public static class RoomV12PhysicalChecks
                     if(EditorUtility.DisplayCancelableProgressBar("v12 physical preview",
                         total+"/"+requested,total/(float)requested)){cancel=true;break;}
                     var watch=Stopwatch.StartNew();RoomMaker.V12PhysicalResult r=null;string error=null;
-                    try{r=maker.GenerateV12PhysicalForDiagnostics(node,fields);}
+                    try{r=maker.GenerateV12PhysicalForDiagnostics(node,fields,null,regionFirst);}
                     catch(Exception e){errors++;error=e.ToString();}
                     watch.Stop();times.Add(watch.Elapsed.TotalMilliseconds);total++;
                     bool ok=r!=null&&r.Success;
@@ -92,13 +96,13 @@ public static class RoomV12PhysicalChecks
             UnityEngine.Random.state=state;EditorUtility.ClearProgressBar();UnityEngine.Object.DestroyImmediate(go);
         }
         times.Sort();double sum=0;foreach(double t in times)sum+=t;
-        var summary=new StringBuilder($"[V12PhysicalChecks] tested={total}/{requested} success={success}/{total} ({100.0*success/Math.Max(1,total):F2}%) exceptions={errors} fields={fields} cancelled={cancel}\n");
+        var summary=new StringBuilder($"[{(regionFirst?"V13RegionChecks":"V12PhysicalChecks")}] tested={total}/{requested} success={success}/{total} ({100.0*success/Math.Max(1,total):F2}%) exceptions={errors} fields={fields} cancelled={cancel}\n");
         if(total>0)summary.AppendLine($"mean={sum/total:F2}ms P95={times[(int)Math.Ceiling(total*.95)-1]:F2}ms max={times[total-1]:F2}ms");
         if(success>0)summary.AppendLine($"successful mean main={main/(double)success:F2} field={extra/(double)success:F2}");
         foreach(var p in groups)summary.AppendLine(p.Key+": "+p.Value);
         Directory.CreateDirectory("Library");
-        File.WriteAllText(Report,summary.ToString()+"\n"+lines);
-        File.WriteAllText(Geometry,JsonUtility.ToJson(records,true));
+        File.WriteAllText(regionFirst?"Library/PatchNote.V13RegionReport.txt":Report,summary.ToString()+"\n"+lines);
+        File.WriteAllText(regionFirst?"Library/PatchNote.V13RegionGeometry.json":Geometry,JsonUtility.ToJson(records,true));
         Debug.Log(summary.ToString());
     }
 }
