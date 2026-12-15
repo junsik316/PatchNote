@@ -201,7 +201,7 @@ public partial class RoomMaker
                     case PlannedTerrainType.Uneven:w=1.25f;height=1.25f;break;
                 }
                 float extra=Mathf.Max(0,r.MovementTarget[id]-2);
-                r.AreaSize[id]=new Vector2((Width(id)+Mathf.Max(ux*.65f,singleGapX))*(w+.35f*extra),Mathf.Max(head,Mathf.Max(uy*height,singleGapY)+uy*.25f*extra));
+                r.AreaSize[id]=new Vector2((AnchorWidth(id)+Mathf.Max(ux*.65f,singleGapX))*(w+.35f*extra),Mathf.Max(head,Mathf.Max(uy*height,singleGapY)+uy*.25f*extra));
             }
             for(int i=0;i<members.Length;i++)
             {
@@ -231,6 +231,17 @@ public partial class RoomMaker
                 case PlannedTerrainType.Uneven:return 4;
                 default:return 1;
             }
+        }
+        const int MainTerrainWidth=50;
+        int AnchorWidth(int owner)
+        {
+            if(r.Graph.Nodes[owner].Type!=RoomV12NodeType.Area)return Width(owner);
+            int variation=new SeededRandom(SeedUtility.Derive(r.Graph.Nodes[owner].Seed, 502)).Next(21)-10;
+            return Mathf.Max(MainTerrainWidth+variation,Width(owner));
+        }
+        int PlacementWidth(int owner)
+        {
+            return members[owner].Count==0?AnchorWidth(owner):Width(owner);
         }
         int Width(int owner)
         {
@@ -1281,7 +1292,7 @@ public partial class RoomMaker
         sealed class Choice { public int Parent;public Platform P;public float Score; }
         bool Grow(List<int> parents,int owner,Vector2 direction,Vector2? target,bool field,out int id,int also=-1,int portNeighbor=-1,int shortArcEnd=-1)
         {
-            id=-1;var choices=new List<Choice>();int width=field?landing:Width(owner);
+            id=-1;var choices=new List<Choice>();int width=field?landing:PlacementWidth(owner);
             PrepareJointPorts(owner,field);
             foreach(int parent in parents)
             {
@@ -1486,7 +1497,7 @@ public partial class RoomMaker
             {
                 if(r.Graph.Topology==RoomTopologyType.Separate&&r.Graph.Nodes[prior].Type!=RoomV12NodeType.Area)
                     treeHeadings[owner]=SeparateHeading(from,owner,treeHeadings[owner],Mathf.Max(1,r.MovementTarget[owner]));
-                goal=LocalStepGoal(r.Terrain[from],owner,Width(owner),treeHeadings[owner]);
+                goal=LocalStepGoal(r.Terrain[from],owner,PlacementWidth(owner),treeHeadings[owner]);
             }
             Vector2 dir=(goal-(Vector2)r.Terrain[from].position).normalized;
             if(dir.sqrMagnitude<.001f)dir=Vector2.right;
@@ -1503,7 +1514,7 @@ public partial class RoomMaker
             r.GrowthRoot=r.Graph.EntryId;
             PlanRing();
             int entry=r.Graph.EntryId;
-            Publish(Make(entry,Vector2Int.zero,Width(entry)),entry,false);
+            Publish(Make(entry,Vector2Int.zero,AnchorWidth(entry)),entry,false);
             r.Hierarchy.EntryPhysicalId=0;
             onOuterRing=true;
             if(!GrowPorts(entry,-1))return false;
@@ -1591,7 +1602,7 @@ public partial class RoomMaker
             PartitionCurve(lower,down,false,true);
             r.Goals[a]=Vector2.zero;r.Goals[b]=At(1,0);
             chordOrigin=Vector2.zero;chordAxis=axis;
-            Publish(Make(a,Vector2Int.zero,Width(a)),a,false);
+            Publish(Make(a,Vector2Int.zero,AnchorWidth(a)),a,false);
             // Prioritize the chord branch, keeping its two outer ports distinct.
             neighbors[a].Remove(chord[1]);neighbors[a].Insert(0,chord[1]);
             if(!GrowPorts(a,-1))return false;
@@ -1762,7 +1773,7 @@ public partial class RoomMaker
             var core=new bool[n];
             foreach(var node in r.Graph.Nodes)if(node.Type==RoomV12NodeType.Area&&node.Degree>=3)
                 for(int v=node.Id;v>=0&&!core[v];v=parent[v])core[v]=true;
-            Publish(Make(root,Vector2Int.zero,Width(root)),root,false);
+            Publish(Make(root,Vector2Int.zero,AnchorWidth(root)),root,false);
             if(!GrowPorts(root,-1))return false;
             var done=new bool[n];done[root]=true;
             for(int count=1;count<n;count++)
