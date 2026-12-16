@@ -6,12 +6,12 @@ public partial class RoomMaker
     // Planning coordinates are translated temporarily into a room with
     // generous margins. The caller's room and physics state are restored.
     // All required links must pass both directions before any are committed.
-    public bool TryReserveRegionAirspace(RoomSpatialHierarchy h,List<Platform> terrain,out string failure,bool validateProfiles=false)
+    public bool TryReserveRegionAirspace(RoomSpatialHierarchy h,List<Platform> terrain,out string failure,bool validateProfiles=false,IList<int> exclusiveOwners=null)
     {
         failure=null;
         if(h==null||terrain==null||terrain.Count==0||h.PhysicalNodes.Count!=terrain.Count||
             platforms.Count!=0||protectedJumps.Count!=0||graphCollision!=null||graphMotion!=null||
-            ReferenceEquals(platforms,terrain))
+            ReferenceEquals(platforms,terrain)||(exclusiveOwners!=null&&exclusiveOwners.Count!=terrain.Count))
         {failure="invalid airspace preview state";return false;}
         var unique=new HashSet<Platform>();
         for(int i=0;i<terrain.Count;i++)
@@ -56,6 +56,16 @@ public partial class RoomMaker
                     {failure="blocked internal terrain surface "+terrain.IndexOf(p);return false;}
                 }
             }
+            // Optional strict region contract: any cross-owner jump detected
+            // by the same physical solver must be an explicitly listed link.
+            if(exclusiveOwners!=null)
+                for(int i=0;i<terrain.Count;i++)
+                    for(int j=0;j<i;j++)
+                    {
+                        if(exclusiveOwners[i]==exclusiveOwners[j]||seen.Contains((j,i)))continue;
+                        if(TryFindJump(terrain[i],terrain[j],out _)||TryFindJump(terrain[j],terrain[i],out _))
+                        {failure="unlisted cross-region jump "+j+"-"+i;return false;}
+                    }
             foreach(var link in h.Links)
             {
                 var a=terrain[link.A];var b=terrain[link.B];
