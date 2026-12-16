@@ -22,7 +22,7 @@ public static class RoomV13GameplayPlanChecks
     public static void Run()
     {
         Boundaries();
-        var csv=new StringBuilder("fixture,topology,doors,areas,seed,combat,movement,status,successLevel,attempts,distributionPasses,lastFailure,hitLimit,ms\n");
+        var csv=new StringBuilder("fixture,topology,doors,areas,seed,combat,movement,status,successLevel,failureLevel,attempts,distributionPasses,lastFailure,hitLimit,globalCombatCapacity,globalMovementCapacity,globalJointMovementCapacity,ms\n");
         var trace=new StringBuilder("fixture,topology,doors,areas,seed,attempt,level,requestedCenters,actualCenters,restCount,adjacentCenters,centersWithoutRest,initialFailure,finalFailure,jointRetried,success,combatCapacity,movementCapacity,jointMovementCapacity,distributionPasses,ms\n");
         var counts=new Dictionary<RoomV13PlanStatus,int>();
         var failureCounts=new Dictionary<RoomV13FailureStage,int>();
@@ -41,13 +41,18 @@ public static class RoomV13GameplayPlanChecks
                 string before=JsonUtility.ToJson(g);
                 for(int f=0;f<fixtures.Length;f++)
                 {
-                    var p=fixtures[f];var r=RoomV13GameplayPlanner.Plan(g,p);
-                    Check(g,p,r);
+                    var p=fixtures[f];
+                    // Elite fixture explicitly designates one special Area; production
+                    // selection remains caller-owned.
+                    var special=f==3?Special(g):null;
+                    var ex=special==null?null:new RoomV13BudgetException{CombinedDifficultyLimit=1.5,HubMovementLimit=50};
+                    var r=RoomV13GameplayPlanner.Plan(g,p,special,ex);
+                    Check(g,p,r,ex);
                     Require(r.Attempts<=p.MaxAttempts&&r.Trace.Count==r.Attempts,"Attempt bound");
                     Require(r.DistributionPasses<=4*r.Attempts,"Distribution bound");
                     if(r.Status==RoomV13PlanStatus.Success)
                     {
-                        var repeat=RoomV13GameplayPlanner.Plan(g,p);
+                        var repeat=RoomV13GameplayPlanner.Plan(g,p,special,ex);
                         Require(repeat.Status==r.Status&&repeat.Attempts==r.Attempts&&repeat.SuccessLevel==r.SuccessLevel,"Determinism");
                         for(int i=0;i<r.Budgets.Length;i++)
                             Require(r.Roles[i]==repeat.Roles[i]&&r.Budgets[i].CombatBudget==repeat.Budgets[i].CombatBudget&&r.Budgets[i].MovementBudget==repeat.Budgets[i].MovementBudget,"Allocation determinism");
@@ -55,9 +60,10 @@ public static class RoomV13GameplayPlanChecks
                     Require(before==JsonUtility.ToJson(g),"Graph mutation");
                     string prefix=names[f]+","+topology+","+doors+","+area+","+seed+",";
                     csv.Append(prefix).Append(F(r.TotalCombat)).Append(',').Append(F(r.TotalMovement)).Append(',')
-                        .Append(r.Status).Append(',').Append(r.SuccessLevel).Append(',').Append(r.Attempts).Append(',')
+                        .Append(r.Status).Append(',').Append(r.SuccessLevel).Append(',').Append(r.FailureLevel).Append(',').Append(r.Attempts).Append(',')
                         .Append(r.DistributionPasses).Append(',').Append(r.LastFailure).Append(',').Append(r.HitAttemptLimit)
-                        .Append(',').Append(F(r.ElapsedMs)).AppendLine();
+                        .Append(',').Append(F(r.GlobalCombatCapacity)).Append(',').Append(F(r.GlobalMovementCapacity)).Append(',')
+                        .Append(F(r.GlobalJointMovementCapacity)).Append(',').Append(F(r.ElapsedMs)).AppendLine();
                     foreach(var a in r.Trace)
                     {
                         trace.Append(prefix).Append(a.Attempt).Append(',').Append(a.RecoveryLevel).Append(',')
@@ -108,8 +114,13 @@ public static class RoomV13GameplayPlanChecks
 
         p=Policy(1000,1000,.5);p.MaxAttempts=1;
         r=RoomV13GameplayPlanner.Plan(two,p);
+        Require(r.Status==RoomV13PlanStatus.GlobalBudgetInfeasible&&r.Attempts==0&&r.LastFailure==RoomV13FailureStage.CombatCapacity,"Global prune");
+
+        // Globally possible but the selected center/rest caps are too tight.
+        p=Policy(30,70,.5);p.MaxAttempts=1;
+        r=RoomV13GameplayPlanner.Plan(two,p);
         Require(r.Status==RoomV13PlanStatus.SearchLimitExceeded&&r.Attempts==1&&r.HitAttemptLimit&&r.Budgets.Length==0,"Hard cutoff");
-        Require(r.Trace[0].FinalFailure==RoomV13FailureStage.CombatCapacity,"Failure stage");
+        Require(r.Trace[0].FinalFailure==RoomV13FailureStage.MovementCapacity,"Failure stage");
 
         var one=RoomV12GraphGenerator.Generate(RoomTopologyType.Convergence,3,1,123);
         p=Policy(50,0,1);p.RequireRest=true;p.MaxAttempts=1;
@@ -121,7 +132,14 @@ public static class RoomV13GameplayPlanChecks
         Require(r.Status==RoomV13PlanStatus.Success&&r.Attempts==0&&r.TotalCombat==0&&r.TotalMovement==0,"Empty plan");
     }
 
-    static void Check(RoomV12Graph g,RoomV13RoomBudgetPolicy p,RoomV13GameplayPlan r)
+    static HashSet<int> Special(RoomV12Graph g)
+    {
+        int id=-1;
+        foreach(var n in g.Nodes)if(n.Type==RoomV12NodeType.Area&&(id<0||n.Degree>g.Nodes[id].Degree))id=n.Id;
+        return id<0?null:new HashSet<int>{id};
+    }
+
+    static void Check(RoomV12Graph g,RoomV13RoomBudgetPolicy p,RoomV13GameplayPlan r,RoomV13BudgetException ex=null)
     {
         if(r.Status!=RoomV13PlanStatus.Success)
         {Require(r.Budgets.Length==0&&r.Roles.Length==0,"Partial result leaked");return;}
@@ -131,13 +149,16 @@ public static class RoomV13GameplayPlanChecks
         {
             var b=r.Budgets[i];var role=r.Roles[i];
             Require(b.NodeId==i&&b.CombatBudget>=0&&b.MovementBudget>=0,"Invalid node budget");
-            Require(b.CombatBudget/d.CombatReference+b.MovementBudget/d.MovementReference<=d.CombinedDifficultyLimit+1e-8,"Combined cap");
+            double limit=role==RoomV13GameplayRole.Special?ex.CombinedDifficultyLimit:d.CombinedDifficultyLimit;
+            Require(b.CombatBudget/d.CombatReference+b.MovementBudget/d.MovementReference<=limit+1e-8,"Combined cap");
             Require(b.CombatBudget<=d.CombatReference+1e-8&&b.MovementBudget<=d.MovementReference+1e-8,"Reference cap");
             if(g.Nodes[i].Type!=RoomV12NodeType.Area)
                 Require(role==RoomV13GameplayRole.Terminal&&b.CombatBudget==0&&b.MovementBudget==0,"Terminal");
             else Require(role!=RoomV13GameplayRole.Terminal,"Area role");
             if(role==RoomV13GameplayRole.Combat)
                 Require(b.CombatBudget+1e-8>=p.CenterCombatMinimum&&b.MovementBudget<=d.HubMovementLimit+1e-8,"Center caps");
+            if(role==RoomV13GameplayRole.Special)
+                Require(b.CombatBudget+1e-8>=p.CenterCombatMinimum&&b.MovementBudget<=ex.HubMovementLimit+1e-8,"Special caps");
             if(role==RoomV13GameplayRole.Rest)
                 Require(b.CombatBudget<=d.RestCombatLimit+1e-8&&b.MovementBudget<=d.RestMovementLimit+1e-8,"Rest caps");
             if(role==RoomV13GameplayRole.Normal)Require(b.CombatBudget<=p.NormalCombatLimit+1e-8,"Normal cap");

@@ -41,7 +41,7 @@ public sealed class RoomV13RoomBudgetPolicies
 }
 
 public enum RoomV13GameplayRole { Terminal, Normal, Combat, Rest, Special }
-public enum RoomV13PlanStatus { Success, NoEligibleNodes, SearchLimitExceeded, CandidateExhausted, NumericalFailure }
+public enum RoomV13PlanStatus { Success, GlobalBudgetInfeasible, SearchLimitExceeded, CandidateExhausted, NumericalFailure }
 public enum RoomV13FailureStage
 {
     None, CombatRole, RestRole, DuplicateCandidate, CombatCapacity, MovementCapacity,
@@ -66,6 +66,8 @@ public sealed class RoomV13GameplayPlan
     // -1 = no success; 0=normal, 1=joint redistribution, 2=rest reselection,
     // 3=combat reselection, 4=count adjustment.
     public int SuccessLevel=-1;
+    public int FailureLevel=>Status==RoomV13PlanStatus.Success?-1:5;
+    public double GlobalCombatCapacity, GlobalMovementCapacity, GlobalJointMovementCapacity;
     public RoomV13FailureStage LastFailure;
     public bool HitAttemptLimit;
     public RoomV13GameplayRole[] Roles=new RoomV13GameplayRole[0];
@@ -159,6 +161,34 @@ public static class RoomV13GameplayPlanner
             result.SuccessLevel=0;result.ElapsedMs=timer.Elapsed.TotalMilliseconds;return result;
         }
 
+        // Relax all role-specific caps/minima. If even this superset cannot
+        // fit the totals, no role candidate can succeed. Zero search attempts.
+        double x=result.TotalCombat/p.CombatReference,y=result.TotalMovement/p.MovementReference;
+        if(!Finite(x)||!Finite(y))
+        {
+            result.Status=RoomV13PlanStatus.NumericalFailure;
+            result.LastFailure=RoomV13FailureStage.Validation;
+            result.ElapsedMs=timer.Elapsed.TotalMilliseconds;return result;
+        }
+        double globalC=0,globalM=0,globalFree=0;
+        foreach(int i in area)
+        {
+            double T=special[i]?exceptionPolicy.CombinedDifficultyLimit:p.CombinedDifficultyLimit;
+            double cap=Math.Min(1,T);
+            globalC+=cap;globalM+=cap;globalFree+=Math.Min(cap,Math.Max(0,T-cap));
+        }
+        double globalJoint=Math.Max(0,globalM-Math.Max(0,x-globalFree));
+        result.GlobalCombatCapacity=globalC*p.CombatReference;
+        result.GlobalMovementCapacity=globalM*p.MovementReference;
+        result.GlobalJointMovementCapacity=globalJoint*p.MovementReference;
+        if(Exceeds(x,globalC)||Exceeds(y,globalM)||Exceeds(y,globalJoint))
+        {
+            result.Status=RoomV13PlanStatus.GlobalBudgetInfeasible;
+            result.LastFailure=Exceeds(x,globalC)?RoomV13FailureStage.CombatCapacity:
+                Exceeds(y,globalM)?RoomV13FailureStage.MovementCapacity:RoomV13FailureStage.JointCapacity;
+            result.ElapsedMs=timer.Elapsed.TotalMilliseconds;return result;
+        }
+
         // Fixed, finite candidate schedule. Count every generated candidate,
         // even if rejected before numerical allocation or duplicate.
         var seen=new HashSet<string>();
@@ -206,7 +236,8 @@ public static class RoomV13GameplayPlanner
             trace.ElapsedMs=local.Elapsed.TotalMilliseconds;
             result.DistributionPasses+=trace.DistributionPasses;
             if(trace.Success){result.ElapsedMs=timer.Elapsed.TotalMilliseconds;return result;}
-            result.LastFailure=trace.FinalFailure;
+            if(trace.FinalFailure!=RoomV13FailureStage.DuplicateCandidate||result.LastFailure==RoomV13FailureStage.None)
+                result.LastFailure=trace.FinalFailure;
             // Numerical failure is not a topology search problem.
             if(trace.FinalFailure==RoomV13FailureStage.Validation||
                 trace.FinalFailure==RoomV13FailureStage.CombatDistribution||
@@ -343,7 +374,7 @@ public static class RoomV13GameplayPlanner
         if(!Fill(x,cw,a,t,out var c))
         {t.FinalFailure=RoomV13FailureStage.CombatDistribution;return null;}
         var mw=new double[n];var mc=new double[n];
-        MovementCaps(c,limit,b,p.MovementSuppression,mw,mc);
+        MovementCaps(c,limit,low,b,p.MovementSuppression,mw,mc);
         if(Exceeds(y,Sum(mc)))
         {
             t.InitialFailure=RoomV13FailureStage.MovementCapacity;t.JointRetried=true;
@@ -355,7 +386,7 @@ public static class RoomV13GameplayPlanner
             if(!Fill(Math.Max(0,x-first),cw,extraCap,t,out var extra))
             {t.FinalFailure=RoomV13FailureStage.CombatDistribution;return null;}
             for(int i=0;i<n;i++)c[i]+=extra[i];
-            MovementCaps(c,limit,b,p.MovementSuppression,mw,mc);
+            MovementCaps(c,limit,low,b,p.MovementSuppression,mw,mc);
         }
         if(!Fill(y,mw,mc,t,out var m))
         {t.FinalFailure=RoomV13FailureStage.MovementDistribution;return null;}
@@ -374,7 +405,7 @@ public static class RoomV13GameplayPlanner
         return budgets;
     }
 
-    static void MovementCaps(double[] combat,double[] limit,double[] b,double beta,double[] w,double[] cap)
+    static void MovementCaps(double[] combat,double[] limit,double[] low,double[] b,double beta,double[] w,double[] cap)
     {
         for(int i=0;i<cap.Length;i++)
         {
@@ -382,7 +413,7 @@ public static class RoomV13GameplayPlanner
             cap[i]=Math.Min(b[i],head);
             // Movement preference uses normalized remaining headroom. Avoid
             // underflow turning a positive-capacity node into a zero weight.
-            w[i]=cap[i]>0?Math.Max(1e-100,Math.Pow(Math.Min(1,head/Math.Max(limit[i],head)),beta)):0;
+            w[i]=cap[i]>0?Math.Max(1e-100,Math.Pow(Math.Min(1,head/(limit[i]+low[i])),beta)):0;
         }
     }
 
