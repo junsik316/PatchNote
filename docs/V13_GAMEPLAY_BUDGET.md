@@ -54,3 +54,11 @@
 - StartFixture는 CommonFixture와 같은 양수 예산 정책으로 동일한 분배 후 전투 제거를 검증한다(이전 0/0과 직접적인 성능 비교 시 주의). 사례 CSV에 isStart, finalCombat, removedCombat을 추가한다. 노드 CSV는 최종 예산, 시도 CSV는 후처리 전 분배를 기록한다.
 - 단일 특수 Area(24/12), 완충 보호 잔여 재분배, 동일 가중치 잔여 분배, 절대 용량 실패, 시작 방 이동/역할 보존을 경계 테스트에 추가/교체. 모든 Area가 강제 특수 중심이면 실패 후 동일 역할 탐색을 반복하지 않는다. 후보당 분배 호출 최대 2회 유지.
 - 초기 Allocate API와 물리 지형/발판/인게임 연결은 변경하지 않는다. Unity 실제 실행은 별도 검증 필요.
+
+## V13.6 — 방 규모 및 전투 구성 (독립 진입점)
+- RoomV13CompositionPlanner.Generate(topology, doors, baseExtra, seed, type, isStart, budgetPolicies, compositionPolicy, hubDegree)에서 구조적 최소 Area + 적용 기본 추가량 + 시드 기반 정수 보너스를 계산하고 기존 RoomV12GraphGenerator에 전달한다. MaxAreas가 구조 최소보다 작으면 잘못된 정책으로 거부. 상한에서는 기본 추가량을 먼저 확보한 후 보너스를 줄인다. 보스는 사전 제작 대상(AuthoredBoss=true, Graph/Plan=null)이며 생성 및 정책 조회 없이 반환. typed Plan의 boss도 NotApplicable. 보스 로더 자체는 범위 밖.
+- 난이도와 구성 분리. ChooseLayout: N=1~2 비집중, 3~5 비집중/분리, 6~9 집중 추가, 10 이상 혼합 추가. 크기별 확률표는 100/0/0/0, 40/60/0/0, 15/40/45/0, 5/25/50/20, 5/15/35/45(15+), 순서 비집중/분리/집중/혼합. caller multiplier 및 hub(집중×1.5/혼합×1.25) 적용 후 seeded draw. 보상 비집중, Elite 특수 집중 및 최대 차수 Area 한 개 필수(동점 seed), 시작은 일반 선택 후 기존 전투 제거. 0 Area는 비집중. 수치는 실험.
+- 중심 최대 목표: 비집중 0, 집중 1, 분리 max(2,round(.3N)), 혼합 max(2,round(.2N)), 특수 forced+floor(N/8), 실제 N으로 제한. 강제 특수는 유지. 중심 인접 금지; 분리는 비허브 우선, 집중/혼합/특수는 허브 우선. 혼합의 첫 중심 ID를 진단하며 별도 주/보조 예산 가중치는 아직 없다. 적합 후보가 부족하면 생략하고 전체 전투 예산과 기존 가중치 유지(통합 보정 없음). Legacy 진입점도 선택 개수 미달을 허용. 실제 필수 제약 실패에만 제한적 후보 재탐색, 목표 이상 추가 금지.
+- 완충 목표는 실제 중심 수 및 ceil(N×ratio) 중 큰 값(남은 Area 수로 제한), 집중 .6, 분리 .3, 혼합 .4, 특수 .5. 우선 직접 인접 중심 커버, 이후 다중 출발 BFS 거리 우선으로 추가. 선택적 완충 전환 시 V13.5 절대 전투 수용량 및 최소 이동 합계 확인, 불가능한 전환 생략. 완충의 최종 상한/시작 후처리/기존 두 번의 분배 계약 변경 없음. 중심 부족 및 완충 부족은 그 자체로 실패가 아님; RequireRest 등 명시 필수 조건은 유지.
+- 실험 정책은 Editor fixture: Start/Common 기본 추가 최대12, bonus0; Hard +2..4, Elite +1..2, Reward 기본 추가 최대2/bonus0, MaxAreas24. Hard 구성 가중치 비집중×.4, 분리/혼합×1.5. 다른 정책은 기본 배수 1. 크기와 예산 밀도의 동시 증가는 별도 평가 필요.
+- 기존 batch 메뉴/CSV 유지(legacy 회귀), 신규 PatchNote/Diagnostics/Run v13 room composition batch에서 8,960 구성 사례 및 경계 테스트. Library/PatchNote/v13-room-composition-{cases,attempts,nodes}.csv: baseExtra 포함 복합 키, 크기 회계, layout, 목표/실제/생략 중심, 완충 목표/수용량 가지치기, 개별/전체 시간 및 예산. 그래프 검증/반복 결정성/예산 회계/역할/상한/시도 제한 검사. Unity 실행 및 밸런스 실측은 별도 필요. 기존 공간 생성, 인게임 호출 및 보스 프리팹은 변경하지 않음.

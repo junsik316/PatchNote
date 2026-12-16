@@ -119,7 +119,7 @@ public static class RoomV13GameplayPlanChecks
         File.WriteAllText(Path.Combine(dir,"v13-gameplay-plan-cases.csv"),csv.ToString());
         File.WriteAllText(Path.Combine(dir,"v13-gameplay-plan-attempts.csv"),trace.ToString());
         File.WriteAllText(Path.Combine(dir,"v13-gameplay-plan-nodes.csv"),nodes.ToString());
-        var report=new StringBuilder("[V13GameplayPlan V13.5] cases="+total+" avgMs="+F(sum/total)+
+        var report=new StringBuilder("[V13GameplayPlan V13.6 legacy] cases="+total+" avgMs="+F(sum/total)+
             " p95Ms="+F(timings[(int)Math.Ceiling(.95*total)-1])+" maxMs="+F(timings[total-1])+
             " attempts>3="+slow+" (diagnostic threshold only)");
         foreach(var pair in counts)report.Append("\n").Append(pair.Key).Append('=').Append(pair.Value);
@@ -131,6 +131,181 @@ public static class RoomV13GameplayPlanChecks
             .Append(" startCases=").Append(startCases).Append(" removedCombat=").Append(F(removed));
         report.Append("\nCSV: ").Append(Path.GetFullPath(dir));
         Debug.Log(report.ToString());
+    }
+
+    // Experimental policies only; production balance is caller-owned.
+    static RoomV13CompositionPolicy CompositionPolicy(int fixture)
+    {
+        return new RoomV13CompositionPolicy{
+            MinBonus=fixture==2?2:fixture==3?1:0,
+            MaxBonus=fixture==2?4:fixture==3?2:0,
+            MaxBaseExtra=fixture==4?2:12,MaxAreas=24,
+            DiffuseWeight=fixture==2?.4:1,
+            SeparatedWeight=fixture==2?1.5:1,
+            MixedWeight=fixture==2?1.5:1,
+            EliteException=new RoomV13BudgetException{CombinedDifficultyLimit=1.5,HubMovementLimit=50}};
+    }
+
+    [MenuItem("PatchNote/Diagnostics/Run v13 room composition batch")]
+    public static void RunComposition()
+    {
+        Boundaries();CompositionBoundaries();
+        var policies=new RoomV13RoomBudgetPolicies{Start=Policy(10,8,.2),Common=Policy(10,8,.2),
+            Hard=Policy(16,10,.25),Elite=Policy(24,12,.3),Reward=Policy(2,6,0)};
+        var budgets=new[]{policies.Start,policies.Common,policies.Hard,policies.Elite,policies.Reward};
+        var types=new[]{MapTree.NodeType.common,MapTree.NodeType.common,MapTree.NodeType.hard,
+            MapTree.NodeType.elite,MapTree.NodeType.reward};
+        string[] names={"Start","Common","Hard","Elite","Reward"};
+        var configs=new[]{CompositionPolicy(0),CompositionPolicy(1),CompositionPolicy(2),CompositionPolicy(3),CompositionPolicy(4)};
+        var csv=new StringBuilder("fixture,topology,doors,baseExtra,seed,minimum,appliedBaseExtra,requestedBonus,appliedBonus,areas,layout,status,targetCenters,actualCenters,omittedCenters,centerSelection,primaryCenterId,targetRest,actualRest,restCapacityPruned,attempts,distributionPasses,lastFailure,combat,finalCombat,removedCombat,movement,allocatedMovement,unusedMovement,redistributedCombat,graphMs,planMs,totalMs\n");
+        var trace=new StringBuilder("fixture,topology,doors,baseExtra,seed,areas,layout,attempt,requestedCenters,actualCenters,targetRest,actualRest,restCapacityPruned,primaryCenterId,adjacentCenters,centersWithoutRest,initialFailure,finalFailure,success,combatCapacity,requiredMovement,distributionPasses,ms\n");
+        var nodes=new StringBuilder("fixture,topology,doors,baseExtra,seed,areas,layout,nodeId,nodeType,degree,role,combat,movement,adjacentNodeIds\n");
+        var counts=new Dictionary<RoomV13PlanStatus,int>();
+        var layouts=new Dictionary<string,int>();
+        var times=new List<double>();int total=0,reduced=0,omitted=0,pruned=0,slow=0;
+        int[] hist=new int[9];
+        foreach(RoomTopologyType topology in Enum.GetValues(typeof(RoomTopologyType)))
+        for(int doors=0;doors<=6;doors++)
+        {
+            if(!RoomV12GraphGenerator.Supports(topology,doors))continue;
+            foreach(int extra in new[]{0,2,5,12})
+            for(int seed=0;seed<16;seed++)
+            for(int f=0;f<types.Length;f++)
+            {
+                var cfg=configs[f];var p=budgets[f];
+                var r=RoomV13CompositionPlanner.Generate(topology,doors,extra,seed,types[f],f==0,policies,cfg);
+                var g=r.Graph;var plan=r.Plan;
+                Require(RoomV12GraphGenerator.Validate(g,out _),"Composition graph validation");
+                Require(r.AreaCount==g.AreaCount&&r.AreaCount==r.StructuralMinimum+r.AppliedBaseExtra+r.AppliedBonus&&
+                    r.AreaCount<=cfg.MaxAreas&&r.AppliedBonus<=r.RequestedBonus&&r.RequestedBonus>=cfg.MinBonus&&
+                    r.RequestedBonus<=cfg.MaxBonus,"Size accounting");
+                Require(r.Layout==RoomV13CombatLayout.Diffuse||r.Layout==RoomV13CombatLayout.Specialized||
+                    (r.Layout==RoomV13CombatLayout.Separated&&g.AreaCount>=3)||
+                    (r.Layout==RoomV13CombatLayout.Concentrated&&g.AreaCount>=6)||
+                    (r.Layout==RoomV13CombatLayout.Mixed&&g.AreaCount>=10),"Layout eligibility");
+                if(f==4)Require(r.Layout==RoomV13CombatLayout.Diffuse,"Reward layout");
+                if(f==3)Require(r.Layout==RoomV13CombatLayout.Specialized,"Elite layout");
+                Check(g,p,plan,f==3?cfg.EliteException:null);
+                Require(plan.Attempts<=p.MaxAttempts&&plan.DistributionPasses<=2*plan.Attempts&&plan.Trace.Count==plan.Attempts,"Bounded composition");
+                if(plan.Status==RoomV13PlanStatus.Success)
+                {
+                    int center=0,rest=0,special=0;
+                    for(int i=0;i<plan.Roles.Length;i++)
+                    {
+                        if(plan.Roles[i]==RoomV13GameplayRole.Special){special++;center++;}
+                        else if(plan.Roles[i]==RoomV13GameplayRole.Combat)center++;
+                        else if(plan.Roles[i]==RoomV13GameplayRole.Rest)rest++;
+                    }
+                    Require(center==plan.ActualCenters&&center<=plan.TargetCenters&&rest==plan.ActualRest,"Role count");
+                    Require(r.Layout!=RoomV13CombatLayout.Diffuse||center==0,"Diffuse centers");
+                    Require(r.Layout!=RoomV13CombatLayout.Concentrated||center<=1,"Concentrated centers");
+                    Require(f!=3||special==1,"Elite forced center");
+                    if(plan.CenterSelection==RoomV13CenterSelection.Reduced){reduced++;omitted+=plan.OmittedCenters;}
+                    foreach(var edge in g.Edges)
+                    {
+                        bool a=plan.Roles[edge.A]==RoomV13GameplayRole.Combat||plan.Roles[edge.A]==RoomV13GameplayRole.Special;
+                        bool b=plan.Roles[edge.B]==RoomV13GameplayRole.Combat||plan.Roles[edge.B]==RoomV13GameplayRole.Special;
+                        Require(!a||!b,"Adjacent composition centers");
+                    }
+                    var adjacency=new List<int>[g.Nodes.Count];for(int i=0;i<adjacency.Length;i++)adjacency[i]=new List<int>();
+                    foreach(var edge in g.Edges){adjacency[edge.A].Add(edge.B);adjacency[edge.B].Add(edge.A);}
+                    string prefix=names[f]+","+topology+","+doors+","+extra+","+seed+","+g.AreaCount+","+r.Layout+",";
+                    foreach(var node in g.Nodes)
+                    {
+                        var b=plan.Budgets[node.Id];
+                        nodes.Append(prefix).Append(node.Id).Append(',').Append(node.Type).Append(',').Append(node.Degree)
+                            .Append(',').Append(plan.Roles[node.Id]).Append(',').Append(F(b.CombatBudget)).Append(',')
+                            .Append(F(b.MovementBudget)).Append(',').Append(string.Join(";",adjacency[node.Id])).AppendLine();
+                    }
+                }
+                // Repeat every case including failures; timing excludes the repeat.
+                var repeat=RoomV13CompositionPlanner.Generate(topology,doors,extra,seed,types[f],f==0,policies,cfg);
+                Require(repeat.AreaCount==r.AreaCount&&repeat.Layout==r.Layout&&repeat.Plan.Status==plan.Status&&
+                    repeat.Plan.Attempts==plan.Attempts&&JsonUtility.ToJson(repeat.Graph)==JsonUtility.ToJson(g),"Composition determinism");
+                for(int i=0;i<plan.Budgets.Length;i++)Require(plan.Roles[i]==repeat.Plan.Roles[i]&&
+                    plan.Budgets[i].CombatBudget==repeat.Plan.Budgets[i].CombatBudget&&
+                    plan.Budgets[i].MovementBudget==repeat.Plan.Budgets[i].MovementBudget,"Composition budget determinism");
+                string key=names[f]+","+topology+","+doors+","+extra+","+seed+",";
+                csv.Append(key).Append(r.StructuralMinimum).Append(',').Append(r.AppliedBaseExtra).Append(',')
+                    .Append(r.RequestedBonus).Append(',').Append(r.AppliedBonus).Append(',').Append(g.AreaCount).Append(',')
+                    .Append(r.Layout).Append(',').Append(plan.Status).Append(',').Append(plan.TargetCenters).Append(',')
+                    .Append(plan.ActualCenters).Append(',').Append(plan.OmittedCenters).Append(',').Append(plan.CenterSelection).Append(',')
+                    .Append(plan.PrimaryCenterId).Append(',').Append(plan.TargetRest).Append(',').Append(plan.ActualRest).Append(',')
+                    .Append(plan.RestCapacityPruned).Append(',').Append(plan.Attempts).Append(',').Append(plan.DistributionPasses).Append(',')
+                    .Append(plan.LastFailure).Append(',').Append(F(plan.TotalCombat)).Append(',').Append(F(plan.FinalCombatBudget)).Append(',')
+                    .Append(F(plan.RemovedCombatBudget)).Append(',').Append(F(plan.TotalMovement)).Append(',')
+                    .Append(F(plan.AllocatedMovementBudget)).Append(',').Append(F(plan.UnusedMovementBudget)).Append(',')
+                    .Append(F(plan.RedistributedCombatBudget)).Append(',').Append(F(r.GraphMs)).Append(',')
+                    .Append(F(plan.ElapsedMs)).Append(',').Append(F(r.TotalMs)).AppendLine();
+                foreach(var a in plan.Trace)
+                    trace.Append(key).Append(g.AreaCount).Append(',').Append(r.Layout).Append(',').Append(a.Attempt).Append(',')
+                        .Append(a.RequestedCenters).Append(',').Append(a.ActualCenters).Append(',').Append(a.TargetRest).Append(',')
+                        .Append(a.RestCount).Append(',').Append(a.RestCapacityPruned).Append(',').Append(a.PrimaryCenterId).Append(',')
+                        .Append(a.AdjacentCenters).Append(',').Append(a.CentersWithoutRest).Append(',').Append(a.InitialFailure).Append(',')
+                        .Append(a.FinalFailure).Append(',').Append(a.Success).Append(',').Append(F(a.CombatCapacity)).Append(',')
+                        .Append(F(a.RequiredMovementBudget)).Append(',').Append(a.DistributionPasses).Append(',').Append(F(a.ElapsedMs)).AppendLine();
+                counts[plan.Status]=counts.TryGetValue(plan.Status,out int old)?old+1:1;
+                string lk=names[f]+"/"+r.Layout;layouts[lk]=layouts.TryGetValue(lk,out int prior)?prior+1:1;
+                total++;times.Add(r.TotalMs);hist[plan.Attempts]++;pruned+=plan.RestCapacityPruned;if(plan.Attempts>3)slow++;
+            }
+        }
+        times.Sort();double sum=0;foreach(double ms in times)sum+=ms;
+        string dir=Path.Combine("Library","PatchNote");Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir,"v13-room-composition-cases.csv"),csv.ToString());
+        File.WriteAllText(Path.Combine(dir,"v13-room-composition-attempts.csv"),trace.ToString());
+        File.WriteAllText(Path.Combine(dir,"v13-room-composition-nodes.csv"),nodes.ToString());
+        var report=new StringBuilder("[V13RoomComposition V13.6] cases="+total+" avgMs="+F(sum/total)+
+            " p95Ms="+F(times[(int)Math.Ceiling(.95*total)-1])+" maxMs="+F(times[total-1])+" attempts>3="+slow);
+        foreach(var item in counts)report.Append("\n").Append(item.Key).Append('=').Append(item.Value);
+        report.Append("\nReduced cases=").Append(reduced).Append(" omittedCenters=").Append(omitted).Append(" restCapacityPruned=").Append(pruned);
+        report.Append("\nAttempt histogram: ");for(int i=0;i<hist.Length;i++)report.Append(i).Append(':').Append(hist[i]).Append(' ');
+        foreach(var item in layouts)report.Append("\n").Append(item.Key).Append('=').Append(item.Value);
+        report.Append("\nCSV: ").Append(Path.GetFullPath(dir));Debug.Log(report.ToString());
+    }
+
+    static void CompositionBoundaries()
+    {
+        var p=Policy(10,8,.2);
+        var policies=new RoomV13RoomBudgetPolicies{Start=p,Common=p,Hard=p,Elite=p,Reward=p};
+        var boss=RoomV13CompositionPlanner.Generate(RoomTopologyType.Separate,1,0,1,MapTree.NodeType.boss,false,null,null);
+        Require(boss.AuthoredBoss&&boss.Graph==null&&boss.Plan==null&&boss.Layout==RoomV13CombatLayout.None,"Boss bypass");
+        Require(RoomV13GameplayPlanner.Plan(null,policies,MapTree.NodeType.boss,false).Status==RoomV13PlanStatus.NotApplicable,"Typed boss bypass");
+
+        var cfg=CompositionPolicy(2);cfg.MaxAreas=5;
+        var size=RoomV13CompositionPlanner.Generate(RoomTopologyType.Separate,2,12,1,MapTree.NodeType.hard,false,policies,cfg);
+        Require(size.AreaCount==5&&size.AppliedBaseExtra==4&&size.AppliedBonus==0&&size.RequestedBonus>=2,"Area cap");
+        cfg=CompositionPolicy(2);
+        var bonus=RoomV13CompositionPlanner.Generate(RoomTopologyType.Separate,2,2,1,MapTree.NodeType.hard,false,policies,cfg);
+        Require(bonus.AppliedBonus>=2&&bonus.AppliedBonus<=4&&bonus.AreaCount==3+bonus.AppliedBonus,"Area bonus");
+
+        // Force one layout through its caller-provided weight on a valid size band.
+        cfg=CompositionPolicy(1);cfg.DiffuseWeight=0;cfg.SeparatedWeight=0;cfg.MixedWeight=0;
+        var concentration=RoomV13CompositionPlanner.Generate(RoomTopologyType.Separate,2,9,1,MapTree.NodeType.common,false,policies,cfg);
+        Require(concentration.Layout==RoomV13CombatLayout.Concentrated&&concentration.Plan.Status==RoomV13PlanStatus.Success&&
+            concentration.Plan.ActualCenters==1&&concentration.Plan.ActualRest==6,"Concentrated rest expansion");
+        var start=RoomV13CompositionPlanner.Generate(RoomTopologyType.Separate,2,9,1,MapTree.NodeType.common,true,policies,cfg);
+        Require(start.Layout==concentration.Layout&&start.Plan.FinalCombatBudget==0&&
+            start.Plan.RemovedCombatBudget==concentration.Plan.TotalCombat,"Start composition");
+        for(int i=0;i<start.Plan.Budgets.Length;i++)Require(start.Plan.Roles[i]==concentration.Plan.Roles[i]&&
+            start.Plan.Budgets[i].MovementBudget==concentration.Plan.Budgets[i].MovementBudget,"Start preserves composition");
+
+        // A deliberately constructed star: forced hub, no other center eligible.
+        var star=new RoomV12Graph{AreaCount=6,Seed=8};
+        for(int i=0;i<6;i++)star.Nodes.Add(new RoomV12Node{Id=i,Type=RoomV12NodeType.Area,Degree=i==0?5:1});
+        for(int i=1;i<6;i++)star.Edges.Add(new RoomV12Edge{A=0,B=i});
+        var forced=new HashSet<int>{0};var ex=CompositionPolicy(3).EliteException;
+        var reduced=RoomV13GameplayPlanner.Plan(star,p,forced,ex,false,RoomV13CombatLayout.Mixed);
+        Require(reduced.Status==RoomV13PlanStatus.Success&&reduced.Attempts==1&&reduced.TargetCenters==2&&
+            reduced.ActualCenters==1&&reduced.OmittedCenters==1&&reduced.CenterSelection==RoomV13CenterSelection.Reduced,"Omit blocked centers");
+        Check(star,p,reduced,ex);
+
+        // Rest protection may limit the requested ratio without discarding combat.
+        p=Policy(45,0,.2);
+        var line=RoomV12GraphGenerator.Generate(RoomTopologyType.Separate,2,10,1);
+        var guarded=RoomV13GameplayPlanner.Plan(line,p,layout:RoomV13CombatLayout.Concentrated);
+        Check(line,p,guarded);
+        Require(guarded.Status==RoomV13PlanStatus.Success&&guarded.ActualRest<guarded.TargetRest&&
+            guarded.RestCapacityPruned>0&&guarded.Attempts==1,"Rest capacity pruning");
     }
 
     static void Boundaries()
