@@ -140,7 +140,7 @@ public static class RoomV13GameplayPlanChecks
             MinBonus=fixture==2?2:fixture==3?1:0,
             MaxBonus=fixture==2?4:fixture==3?2:0,
             MaxBaseExtra=fixture==4?2:12,MaxAreas=24,
-            DiffuseWeight=fixture==2?.4:1,
+            DiffuseWeight=fixture==2 ? .4:1,
             SeparatedWeight=fixture==2?1.5:1,
             MixedWeight=fixture==2?1.5:1,
             EliteException=new RoomV13BudgetException{CombinedDifficultyLimit=1.5,HubMovementLimit=50}};
@@ -285,9 +285,15 @@ public static class RoomV13GameplayPlanChecks
             concentration.Plan.ActualCenters==1&&concentration.Plan.ActualRest==6,"Concentrated rest expansion");
         var start=RoomV13CompositionPlanner.Generate(RoomTopologyType.Separate,2,9,1,MapTree.NodeType.common,true,policies,cfg);
         Require(start.Layout==concentration.Layout&&start.Plan.FinalCombatBudget==0&&
-            start.Plan.RemovedCombatBudget==concentration.Plan.TotalCombat,"Start composition");
+            Math.Abs(start.Plan.RemovedCombatBudget-concentration.Plan.TotalCombat)<1e-8,"Start composition");
         for(int i=0;i<start.Plan.Budgets.Length;i++)Require(start.Plan.Roles[i]==concentration.Plan.Roles[i]&&
             start.Plan.Budgets[i].MovementBudget==concentration.Plan.Budgets[i].MovementBudget,"Start preserves composition");
+
+        cfg=CompositionPolicy(1);cfg.ConcentratedWeight=0;cfg.SeparatedWeight=0;cfg.MixedWeight=0;
+        var diffuse=RoomV13CompositionPlanner.Generate(RoomTopologyType.Separate,2,9,1,MapTree.NodeType.common,false,policies,cfg);
+        Check(diffuse.Graph,p,diffuse.Plan);
+        Require(diffuse.Plan.Status==RoomV13PlanStatus.Success&&diffuse.Layout==RoomV13CombatLayout.Diffuse&&
+            diffuse.Plan.ActualCenters==0&&diffuse.Plan.FinalCombatBudget>0,"Diffuse with combat budget");
 
         // A deliberately constructed star: forced hub, no other center eligible.
         var star=new RoomV12Graph{AreaCount=6,Seed=8};

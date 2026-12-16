@@ -452,10 +452,10 @@ public static class RoomV13GameplayPlanner
     static int RestTarget(int n,int selected,RoomV13CombatLayout layout)
     {
         if(selected==0)return 0;
-        double ratio=layout==RoomV13CombatLayout.Concentrated?.6:
-            layout==RoomV13CombatLayout.Separated?.3:
-            layout==RoomV13CombatLayout.Mixed?.4:
-            layout==RoomV13CombatLayout.Specialized?.5:0;
+        double ratio=layout==RoomV13CombatLayout.Concentrated ? .6:
+            layout==RoomV13CombatLayout.Separated ? .3:
+            layout==RoomV13CombatLayout.Mixed ? .4:
+            layout==RoomV13CombatLayout.Specialized ? .5:0;
         return Math.Min(n-selected,Math.Max(selected,(int)Math.Ceiling(n*ratio)));
     }
 
