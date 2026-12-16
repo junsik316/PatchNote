@@ -45,3 +45,12 @@
 - CombatRole 실패 시 완충 대안 슬롯을 건너뛰고 SkippedRecoverySlots에 기록한다. 기존 최대 시도 제한 유지.
 - 사례/시도 CSV에 이동 사용/폐기량, 전투 1차/잔여량, 선호 상한 초과 지표 추가. 노드 CSV(v13-gameplay-plan-nodes.csv)에 역할/차수/예산/인접 ID 기록. 실패 사례는 최종 노드 계획 없음. 동일 메뉴의 이전 CSV 파일을 덮어쓰므로 기준 데이터 보관 필요.
 - 테스트 수치, 절대 상한 유지, 이동 최소량 함수는 현재 독립 기능의 실험 계약이다. 생산 밸런스 및 물리 발판 생성 연결은 미확정. Unity 실행 검증은 별도로 필요.
+
+## V13.5 — 최대 예약량 / 완충 보호 / 시작 방 후처리 (현재 Plan 계약)
+- V13.4의 CenterCombatMinimumFactor와 절대 선호 상한 필드를 제거한다. 신규 역할별 NormalCombatMaxFactor, CenterCombatMaxFactor, RestCombatMaxFactor, SpecialCombatMaxFactor로 1차 최대 예약량을 TotalCombat/AreaCount * 계수로 계산한다. 최소 전투량을 강제로 예약하지 않는다. 테스트 계수는 일반 1.5, 중심 4, 완충 .3, 특수 8이며 생산 밸런스 미확정.
+- 이동 최소량 및 미사용량 폐기는 그대로 유지. 전투 1차 분배는 상대 가중치와 최대 예약량 내에서 수행하고 잔여량은 동일 가중치와 실제 남은 절대 수용량으로 한 번 더 분배한다. 복합 난이도 및 CombatReference 상한 유지.
+- 완충 노드만 예외적으로 1차 최대 예약량과 Distribution.RestCombatLimit의 최솟값을 2차에도 절대 전투 상한으로 적용한다. RestCombatOverflow는 비교용 필드이며 성공 시 항상 0. 전체 전투를 보존할 수 없는 실제 용량 충돌은 기존 제한적 재탐색/실패로 반환한다.
+- Plan(..., isStart:true) 또는 Plan(graph, policies, type, isStart, ...)에서 시작 방의 정상 분배 검증을 마친 후 CombatBudget만 0으로 만든다. 역할, 이동, 시도 기록은 유지한다. TotalCombat 및 Primary/Redistributed는 후처리 전 기준, FinalCombatBudget 및 RemovedCombatBudget은 후처리 회계. 성공 시 FinalCombatBudget + RemovedCombatBudget = TotalCombat. 시작 방 이외의 제거 금지. 기존 Plan(graph, policy, exceptions...) 호출은 기본 일반 방 처리이므로 시작 방 호출자가 isStart를 전달해야 한다. 하위 실현기는 역할만으로 적을 생성하지 않고 최종 CombatBudget을 읽어야 한다.
+- StartFixture는 CommonFixture와 같은 양수 예산 정책으로 동일한 분배 후 전투 제거를 검증한다(이전 0/0과 직접적인 성능 비교 시 주의). 사례 CSV에 isStart, finalCombat, removedCombat을 추가한다. 노드 CSV는 최종 예산, 시도 CSV는 후처리 전 분배를 기록한다.
+- 단일 특수 Area(24/12), 완충 보호 잔여 재분배, 동일 가중치 잔여 분배, 절대 용량 실패, 시작 방 이동/역할 보존을 경계 테스트에 추가/교체. 모든 Area가 강제 특수 중심이면 실패 후 동일 역할 탐색을 반복하지 않는다. 후보당 분배 호출 최대 2회 유지.
+- 초기 Allocate API와 물리 지형/발판/인게임 연결은 변경하지 않는다. Unity 실제 실행은 별도 검증 필요.

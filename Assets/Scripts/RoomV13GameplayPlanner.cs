@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 
-// V13.4: room policy -> roles -> bounded numerical allocation.
+// V13.5: room policy -> roles -> bounded numerical allocation.
 // Graph is read-only. Legacy terrain budgets and physical generation are not touched.
 [Serializable]
 public sealed class RoomV13RoomBudgetPolicy
@@ -12,9 +12,10 @@ public sealed class RoomV13RoomBudgetPolicy
     // B = PerArea * ReferenceAreaCount * (N / ReferenceAreaCount)^Exponent.
     public double CombatPerArea, MovementPerArea, CombatExponent, MovementExponent;
     public int ReferenceAreaCount;
-    public double CenterDensity, CenterCombatMinimumFactor, NormalCombatLimit;
-    // Combat role limits are preferences, not physical caps.
-    public double CenterCombatPreferredLimit, SpecialCombatPreferredLimit;
+    public double CenterDensity;
+    // First-pass maximum reservation = average room combat budget * role factor.
+    // Rest is additionally capped in both passes by this amount and RestCombatLimit.
+    public double NormalCombatMaxFactor, CenterCombatMaxFactor, RestCombatMaxFactor, SpecialCombatMaxFactor;
     // Minimum movement = room movement allowance / Area count * role factor.
     public double NormalMovementFactor, CenterMovementFactor, RestMovementFactor, SpecialMovementFactor;
     public double CenterWeight, StructuralWeight;
@@ -57,7 +58,7 @@ public sealed class RoomV13PlanAttempt
     public int Attempt, RecoveryLevel, RequestedCenters, ActualCenters, RestCount, DistributionPasses;
     public int AdjacentCenters, CentersWithoutRest;
     public RoomV13FailureStage InitialFailure, FinalFailure;
-    public bool JointRetried, Success; // JointRetried retained for legacy CSV comparison; always false in V13.4.
+    public bool JointRetried, Success; // JointRetried retained for legacy CSV comparison; always false since V13.4.
     public double RequiredMovementBudget, AllocatedMovementBudget, UnusedMovementBudget;
     public double PrimaryCombatBudget, RedistributedCombatBudget, MaxPreferredCapExcess, RestCombatOverflow;
     public int PreferredCapExceededNodes;
@@ -68,7 +69,10 @@ public sealed class RoomV13PlanAttempt
 public sealed class RoomV13GameplayPlan
 {
     public RoomV13PlanStatus Status;
+    // TotalCombat is the pre-postprocessing target; final + removed = total on success.
     public double TotalCombat, TotalMovement, ElapsedMs;
+    public double FinalCombatBudget, RemovedCombatBudget;
+    public bool IsStart;
     public int AreaCount, TargetCenters, Attempts, DistributionPasses;
     // -1 = no success; 0=normal, 1=preferred-cap overflow redistribution, 2=rest reselection,
     // 3=combat reselection, 4=count adjustment.
@@ -105,11 +109,12 @@ public static class RoomV13GameplayPlanner
         RoomV13BudgetAllocator.ValidateProfile(p.Distribution);
         if(!Nonnegative(p.CombatPerArea)||!Nonnegative(p.MovementPerArea)||
             !Positive(p.CombatExponent)||!Positive(p.MovementExponent)||p.ReferenceAreaCount<1||
-            !Nonnegative(p.CenterDensity)||p.CenterDensity>1||!Nonnegative(p.CenterCombatMinimumFactor)||
-            !Nonnegative(p.CenterCombatPreferredLimit)||!Nonnegative(p.SpecialCombatPreferredLimit)||
+            !Nonnegative(p.CenterDensity)||p.CenterDensity>1||
+            !Nonnegative(p.NormalCombatMaxFactor)||!Nonnegative(p.CenterCombatMaxFactor)||
+            !Nonnegative(p.RestCombatMaxFactor)||!Nonnegative(p.SpecialCombatMaxFactor)||
             !Nonnegative(p.NormalMovementFactor)||!Nonnegative(p.CenterMovementFactor)||
             !Nonnegative(p.RestMovementFactor)||!Nonnegative(p.SpecialMovementFactor)||
-            !Nonnegative(p.NormalCombatLimit)||!Positive(p.CenterWeight)||p.CenterWeight<1||p.CenterWeight>1e6||
+            !Positive(p.CenterWeight)||p.CenterWeight<1||p.CenterWeight>1e6||
             !Nonnegative(p.StructuralWeight)||p.CenterCountTolerance<0||
             p.MaxAttempts<1||p.MaxAttempts>64||p.RequireRest&&!p.PreferRest)
             throw new ArgumentException("Invalid gameplay planning policy.",nameof(p));
@@ -125,8 +130,17 @@ public static class RoomV13GameplayPlanner
         }
     }
 
+    // Typed room entry point ensures start postprocessing is explicit and
+    // uses the same policy selection as other room types.
+    public static RoomV13GameplayPlan Plan(RoomV12Graph graph,RoomV13RoomBudgetPolicies policies,
+        MapTree.NodeType type,bool isStart,ISet<int> exceptionNodes=null,RoomV13BudgetException exceptionPolicy=null)
+    {
+        if(policies==null)throw new ArgumentNullException(nameof(policies));
+        return Plan(graph,policies.Select(type,isStart),exceptionNodes,exceptionPolicy,isStart);
+    }
+
     public static RoomV13GameplayPlan Plan(RoomV12Graph graph,RoomV13RoomBudgetPolicy policy,
-        ISet<int> exceptionNodes=null,RoomV13BudgetException exceptionPolicy=null)
+        ISet<int> exceptionNodes=null,RoomV13BudgetException exceptionPolicy=null,bool isStart=false)
     {
         if(graph==null)throw new ArgumentNullException(nameof(graph));
         Validate(policy);
@@ -157,7 +171,7 @@ public static class RoomV13GameplayPlanner
                 special[id]=true;forced++;
             }
         }
-        var result=new RoomV13GameplayPlan{AreaCount=area.Count};
+        var result=new RoomV13GameplayPlan{AreaCount=area.Count,IsStart=isStart};
         result.TotalCombat=Total(policy.CombatPerArea,area.Count,policy.ReferenceAreaCount,policy.CombatExponent);
         result.TotalMovement=Total(policy.MovementPerArea,area.Count,policy.ReferenceAreaCount,policy.MovementExponent);
         if(!Nonnegative(result.TotalCombat)||!Nonnegative(result.TotalMovement))
@@ -257,6 +271,17 @@ public static class RoomV13GameplayPlanner
                         result.PreferredCapExceededNodes=trace.PreferredCapExceededNodes;
                         result.MaxPreferredCapExcess=trace.MaxPreferredCapExcess;
                         result.RestCombatOverflow=trace.RestCombatOverflow;
+                        // The candidate has already passed conservation and all
+                        // constraints. Start suppresses combat only; roles and movement
+                        // remain the validated plan. Allocation trace stays pre-removal.
+                        result.FinalCombatBudget=result.TotalCombat;
+                        if(isStart)
+                        {
+                            double removed=0;
+                            foreach(var b in budgets){removed+=b.CombatBudget;b.CombatBudget=0;}
+                            result.RemovedCombatBudget=removed;
+                            result.FinalCombatBudget=0;
+                        }
                     }
                 }
             }
@@ -274,6 +299,8 @@ public static class RoomV13GameplayPlanner
                 result.Status=RoomV13PlanStatus.NumericalFailure;
                 result.ElapsedMs=timer.Elapsed.TotalMilliseconds;return result;
             }
+            // All Areas are explicitly forced centers: no alternative role assignment.
+            if(forced==area.Count)break;
         }
         result.HitAttemptLimit=result.Attempts>=policy.MaxAttempts;
         result.Status=result.HitAttemptLimit?RoomV13PlanStatus.SearchLimitExceeded:RoomV13PlanStatus.CandidateExhausted;
@@ -350,9 +377,20 @@ public static class RoomV13GameplayPlanner
         return roles;
     }
 
-    // Movement is a ceiling, not a consumption target. Reserve only the
-    // required role-dependent share. Combat preferred limits may be exceeded,
-    // but reference and combined difficulty limits remain hard constraints.
+    // No combat minimum reservation: all combat is allocated from the room pool.
+    // Rest keeps its relative and absolute combat cap in both passes.
+    public static double CombatMaxFactor(RoomV13GameplayRole role,RoomV13RoomBudgetPolicy policy)
+    {
+        switch(role)
+        {
+            case RoomV13GameplayRole.Normal:return policy.NormalCombatMaxFactor;
+            case RoomV13GameplayRole.Combat:return policy.CenterCombatMaxFactor;
+            case RoomV13GameplayRole.Rest:return policy.RestCombatMaxFactor;
+            case RoomV13GameplayRole.Special:return policy.SpecialCombatMaxFactor;
+            default:return 0;
+        }
+    }
+
     static RoomV13NodeBudget[] Allocate(RoomV13GameplayRole[] roles,RoomV12Graph g,
         RoomV13RoomBudgetPolicy policy,RoomV13BudgetException ex,int areaCount,
         double totalC,double totalM,RoomV13PlanAttempt t)
@@ -362,20 +400,21 @@ public static class RoomV13GameplayPlanner
         double avgC=totalC/areaCount/p.CombatReference;
         double avgM=totalM/areaCount/p.MovementReference;
         double x=totalC/p.CombatReference,y=totalM/p.MovementReference;
-        var low=new double[n];var hard=new double[n];var preferred=new double[n];
+        var hard=new double[n];var preferred=new double[n];
         var movement=new double[n];var cw=new double[n];
-        bool minimumMovementInvalid=false,minimumCombatInvalid=false;
+        bool minimumMovementInvalid=false;
         double moveCapacity=0;
         for(int i=0;i<n;i++)
         {
             var role=roles[i];if(role==RoomV13GameplayRole.Terminal)continue;
             double limit=role==RoomV13GameplayRole.Special?ex.CombinedDifficultyLimit:p.CombinedDifficultyLimit;
-            double capM=Math.Min(1,limit),factor=policy.NormalMovementFactor,soft=policy.NormalCombatLimit/p.CombatReference;
+            double capM=Math.Min(1,limit),factor=policy.NormalMovementFactor;
+            double soft=avgC*CombatMaxFactor(role,policy);
             int roleScore=0;
             if(role==RoomV13GameplayRole.Rest)
             {
                 factor=policy.RestMovementFactor;roleScore=-1;
-                soft=p.RestCombatLimit/p.CombatReference;
+                soft=Math.Min(soft,p.RestCombatLimit/p.CombatReference);
                 capM=Math.Min(capM,p.RestMovementLimit/p.MovementReference);
             }
             else if(Center(role))
@@ -383,48 +422,43 @@ public static class RoomV13GameplayPlanner
                 bool special=role==RoomV13GameplayRole.Special;
                 factor=special?policy.SpecialMovementFactor:policy.CenterMovementFactor;
                 roleScore=special?2:1;
-                soft=(special?policy.SpecialCombatPreferredLimit:policy.CenterCombatPreferredLimit)/p.CombatReference;
                 capM=Math.Min(capM,(special?ex.HubMovementLimit:p.HubMovementLimit)/p.MovementReference);
-                low[i]=avgC*policy.CenterCombatMinimumFactor;
             }
             movement[i]=avgM*factor;
             moveCapacity+=capM;
-            if(!Nonnegative(movement[i])||!Nonnegative(low[i]))
+            if(!Nonnegative(movement[i])||!Nonnegative(soft))
             {t.FinalFailure=RoomV13FailureStage.Validation;return null;}
             if(Exceeds(movement[i],capM))minimumMovementInvalid=true;
-            // Role cap on movement and hard combined cap cannot be relaxed.
             double capC=Math.Min(1,Math.Max(0,limit-movement[i]));
-            if(Exceeds(low[i],capC))minimumCombatInvalid=true;
-            hard[i]=Math.Max(0,capC-low[i]);
-            // A minimum takes priority over the preferred cap. Any resulting
-            // excess is reported even when it arises from the minimum itself.
-            preferred[i]=Math.Min(hard[i],Math.Max(0,soft-low[i]));
-            // Relative exponential role weight; structural degree is a modifier,
-            // never an independent budget request.
+            // Rest maximum is a genuine difficulty constraint, not a
+            // preferred cap that can be exceeded by leftover allocation.
+            hard[i]=role==RoomV13GameplayRole.Rest?Math.Min(capC,soft):capC;
+            preferred[i]=Math.Min(hard[i],soft);
             cw[i]=Math.Pow(policy.CenterWeight,roleScore)*
                 (1+policy.StructuralWeight*Math.Pow((double)Math.Max(1,g.Nodes[i].Degree)/maxDegree,p.CombatConcentration));
             if(!Positive(cw[i])){t.FinalFailure=RoomV13FailureStage.Validation;return null;}
         }
-        double required=Sum(movement),reserved=Sum(low),hardCap=Sum(hard),softCap=Sum(preferred);
+        double required=Sum(movement),hardCap=Sum(hard),softCap=Sum(preferred);
         t.RequiredMovementBudget=required*p.MovementReference;
         t.MovementCapacity=moveCapacity*p.MovementReference;
-        t.CombatCapacity=(reserved+hardCap)*p.CombatReference;
-        if(!Finite(required)||!Finite(reserved)||!Finite(hardCap))
+        t.CombatCapacity=hardCap*p.CombatReference;
+        if(!Finite(required)||!Finite(hardCap)||!Finite(softCap))
         {t.FinalFailure=RoomV13FailureStage.Validation;return null;}
         if(minimumMovementInvalid||Exceeds(required,y))
         {t.FinalFailure=RoomV13FailureStage.MovementCapacity;return null;}
-        if(minimumCombatInvalid||Exceeds(reserved,x)||Exceeds(x,reserved+hardCap))
+        if(Exceeds(x,hardCap))
         {t.FinalFailure=RoomV13FailureStage.CombatCapacity;return null;}
-        double remainder=Math.Max(0,x-reserved),first=Math.Min(remainder,softCap);
+        double first=Math.Min(x,softCap);
         var c=new double[n];
         if(first>0&&!Fill(first,cw,preferred,t,out c))
         {t.FinalFailure=RoomV13FailureStage.CombatDistribution;return null;}
-        double overflow=Math.Max(0,remainder-first);
+        double overflow=Math.Max(0,x-first);
         if(overflow>0)
         {
             var extraCap=new double[n];
             for(int i=0;i<n;i++)extraCap[i]=Math.Max(0,hard[i]-c[i]);
-            // Second fill uses the same weights, not the preferred caps.
+            // At most one extra pass, with the original weights. Rest nodes
+            // already at their cap have no remaining capacity.
             if(!Fill(overflow,cw,extraCap,t,out var extra))
             {t.FinalFailure=RoomV13FailureStage.CombatDistribution;return null;}
             for(int i=0;i<n;i++)c[i]+=extra[i];
@@ -435,30 +469,30 @@ public static class RoomV13GameplayPlanner
             var role=roles[i];
             if(!Nonnegative(c[i])||Exceeds(c[i],hard[i]))
             {t.FinalFailure=RoomV13FailureStage.Validation;return null;}
-            double cb=(low[i]+c[i])*p.CombatReference,mb=movement[i]*p.MovementReference;
+            double cb=c[i]*p.CombatReference,mb=movement[i]*p.MovementReference;
             if(!Nonnegative(cb)||!Nonnegative(mb))
             {t.FinalFailure=RoomV13FailureStage.Validation;return null;}
             if(role!=RoomV13GameplayRole.Terminal)
             {
                 double limit=role==RoomV13GameplayRole.Special?ex.CombinedDifficultyLimit:p.CombinedDifficultyLimit;
-                if(Exceeds(cb/p.CombatReference,1)||Exceeds(cb/p.CombatReference+movement[i],limit))
+                if(Exceeds(c[i],1)||Exceeds(c[i]+movement[i],limit))
                 {t.FinalFailure=RoomV13FailureStage.Validation;return null;}
-                double soft=role==RoomV13GameplayRole.Rest?p.RestCombatLimit:
-                    role==RoomV13GameplayRole.Combat?policy.CenterCombatPreferredLimit:
-                    role==RoomV13GameplayRole.Special?policy.SpecialCombatPreferredLimit:policy.NormalCombatLimit;
-                if(Exceeds(cb,soft))
+                double soft=avgC*CombatMaxFactor(role,policy);
+                if(role==RoomV13GameplayRole.Rest)soft=Math.Min(soft,p.RestCombatLimit/p.CombatReference);
+                if(Exceeds(c[i],soft))
                 {
-                    double excess=cb-soft;
+                    if(role==RoomV13GameplayRole.Rest)
+                    {t.FinalFailure=RoomV13FailureStage.Validation;return null;}
+                    double excess=(c[i]-soft)*p.CombatReference;
                     t.PreferredCapExceededNodes++;
                     t.MaxPreferredCapExcess=Math.Max(t.MaxPreferredCapExcess,excess);
-                    if(role==RoomV13GameplayRole.Rest)t.RestCombatOverflow+=excess;
                 }
             }
             budgets[i]=new RoomV13NodeBudget{NodeId=i,CombatBudget=cb,MovementBudget=mb};sc+=cb;sm+=mb;
         }
         if(!Close(sc,totalC)||!Close(sm,t.RequiredMovementBudget)||Exceeds(sm,totalM))
         {t.FinalFailure=RoomV13FailureStage.Validation;return null;}
-        t.PrimaryCombatBudget=(reserved+first)*p.CombatReference;
+        t.PrimaryCombatBudget=first*p.CombatReference;
         t.RedistributedCombatBudget=overflow*p.CombatReference;
         t.AllocatedMovementBudget=sm;t.UnusedMovementBudget=Math.Max(0,totalM-sm);
         return budgets;
