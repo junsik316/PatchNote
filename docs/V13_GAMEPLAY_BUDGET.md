@@ -35,3 +35,13 @@
 ### 사전 가지치기 및 진단 보강
 - 역할별 제약을 완화한 전체 수용량과 공동 수용량을 먼저 검사한다. 완화된 문제에서도 불가능하면 GlobalBudgetInfeasible(시도 0회, 분배 0회)로 종료한다. 이는 현재 총량 및 명시된 예외 정책을 고정했을 때의 판정이다.
 - 결과에 전체 완화 수용량 및 FailureLevel(-1 성공, 5 실패)을 추가했다. 중복 후보가 마지막 실패 원인을 덮지 않으며, 모든 후보는 trace에 기록한다. EliteFixture는 최대 차수 Area를 명시적 특수 노드로 지정하는 테스트용 예외 정책을 사용한다. 생산 정책은 변경하지 않았다.
+
+## V13.4 — 전투 총량 보존 / 이동 최소 사용 (신규 Plan 계약)
+- 총량 B=PerArea*N0*(N/N0)^p 유지. 선형 실험 정책 p=1. 전투 총량은 보존하고 이동 총량은 최대 사용량으로 해석한다. 기존 초기 Allocate API 계약은 변경하지 않는다.
+- 역할 선정 후 이동 최소량 = TotalMovement/AreaCount * 역할별 MovementFactor. 이 값만 예약하고 잔여량은 폐기한다. CenterCombatMinimumFactor는 전체 전투 예산 밀도에 대한 중심 최소량 계수다(기존 절대 CenterCombatMinimum 대체). 실제 수치는 호출자 정책이며 테스트 값은 Normal=1, Combat=.2, Rest=.1, Special=.5, 중심 전투 최소 계수 1.25.
+- 전투 가중치 = CenterWeight^roleScore * (1+StructuralWeight*(degree/maxDegree)^CombatConcentration), roleScore=Rest:-1, Normal:0, Combat:1, Special:2. Terminal은 0. 선호 상한은 NormalCombatLimit, RestCombatLimit, CenterCombatPreferredLimit, SpecialCombatPreferredLimit. 이 상한은 초과 가능하지만 CombatReference 및 예약된 이동량과 CombinedDifficultyLimit로부터 계산한 절대 상한은 유지한다.
+- 중심 최소량 예약 후, 선호 상한까지 가중 water-filling. 남은 전투 예산은 같은 가중치와 남은 절대 수용량으로 한 번 더 분배. 절대 수용량 부족이면 실패/제한적 역할 재탐색. 이동 분배와 공동 복구는 제거. 후보당 최대 2회 분배 호출(0 예산은 0회). Level 1은 이제 선호 상한 초과 잔여 분배를 뜻한다.
+- 사전 가지치기는 전체 전투 수용량만 강제한다. 이동 총량 자체의 초과는 실패가 아니다. 기존 GlobalMovementCapacity/GlobalJointMovementCapacity는 참고용 완화 수용량, JointRetried 및 후보 JointMovementCapacity는 이전 CSV 호환용(미사용). 실제 이동 최소량의 상한 및 총량 위반은 MovementCapacity.
+- CombatRole 실패 시 완충 대안 슬롯을 건너뛰고 SkippedRecoverySlots에 기록한다. 기존 최대 시도 제한 유지.
+- 사례/시도 CSV에 이동 사용/폐기량, 전투 1차/잔여량, 선호 상한 초과 지표 추가. 노드 CSV(v13-gameplay-plan-nodes.csv)에 역할/차수/예산/인접 ID 기록. 실패 사례는 최종 노드 계획 없음. 동일 메뉴의 이전 CSV 파일을 덮어쓰므로 기준 데이터 보관 필요.
+- 테스트 수치, 절대 상한 유지, 이동 최소량 함수는 현재 독립 기능의 실험 계약이다. 생산 밸런스 및 물리 발판 생성 연결은 미확정. Unity 실행 검증은 별도로 필요.
