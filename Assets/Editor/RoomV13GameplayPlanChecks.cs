@@ -15,15 +15,19 @@ public static class RoomV13GameplayPlanChecks
             CombatReference=100,MovementReference=100,HubMovementLimit=5,
             RestCombatLimit=5,RestMovementLimit=5,CombinedDifficultyLimit=1},
         CombatPerArea=c,MovementPerArea=m,CombatExponent=1,MovementExponent=1,ReferenceAreaCount=10,
-        CenterDensity=density,CenterCombatMinimum=20,NormalCombatLimit=45,CenterWeight=4,StructuralWeight=1,
+        CenterDensity=density,CenterCombatMinimumFactor=1.25,NormalCombatLimit=45,CenterWeight=4,StructuralWeight=1,
+        CenterCombatPreferredLimit=80,SpecialCombatPreferredLimit=100,
+        NormalMovementFactor=1,CenterMovementFactor=.2,RestMovementFactor=.1,SpecialMovementFactor=.5,
         CenterCountTolerance=1,MaxAttempts=8,PreferRest=true,RequireRest=false,RequireSeparatedCenters=true};
 
     [MenuItem("PatchNote/Diagnostics/Run v13 gameplay plan batch")]
     public static void Run()
     {
         Boundaries();
-        var csv=new StringBuilder("fixture,topology,doors,areas,seed,combat,movement,status,successLevel,failureLevel,attempts,distributionPasses,lastFailure,hitLimit,globalCombatCapacity,globalMovementCapacity,globalJointMovementCapacity,ms\n");
-        var trace=new StringBuilder("fixture,topology,doors,areas,seed,attempt,level,requestedCenters,actualCenters,restCount,adjacentCenters,centersWithoutRest,initialFailure,finalFailure,jointRetried,success,combatCapacity,movementCapacity,jointMovementCapacity,distributionPasses,ms\n");
+        var csv=new StringBuilder("fixture,topology,doors,areas,seed,combat,movement,status,successLevel,failureLevel,attempts,distributionPasses,lastFailure,hitLimit,globalCombatCapacity,globalMovementCapacity,globalJointMovementCapacity,ms,requiredMovement,allocatedMovement,unusedMovement,movementUtilization,primaryCombat,redistributedCombat,combatOverflowRatio,preferredCapExceededNodes,maxPreferredCapExcess,restCombatOverflow,skippedRecoverySlots\n");
+        var trace=new StringBuilder("fixture,topology,doors,areas,seed,attempt,level,requestedCenters,actualCenters,restCount,adjacentCenters,centersWithoutRest,initialFailure,finalFailure,jointRetried,success,combatCapacity,movementCapacity,jointMovementCapacity,distributionPasses,ms,requiredMovement,allocatedMovement,unusedMovement,primaryCombat,redistributedCombat,preferredCapExceededNodes,maxPreferredCapExcess,restCombatOverflow\n");
+        var nodes=new StringBuilder("fixture,topology,doors,areas,seed,nodeId,nodeType,degree,role,combat,movement,adjacentNodeIds\n");
+        int overflowCases=0,discardCases=0,skipped=0;double discarded=0,redistributed=0;
         var counts=new Dictionary<RoomV13PlanStatus,int>();
         var failureCounts=new Dictionary<RoomV13FailureStage,int>();
         var hist=new int[9];var timings=new List<double>();int total=0,slow=0;
@@ -49,7 +53,7 @@ public static class RoomV13GameplayPlanChecks
                     var r=RoomV13GameplayPlanner.Plan(g,p,special,ex);
                     Check(g,p,r,ex);
                     Require(r.Attempts<=p.MaxAttempts&&r.Trace.Count==r.Attempts,"Attempt bound");
-                    Require(r.DistributionPasses<=4*r.Attempts,"Distribution bound");
+                    Require(r.DistributionPasses<=2*r.Attempts,"Distribution bound");
                     if(r.Status==RoomV13PlanStatus.Success)
                     {
                         var repeat=RoomV13GameplayPlanner.Plan(g,p,special,ex);
@@ -63,7 +67,30 @@ public static class RoomV13GameplayPlanChecks
                         .Append(r.Status).Append(',').Append(r.SuccessLevel).Append(',').Append(r.FailureLevel).Append(',').Append(r.Attempts).Append(',')
                         .Append(r.DistributionPasses).Append(',').Append(r.LastFailure).Append(',').Append(r.HitAttemptLimit)
                         .Append(',').Append(F(r.GlobalCombatCapacity)).Append(',').Append(F(r.GlobalMovementCapacity)).Append(',')
-                        .Append(F(r.GlobalJointMovementCapacity)).Append(',').Append(F(r.ElapsedMs)).AppendLine();
+                        .Append(F(r.GlobalJointMovementCapacity)).Append(',').Append(F(r.ElapsedMs)).Append(',')
+                        .Append(F(r.RequiredMovementBudget)).Append(',').Append(F(r.AllocatedMovementBudget)).Append(',')
+                        .Append(F(r.UnusedMovementBudget)).Append(',').Append(F(r.MovementUtilization)).Append(',')
+                        .Append(F(r.PrimaryCombatBudget)).Append(',').Append(F(r.RedistributedCombatBudget)).Append(',')
+                        .Append(F(r.CombatOverflowRatio)).Append(',').Append(r.PreferredCapExceededNodes).Append(',')
+                        .Append(F(r.MaxPreferredCapExcess)).Append(',').Append(F(r.RestCombatOverflow)).Append(',')
+                        .Append(r.SkippedRecoverySlots).AppendLine();
+                    if(r.Status==RoomV13PlanStatus.Success)
+                    {
+                        if(r.RedistributedCombatBudget>0)overflowCases++;
+                        if(r.UnusedMovementBudget>0)discardCases++;
+                        discarded+=r.UnusedMovementBudget;redistributed+=r.RedistributedCombatBudget;
+                        var adjacency=new List<int>[g.Nodes.Count];
+                        for(int i=0;i<adjacency.Length;i++)adjacency[i]=new List<int>();
+                        foreach(var edge in g.Edges){adjacency[edge.A].Add(edge.B);adjacency[edge.B].Add(edge.A);}
+                        foreach(var node in g.Nodes)
+                        {
+                            var budget=r.Budgets[node.Id];
+                            nodes.Append(prefix).Append(node.Id).Append(',').Append(node.Type).Append(',').Append(node.Degree)
+                                .Append(',').Append(r.Roles[node.Id]).Append(',').Append(F(budget.CombatBudget)).Append(',')
+                                .Append(F(budget.MovementBudget)).Append(',').Append(string.Join(";",adjacency[node.Id])).AppendLine();
+                        }
+                    }
+                    skipped+=r.SkippedRecoverySlots;
                     foreach(var a in r.Trace)
                     {
                         trace.Append(prefix).Append(a.Attempt).Append(',').Append(a.RecoveryLevel).Append(',')
@@ -71,7 +98,11 @@ public static class RoomV13GameplayPlanChecks
                             .Append(a.AdjacentCenters).Append(',').Append(a.CentersWithoutRest).Append(',')
                             .Append(a.InitialFailure).Append(',').Append(a.FinalFailure).Append(',').Append(a.JointRetried).Append(',')
                             .Append(a.Success).Append(',').Append(F(a.CombatCapacity)).Append(',').Append(F(a.MovementCapacity)).Append(',')
-                            .Append(F(a.JointMovementCapacity)).Append(',').Append(a.DistributionPasses).Append(',').Append(F(a.ElapsedMs)).AppendLine();
+                            .Append(F(a.JointMovementCapacity)).Append(',').Append(a.DistributionPasses).Append(',').Append(F(a.ElapsedMs)).Append(',')
+                            .Append(F(a.RequiredMovementBudget)).Append(',').Append(F(a.AllocatedMovementBudget)).Append(',')
+                            .Append(F(a.UnusedMovementBudget)).Append(',').Append(F(a.PrimaryCombatBudget)).Append(',')
+                            .Append(F(a.RedistributedCombatBudget)).Append(',').Append(a.PreferredCapExceededNodes).Append(',')
+                            .Append(F(a.MaxPreferredCapExcess)).Append(',').Append(F(a.RestCombatOverflow)).AppendLine();
                         if(a.InitialFailure!=RoomV13FailureStage.None)
                             failureCounts[a.InitialFailure]=failureCounts.TryGetValue(a.InitialFailure,out int old)?old+1:1;
                     }
@@ -85,12 +116,16 @@ public static class RoomV13GameplayPlanChecks
         string dir=Path.Combine("Library","PatchNote");Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir,"v13-gameplay-plan-cases.csv"),csv.ToString());
         File.WriteAllText(Path.Combine(dir,"v13-gameplay-plan-attempts.csv"),trace.ToString());
-        var report=new StringBuilder("[V13GameplayPlan] cases="+total+" avgMs="+F(sum/total)+
+        File.WriteAllText(Path.Combine(dir,"v13-gameplay-plan-nodes.csv"),nodes.ToString());
+        var report=new StringBuilder("[V13GameplayPlan V13.4] cases="+total+" avgMs="+F(sum/total)+
             " p95Ms="+F(timings[(int)Math.Ceiling(.95*total)-1])+" maxMs="+F(timings[total-1])+
             " attempts>3="+slow+" (diagnostic threshold only)");
         foreach(var pair in counts)report.Append("\n").Append(pair.Key).Append('=').Append(pair.Value);
         report.Append("\nAttempt histogram: ");for(int i=0;i<hist.Length;i++)report.Append(i).Append(':').Append(hist[i]).Append(' ');
         foreach(var pair in failureCounts)report.Append("\nInitial failure ").Append(pair.Key).Append('=').Append(pair.Value);
+        report.Append("\nOverflow cases=").Append(overflowCases).Append(" redistributed=").Append(F(redistributed))
+            .Append(" movementDiscardCases=").Append(discardCases).Append(" discarded=").Append(F(discarded))
+            .Append(" skippedRecoverySlots=").Append(skipped);
         report.Append("\nCSV: ").Append(Path.GetFullPath(dir));
         Debug.Log(report.ToString());
     }
@@ -104,20 +139,45 @@ public static class RoomV13GameplayPlanChecks
         int centers=0;foreach(var role in r.Roles)if(role==RoomV13GameplayRole.Combat)centers++;
         Require(centers==1,"Center count");
 
-        // Two adjacent Areas, one center, no rest. Initial equal combat
-        // distribution cannot fit movement, but joint redistribution can.
+        // Previous two-node Hard case: keep the rest and discard unused movement.
         var two=RoomV12GraphGenerator.Generate(RoomTopologyType.Separate,2,2,123);
-        p=Policy(50,50,.5);p.PreferRest=false;p.CenterCombatMinimum=0;p.NormalCombatLimit=100;
-        p.CenterWeight=1;p.StructuralWeight=0;p.Distribution.HubMovementLimit=0;
+        p=Policy(16,10,.5);p.RequireRest=true;
         r=RoomV13GameplayPlanner.Plan(two,p);Check(two,p,r);
-        Require(r.Status==RoomV13PlanStatus.Success&&r.SuccessLevel==1&&r.Trace[0].JointRetried,"Joint repair");
+        Require(r.Status==RoomV13PlanStatus.Success&&r.Attempts==1,"Keep rest on two-area room");
+        Require(r.Trace[0].RestCount==1&&Math.Abs(r.AllocatedMovementBudget-3)<1e-8&&
+            Math.Abs(r.UnusedMovementBudget-17)<1e-8,"Movement minimum and discard");
+
+        // Preferred limits sum to 30; distribute the remaining 90 with
+        // unchanged relative weights and respect hard reference/combined caps.
+        p=Policy(60,0,.5);p.RequireRest=true;p.CenterCombatMinimumFactor=0;
+        p.CenterCombatPreferredLimit=25;p.StructuralWeight=0;
+        r=RoomV13GameplayPlanner.Plan(two,p);Check(two,p,r);
+        Require(r.Status==RoomV13PlanStatus.Success&&r.Attempts==1&&r.SuccessLevel==1,"Overflow success");
+        Require(Math.Abs(r.PrimaryCombatBudget-30)<1e-8&&Math.Abs(r.RedistributedCombatBudget-90)<1e-8&&
+            r.PreferredCapExceededNodes==2&&r.RestCombatOverflow>0,"Overflow diagnostics");
+
+        // With free hard headroom, overflow ratios match the same weights.
+        p=Policy(25,0,.5);p.RequireRest=true;p.CenterCombatMinimumFactor=0;
+        p.CenterCombatPreferredLimit=25;p.StructuralWeight=0;
+        r=RoomV13GameplayPlanner.Plan(two,p);Check(two,p,r);
+        Require(r.Status==RoomV13PlanStatus.Success,"Weighted overflow");
+        double center=0,rest=0;
+        for(int i=0;i<r.Roles.Length;i++)
+        {if(r.Roles[i]==RoomV13GameplayRole.Combat)center=r.Budgets[i].CombatBudget;
+         if(r.Roles[i]==RoomV13GameplayRole.Rest)rest=r.Budgets[i].CombatBudget;}
+        Require(Math.Abs((center-25)/(rest-5)-16)<1e-7,"Same weight ratio");
 
         p=Policy(1000,1000,.5);p.MaxAttempts=1;
         r=RoomV13GameplayPlanner.Plan(two,p);
         Require(r.Status==RoomV13PlanStatus.GlobalBudgetInfeasible&&r.Attempts==0&&r.LastFailure==RoomV13FailureStage.CombatCapacity,"Global prune");
 
-        // Globally possible but the selected center/rest caps are too tight.
-        p=Policy(30,70,.5);p.MaxAttempts=1;
+        // Movement allowance can exceed all capacity if minima are zero.
+        p=Policy(20,1000,.5);p.NormalMovementFactor=0;p.CenterMovementFactor=0;p.RestMovementFactor=0;
+        r=RoomV13GameplayPlanner.Plan(two,p);Check(two,p,r);
+        Require(r.Status==RoomV13PlanStatus.Success&&r.AllocatedMovementBudget==0&&r.UnusedMovementBudget==2000,"Large unused allowance");
+
+        // Actual minima, unlike unused allowance, remain hard.
+        p=Policy(30,70,.5);p.MaxAttempts=1;p.CenterMovementFactor=1;
         r=RoomV13GameplayPlanner.Plan(two,p);
         Require(r.Status==RoomV13PlanStatus.SearchLimitExceeded&&r.Attempts==1&&r.HitAttemptLimit&&r.Budgets.Length==0,"Hard cutoff");
         Require(r.Trace[0].FinalFailure==RoomV13FailureStage.MovementCapacity,"Failure stage");
@@ -156,15 +216,24 @@ public static class RoomV13GameplayPlanChecks
                 Require(role==RoomV13GameplayRole.Terminal&&b.CombatBudget==0&&b.MovementBudget==0,"Terminal");
             else Require(role!=RoomV13GameplayRole.Terminal,"Area role");
             if(role==RoomV13GameplayRole.Combat)
-                Require(b.CombatBudget+1e-8>=p.CenterCombatMinimum&&b.MovementBudget<=d.HubMovementLimit+1e-8,"Center caps");
+                Require(b.CombatBudget+1e-8>=r.TotalCombat/r.AreaCount*p.CenterCombatMinimumFactor&&b.MovementBudget<=d.HubMovementLimit+1e-8,"Center caps");
             if(role==RoomV13GameplayRole.Special)
-                Require(b.CombatBudget+1e-8>=p.CenterCombatMinimum&&b.MovementBudget<=ex.HubMovementLimit+1e-8,"Special caps");
+                Require(b.CombatBudget+1e-8>=r.TotalCombat/r.AreaCount*p.CenterCombatMinimumFactor&&b.MovementBudget<=ex.HubMovementLimit+1e-8,"Special caps");
             if(role==RoomV13GameplayRole.Rest)
-                Require(b.CombatBudget<=d.RestCombatLimit+1e-8&&b.MovementBudget<=d.RestMovementLimit+1e-8,"Rest caps");
-            if(role==RoomV13GameplayRole.Normal)Require(b.CombatBudget<=p.NormalCombatLimit+1e-8,"Normal cap");
+                Require(b.MovementBudget<=d.RestMovementLimit+1e-8,"Rest movement cap");
+            if(role!=RoomV13GameplayRole.Terminal)
+            {
+                double factor=role==RoomV13GameplayRole.Rest?p.RestMovementFactor:
+                    role==RoomV13GameplayRole.Combat?p.CenterMovementFactor:
+                    role==RoomV13GameplayRole.Special?p.SpecialMovementFactor:p.NormalMovementFactor;
+                Require(Math.Abs(b.MovementBudget-r.TotalMovement/r.AreaCount*factor)<1e-7,"Movement minimum");
+            }
             c+=b.CombatBudget;m+=b.MovementBudget;
         }
-        Require(Math.Abs(c-r.TotalCombat)<1e-7&&Math.Abs(m-r.TotalMovement)<1e-7,"Budget conservation");
+        Require(Math.Abs(c-r.TotalCombat)<1e-7&&m<=r.TotalMovement+1e-7,"Combat conservation and movement ceiling");
+        Require(Math.Abs(m-r.RequiredMovementBudget)<1e-7&&Math.Abs(m-r.AllocatedMovementBudget)<1e-7&&
+            Math.Abs(m+r.UnusedMovementBudget-r.TotalMovement)<1e-7,"Movement accounting");
+        Require(Math.Abs(r.PrimaryCombatBudget+r.RedistributedCombatBudget-c)<1e-7,"Combat accounting");
     }
 
     static string F(double x)=>x.ToString("G17",CultureInfo.InvariantCulture);
