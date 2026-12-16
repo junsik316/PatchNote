@@ -1,0 +1,395 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Text;
+
+// V13.3: room policy -> roles -> bounded numerical allocation.
+// Graph is read-only. Legacy terrain budgets and physical generation are not touched.
+[Serializable]
+public sealed class RoomV13RoomBudgetPolicy
+{
+    public RoomV13BudgetProfile Distribution;
+    // B = PerArea * ReferenceAreaCount * (N / ReferenceAreaCount)^Exponent.
+    public double CombatPerArea, MovementPerArea, CombatExponent, MovementExponent;
+    public int ReferenceAreaCount;
+    public double CenterDensity, CenterCombatMinimum, NormalCombatLimit;
+    public double CenterWeight, StructuralWeight;
+    public int CenterCountTolerance, MaxAttempts;
+    public bool PreferRest, RequireRest, RequireSeparatedCenters;
+}
+
+[Serializable]
+public sealed class RoomV13RoomBudgetPolicies
+{
+    public RoomV13RoomBudgetPolicy Start, Common, Hard, Elite, Reward, Boss;
+    public RoomV13RoomBudgetPolicy Select(MapTree.NodeType type,bool isStart)
+    {
+        RoomV13RoomBudgetPolicy p;
+        if(isStart)p=Start;
+        else switch(type)
+        {
+            case MapTree.NodeType.common:p=Common;break;
+            case MapTree.NodeType.hard:p=Hard;break;
+            case MapTree.NodeType.elite:p=Elite;break;
+            case MapTree.NodeType.reward:p=Reward;break;
+            case MapTree.NodeType.boss:p=Boss;break;
+            default:throw new ArgumentOutOfRangeException(nameof(type));
+        }
+        if(p==null)throw new ArgumentException("Room policy not configured.");
+        return p;
+    }
+}
+
+public enum RoomV13GameplayRole { Terminal, Normal, Combat, Rest, Special }
+public enum RoomV13PlanStatus { Success, NoEligibleNodes, SearchLimitExceeded, CandidateExhausted, NumericalFailure }
+public enum RoomV13FailureStage
+{
+    None, CombatRole, RestRole, DuplicateCandidate, CombatCapacity, MovementCapacity,
+    JointCapacity, CombatDistribution, MovementDistribution, Validation
+}
+
+public sealed class RoomV13PlanAttempt
+{
+    public int Attempt, RecoveryLevel, RequestedCenters, ActualCenters, RestCount, DistributionPasses;
+    public int AdjacentCenters, CentersWithoutRest;
+    public RoomV13FailureStage InitialFailure, FinalFailure;
+    public bool JointRetried, Success;
+    public double CombatCapacity, MovementCapacity, JointMovementCapacity;
+    public double ElapsedMs;
+}
+
+public sealed class RoomV13GameplayPlan
+{
+    public RoomV13PlanStatus Status;
+    public double TotalCombat, TotalMovement, ElapsedMs;
+    public int AreaCount, TargetCenters, Attempts, DistributionPasses;
+    // -1 = no success; 0=normal, 1=joint redistribution, 2=rest reselection,
+    // 3=combat reselection, 4=count adjustment.
+    public int SuccessLevel=-1;
+    public RoomV13FailureStage LastFailure;
+    public bool HitAttemptLimit;
+    public RoomV13GameplayRole[] Roles=new RoomV13GameplayRole[0];
+    public RoomV13NodeBudget[] Budgets=new RoomV13NodeBudget[0];
+    public readonly List<RoomV13PlanAttempt> Trace=new List<RoomV13PlanAttempt>();
+}
+
+public static class RoomV13GameplayPlanner
+{
+    static bool Finite(double x)=>!double.IsNaN(x)&&!double.IsInfinity(x);
+    static bool Nonnegative(double x)=>Finite(x)&&x>=0;
+    static bool Positive(double x)=>Finite(x)&&x>0;
+    static bool Close(double a,double b)=>Math.Abs(a-b)<=1e-9*Math.Max(Math.Abs(a),Math.Abs(b));
+    static bool Exceeds(double a,double b)=>a>b&&!Close(a,b);
+    static double Sum(double[] a){double s=0;foreach(double x in a)s+=x;return s;}
+    static double Total(double per,int n,int reference,double exponent)
+        =>n==0||per==0?0:per*reference*Math.Pow((double)n/reference,exponent);
+
+    static void Validate(RoomV13RoomBudgetPolicy p)
+    {
+        if(p==null)throw new ArgumentNullException(nameof(p));
+        RoomV13BudgetAllocator.ValidateProfile(p.Distribution);
+        if(!Nonnegative(p.CombatPerArea)||!Nonnegative(p.MovementPerArea)||
+            !Positive(p.CombatExponent)||!Positive(p.MovementExponent)||p.ReferenceAreaCount<1||
+            !Nonnegative(p.CenterDensity)||p.CenterDensity>1||!Nonnegative(p.CenterCombatMinimum)||
+            !Nonnegative(p.NormalCombatLimit)||!Positive(p.CenterWeight)||p.CenterWeight<1||
+            !Nonnegative(p.StructuralWeight)||p.CenterCountTolerance<0||
+            p.MaxAttempts<1||p.MaxAttempts>64||p.RequireRest&&!p.PreferRest)
+            throw new ArgumentException("Invalid gameplay planning policy.",nameof(p));
+    }
+
+    // Stable tie breaker, independent of global Unity/System random state.
+    static uint Rank(int seed,int id,int variant)
+    {
+        unchecked
+        {
+            uint x=(uint)seed^((uint)id*0x9e3779b9u)^((uint)variant*0x85ebca6bu);
+            x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;return x^(x>>16);
+        }
+    }
+
+    public static RoomV13GameplayPlan Plan(RoomV12Graph graph,RoomV13RoomBudgetPolicy policy,
+        ISet<int> exceptionNodes=null,RoomV13BudgetException exceptionPolicy=null)
+    {
+        if(graph==null)throw new ArgumentNullException(nameof(graph));
+        Validate(policy);
+        var timer=Stopwatch.StartNew();
+        var p=policy.Distribution;
+        int n=graph.Nodes.Count;
+        var area=new List<int>();
+        var adjacent=new List<int>[n];
+        var special=new bool[n];
+        for(int i=0;i<n;i++)
+        {
+            adjacent[i]=new List<int>();
+            if(graph.Nodes[i].Type==RoomV12NodeType.Area)area.Add(i);
+        }
+        foreach(var e in graph.Edges){adjacent[e.A].Add(e.B);adjacent[e.B].Add(e.A);}
+        int forced=0;
+        if(exceptionNodes!=null&&exceptionNodes.Count>0)
+        {
+            if(exceptionPolicy==null||!Positive(exceptionPolicy.CombinedDifficultyLimit)||
+                !Nonnegative(exceptionPolicy.HubMovementLimit)||
+                exceptionPolicy.CombinedDifficultyLimit<p.CombinedDifficultyLimit||
+                exceptionPolicy.HubMovementLimit<p.HubMovementLimit)
+                throw new ArgumentException("Invalid explicit exception policy.");
+            foreach(int id in exceptionNodes)
+            {
+                if(id<0||id>=n||graph.Nodes[id].Type!=RoomV12NodeType.Area)
+                    throw new ArgumentException("Exception must be an Area.");
+                special[id]=true;forced++;
+            }
+        }
+        var result=new RoomV13GameplayPlan{AreaCount=area.Count};
+        result.TotalCombat=Total(policy.CombatPerArea,area.Count,policy.ReferenceAreaCount,policy.CombatExponent);
+        result.TotalMovement=Total(policy.MovementPerArea,area.Count,policy.ReferenceAreaCount,policy.MovementExponent);
+        if(!Nonnegative(result.TotalCombat)||!Nonnegative(result.TotalMovement))
+            throw new ArgumentException("Computed room budget is not finite.");
+        // Explicit exceptional centers take precedence over target density.
+        int target=result.TotalCombat==0?0:(int)Math.Round(area.Count*policy.CenterDensity,MidpointRounding.AwayFromZero);
+        target=Math.Max(forced,target);
+        result.TargetCenters=target;
+        int min=(int)Math.Max(forced,(long)target-policy.CenterCountTolerance);
+        int max=(int)Math.Min(area.Count,(long)target+policy.CenterCountTolerance);
+        if(result.TotalCombat==0)max=target;
+        if(area.Count==0)
+        {
+            result.Status=RoomV13PlanStatus.Success;
+            result.Roles=new RoomV13GameplayRole[n];result.Budgets=new RoomV13NodeBudget[n];
+            for(int i=0;i<n;i++)result.Budgets[i]=new RoomV13NodeBudget{NodeId=i};
+            result.SuccessLevel=0;result.ElapsedMs=timer.Elapsed.TotalMilliseconds;return result;
+        }
+
+        // Fixed, finite candidate schedule. Count every generated candidate,
+        // even if rejected before numerical allocation or duplicate.
+        var seen=new HashSet<string>();
+        int countOffset=1, countSign=-1;
+        for(int attempt=0;attempt<policy.MaxAttempts;attempt++)
+        {
+            int k=target,level=0,hubVariant=0,restVariant=0;
+            bool dropOptionalRest=false;
+            if(attempt==1){level=2;restVariant=1;}
+            else if(attempt==2){level=2;restVariant=2;dropOptionalRest=!policy.RequireRest;}
+            else if(attempt==3||attempt==4){level=3;hubVariant=attempt-2;restVariant=hubVariant;}
+            else if(attempt>=5)
+            {
+                level=4;
+                bool found=false;
+                while(countOffset<=Math.Max(target-min,max-target))
+                {
+                    long next=(long)target+countSign*countOffset;
+                    if(countSign==1){countSign=-1;countOffset++;}else countSign=1;
+                    if(next>=min&&next<=max){k=(int)next;found=true;break;}
+                }
+                if(!found)break;
+            }
+            var local=Stopwatch.StartNew();
+            var trace=new RoomV13PlanAttempt{Attempt=attempt+1,RecoveryLevel=level,RequestedCenters=k};
+            result.Trace.Add(trace);result.Attempts++;
+            var roles=SelectRoles(graph,area,adjacent,special,policy,k,hubVariant,restVariant,dropOptionalRest,trace);
+            if(trace.FinalFailure==RoomV13FailureStage.None)
+            {
+                var key=new StringBuilder(n);
+                foreach(var role in roles)key.Append((char)('0'+(int)role));
+                if(!seen.Add(key.ToString()))trace.FinalFailure=RoomV13FailureStage.DuplicateCandidate;
+                else
+                {
+                    var budgets=Allocate(roles,graph,policy,exceptionPolicy,result.TotalCombat,result.TotalMovement,trace);
+                    if(budgets!=null)
+                    {
+                        result.Roles=roles;result.Budgets=budgets;trace.Success=true;
+                        result.Status=RoomV13PlanStatus.Success;
+                        result.SuccessLevel=Math.Max(level,trace.JointRetried?1:0);
+                    }
+                }
+            }
+            if(trace.InitialFailure==RoomV13FailureStage.None)trace.InitialFailure=trace.FinalFailure;
+            trace.ElapsedMs=local.Elapsed.TotalMilliseconds;
+            result.DistributionPasses+=trace.DistributionPasses;
+            if(trace.Success){result.ElapsedMs=timer.Elapsed.TotalMilliseconds;return result;}
+            result.LastFailure=trace.FinalFailure;
+            // Numerical failure is not a topology search problem.
+            if(trace.FinalFailure==RoomV13FailureStage.Validation||
+                trace.FinalFailure==RoomV13FailureStage.CombatDistribution||
+                trace.FinalFailure==RoomV13FailureStage.MovementDistribution)
+            {
+                result.Status=RoomV13PlanStatus.NumericalFailure;
+                result.ElapsedMs=timer.Elapsed.TotalMilliseconds;return result;
+            }
+        }
+        result.HitAttemptLimit=result.Attempts>=policy.MaxAttempts;
+        result.Status=result.HitAttemptLimit?RoomV13PlanStatus.SearchLimitExceeded:RoomV13PlanStatus.CandidateExhausted;
+        result.ElapsedMs=timer.Elapsed.TotalMilliseconds;return result;
+    }
+
+    static bool Center(RoomV13GameplayRole r)=>r==RoomV13GameplayRole.Combat||r==RoomV13GameplayRole.Special;
+
+    // O(V log V+E) per candidate. No all-pairs distance matrix or unbounded search.
+    // First pass prefers hubs and forbids adjacent centers; if allowed, second
+    // pass admits adjacent centers only when the requested count needs them.
+    static RoomV13GameplayRole[] SelectRoles(RoomV12Graph g,List<int> area,List<int>[] adj,bool[] special,
+        RoomV13RoomBudgetPolicy p,int k,int hv,int rv,bool dropRest,RoomV13PlanAttempt t)
+    {
+        var roles=new RoomV13GameplayRole[g.Nodes.Count];
+        var near=new bool[roles.Length];
+        int selected=0;
+        foreach(int i in area)
+        {
+            roles[i]=special[i]?RoomV13GameplayRole.Special:RoomV13GameplayRole.Normal;
+            if(special[i]){selected++;foreach(int j in adj[i])near[j]=true;}
+        }
+        var order=new List<int>(area);
+        order.Sort((a,b)=>{
+            int da=g.Nodes[a].Degree,db=g.Nodes[b].Degree;
+            // Alternate candidates vary priority inside the same hub class,
+            // not the graph or the prescribed number of centers.
+            int cmp=(db>=p.Distribution.HubDegreeThreshold).CompareTo(da>=p.Distribution.HubDegreeThreshold);
+            if(cmp==0&&hv==0)cmp=db.CompareTo(da);
+            if(cmp==0)cmp=Rank(g.Seed,a,hv).CompareTo(Rank(g.Seed,b,hv));
+            return cmp!=0?cmp:a.CompareTo(b);
+        });
+        for(int pass=0;pass<(p.RequireSeparatedCenters?1:2)&&selected<k;pass++)
+            foreach(int i in order)
+            {
+                if(selected>=k)break;
+                if(Center(roles[i])||(pass==0&&near[i]))continue;
+                roles[i]=RoomV13GameplayRole.Combat;selected++;
+                foreach(int j in adj[i])near[j]=true;
+            }
+        t.ActualCenters=selected;
+        foreach(var e in g.Edges)if(Center(roles[e.A])&&Center(roles[e.B]))t.AdjacentCenters++;
+        if(selected!=k||(p.RequireSeparatedCenters&&t.AdjacentCenters>0))
+        {t.FinalFailure=RoomV13FailureStage.CombatRole;return roles;}
+
+        if(p.PreferRest&&!dropRest)
+        {
+            // One adjacent rest per uncovered center; share a rest when possible.
+            // Coverage priority is computed once, then scanned over adjacency.
+            var coverage=new int[roles.Length];
+            foreach(int i in area)if(roles[i]==RoomV13GameplayRole.Normal)
+                foreach(int j in adj[i])if(Center(roles[j]))coverage[i]++;
+            foreach(int i in order)
+            {
+                if(!Center(roles[i]))continue;
+                int best=-1;bool covered=false;
+                foreach(int j in adj[i])
+                {
+                    if(roles[j]==RoomV13GameplayRole.Rest){covered=true;break;}
+                    if(roles[j]!=RoomV13GameplayRole.Normal)continue;
+                    if(best<0||coverage[j]>coverage[best]||
+                        (coverage[j]==coverage[best]&&(Rank(g.Seed,j,rv)<Rank(g.Seed,best,rv)||
+                        (Rank(g.Seed,j,rv)==Rank(g.Seed,best,rv)&&j<best))))best=j;
+                }
+                if(!covered&&best>=0){roles[best]=RoomV13GameplayRole.Rest;t.RestCount++;}
+            }
+        }
+        foreach(int i in area)if(Center(roles[i]))
+        {
+            bool covered=false;foreach(int j in adj[i])if(roles[j]==RoomV13GameplayRole.Rest){covered=true;break;}
+            if(!covered)t.CentersWithoutRest++;
+        }
+        if(p.RequireRest&&t.CentersWithoutRest>0)t.FinalFailure=RoomV13FailureStage.RestRole;
+        return roles;
+    }
+
+    // Reserve center minima; exact joint-capacity precheck for the linear model.
+    // If normal distribution fails, fill combat headroom that costs no movement
+    // first, then the remaining combat. This maximizes movement capacity in one
+    // bounded repair, not a repeated random numerical search.
+    static RoomV13NodeBudget[] Allocate(RoomV13GameplayRole[] roles,RoomV12Graph g,
+        RoomV13RoomBudgetPolicy policy,RoomV13BudgetException ex,double totalC,double totalM,RoomV13PlanAttempt t)
+    {
+        var p=policy.Distribution;int n=roles.Length,maxDegree=1;
+        foreach(var node in g.Nodes)if(node.Type==RoomV12NodeType.Area)maxDegree=Math.Max(maxDegree,node.Degree);
+        var low=new double[n];var a=new double[n];var b=new double[n];var free=new double[n];
+        var limit=new double[n];var cw=new double[n];
+        for(int i=0;i<n;i++)
+        {
+            var role=roles[i];if(role==RoomV13GameplayRole.Terminal)continue;
+            limit[i]=role==RoomV13GameplayRole.Special?ex.CombinedDifficultyLimit:p.CombinedDifficultyLimit;
+            double capC=Math.Min(1,limit[i]),capM=Math.Min(1,limit[i]);
+            if(role==RoomV13GameplayRole.Normal)capC=Math.Min(capC,policy.NormalCombatLimit/p.CombatReference);
+            if(role==RoomV13GameplayRole.Rest)
+            {
+                capC=Math.Min(capC,p.RestCombatLimit/p.CombatReference);
+                capM=Math.Min(capM,p.RestMovementLimit/p.MovementReference);
+            }
+            if(Center(role))
+            {
+                low[i]=policy.CenterCombatMinimum/p.CombatReference;
+                capM=Math.Min(capM,(role==RoomV13GameplayRole.Special?ex.HubMovementLimit:p.HubMovementLimit)/p.MovementReference);
+            }
+            if(Exceeds(low[i],capC)){t.FinalFailure=RoomV13FailureStage.CombatCapacity;return null;}
+            low[i]=Math.Min(low[i],capC);
+            a[i]=Math.Max(0,capC-low[i]);limit[i]=Math.Max(0,limit[i]-low[i]);
+            b[i]=Math.Min(capM,limit[i]);
+            free[i]=Math.Min(a[i],Math.Max(0,limit[i]-b[i]));
+            cw[i]=(1+policy.StructuralWeight*Math.Pow((double)Math.Max(1,g.Nodes[i].Degree)/maxDegree,p.CombatConcentration))*
+                (Center(role)?policy.CenterWeight:1);
+            if(!Positive(cw[i])){t.FinalFailure=RoomV13FailureStage.Validation;return null;}
+        }
+        double x=totalC/p.CombatReference,y=totalM/p.MovementReference;
+        if(!Finite(x)||!Finite(y)){t.FinalFailure=RoomV13FailureStage.Validation;return null;}
+        double reserved=Sum(low),combatCap=Sum(a),moveCap=Sum(b),freeCap=Sum(free);
+        t.CombatCapacity=(reserved+combatCap)*p.CombatReference;
+        t.MovementCapacity=moveCap*p.MovementReference;
+        if(Exceeds(reserved,x)||Exceeds(x,reserved+combatCap))
+        {t.FinalFailure=RoomV13FailureStage.CombatCapacity;return null;}
+        x=Math.Max(0,x-reserved);
+        if(Exceeds(y,moveCap)){t.FinalFailure=RoomV13FailureStage.MovementCapacity;return null;}
+        double joint=Math.Max(0,moveCap-Math.Max(0,x-freeCap));
+        t.JointMovementCapacity=joint*p.MovementReference;
+        if(Exceeds(y,joint)){t.FinalFailure=RoomV13FailureStage.JointCapacity;return null;}
+
+        if(!Fill(x,cw,a,t,out var c))
+        {t.FinalFailure=RoomV13FailureStage.CombatDistribution;return null;}
+        var mw=new double[n];var mc=new double[n];
+        MovementCaps(c,limit,b,p.MovementSuppression,mw,mc);
+        if(Exceeds(y,Sum(mc)))
+        {
+            t.InitialFailure=RoomV13FailureStage.MovementCapacity;t.JointRetried=true;
+            double first=Math.Min(x,freeCap);
+            if(!Fill(first,cw,free,t,out c))
+            {t.FinalFailure=RoomV13FailureStage.CombatDistribution;return null;}
+            var extraCap=new double[n];
+            for(int i=0;i<n;i++)extraCap[i]=Math.Max(0,a[i]-c[i]);
+            if(!Fill(Math.Max(0,x-first),cw,extraCap,t,out var extra))
+            {t.FinalFailure=RoomV13FailureStage.CombatDistribution;return null;}
+            for(int i=0;i<n;i++)c[i]+=extra[i];
+            MovementCaps(c,limit,b,p.MovementSuppression,mw,mc);
+        }
+        if(!Fill(y,mw,mc,t,out var m))
+        {t.FinalFailure=RoomV13FailureStage.MovementDistribution;return null;}
+
+        var budgets=new RoomV13NodeBudget[n];double sc=0,sm=0;
+        for(int i=0;i<n;i++)
+        {
+            if(!Nonnegative(c[i])||!Nonnegative(m[i])||Exceeds(c[i],a[i])||
+                Exceeds(m[i],b[i])||Exceeds(c[i]+m[i],limit[i]))
+            {t.FinalFailure=RoomV13FailureStage.Validation;return null;}
+            double cb=(low[i]+c[i])*p.CombatReference,mb=m[i]*p.MovementReference;
+            budgets[i]=new RoomV13NodeBudget{NodeId=i,CombatBudget=cb,MovementBudget=mb};sc+=cb;sm+=mb;
+        }
+        if(!Close(sc,totalC)||!Close(sm,totalM))
+        {t.FinalFailure=RoomV13FailureStage.Validation;return null;}
+        return budgets;
+    }
+
+    static void MovementCaps(double[] combat,double[] limit,double[] b,double beta,double[] w,double[] cap)
+    {
+        for(int i=0;i<cap.Length;i++)
+        {
+            double head=Math.Max(0,limit[i]-combat[i]);
+            cap[i]=Math.Min(b[i],head);
+            // Movement preference uses normalized remaining headroom. Avoid
+            // underflow turning a positive-capacity node into a zero weight.
+            w[i]=cap[i]>0?Math.Max(1e-100,Math.Pow(Math.Min(1,head/Math.Max(limit[i],head)),beta)):0;
+        }
+    }
+
+    static bool Fill(double total,double[] w,double[] cap,RoomV13PlanAttempt t,out double[] values)
+    {
+        t.DistributionPasses++;
+        return RoomV13BudgetAllocator.Distribute(total,w,cap,out values,out _)==
+            RoomV13BudgetAllocator.DistributionStatus.Success;
+    }
+}

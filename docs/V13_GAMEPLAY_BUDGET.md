@@ -21,3 +21,13 @@
 - 고차수 중심 외에 실제 전투 예산 크기로 중심을 추가하는 정책, 진행 경로마다 완충 보장, 간선 예산, 엘리트 노드 선택, 하위 실현기 연결은 미확정/미구현이다.
 - 이 모듈은 V13의 독립 기능이다. 기존 미리보기/런타임 호출은 변경하지 않았으며 추후 호출자가 정책과 총량을 전달하는 통합 계약이 필요하다.
 - Unity Editor 메뉴 PatchNote/Diagnostics/Run v13 gameplay budget checks에 검증 코드를 추가했다. Unity 컴파일 및 실제 실행은 미검증이다.
+
+## V13.3 — 방 예산, 역할 선정 및 제한적 복구 (실험 구현)
+- 기존 Allocate API 및 공간 생성 계약 유지. 신규 진입점 RoomV13GameplayPlanner.Plan(graph, policy, optional exceptions). RoomV13RoomBudgetPolicies에서 실제 방 타입별 정책을 선택한다. Area 수 기반 B=PerArea*N0*(N/N0)^p. N=0이면 0. 정책값은 호출자 소유, 기본 밸런스 미확정.
+- 전투 중심 목표는 round(N*CenterDensity), 명시적 특수 노드는 우선 예약. 목표 개수 조정은 CenterCountTolerance 범위에서만 허용. 전투 예산 0이면 일반 전투 중심 목표 0. 일반 노드 전투 상한과 중심 최소 예산으로 국소 강도 제어.
+- 역할 후보: 고차수 우선, 시드 기반 동점, 인접 중심을 먼저 피하는 선형 인접 탐색. 완충 후보는 중심별 인접 Area에서 공유 가능한 후보 우선. RequireRest/RequireSeparatedCenters 하드 정책. 경로별 완충 보장은 아직 없음.
+- 순서: 역할 선정 -> 전투 최소량 예약 -> 개별/공동 수용량 검사 -> 가중 water-filling. 공동 수용량은 정규화 선형 제약에서 정확히 계산한다. 순차 배분으로 이동 여유가 부족하면 이동 수용량을 감소시키지 않는 전투 여유부터 분배하는 1회 복구. 전체 예산, 상한, 그래프 변경 금지.
+- 후보 탐색: 정상(0), 같은 역할의 공동 재분배(1), 완충 대안(2), 중심 대안(3), 개수 조정(4), 최종 실패(5). 후보당 최대 4번의 water-filling 호출; 중복도 생성 시도로 기록하되 분배하지 않는다. MaxAttempts 필수 입력 1..64, 테스트 8. 최대 2개 완충 대안, 2개 중심 대안, 이후 허용 개수 범위 내 각 개수 한 번. 제한된 휴리스틱이므로 CandidateExhausted/SearchLimitExceeded는 전체 문제에 해가 없다는 증명이 아니다. 시간 기반 중단은 재현성을 위해 사용하지 않는다.
+- Plan 결과에 시도 횟수, 분배 연산 횟수, 성공 복구 수준, 마지막 실패, 제한 도달 여부, 소요시간, 후보별 역할/실패/수용량/공동 재분배 여부를 포함한다. 실패 시 유효하지 않은 부분 계획을 반환하지 않는다.
+- Editor 메뉴 PatchNote/Diagnostics/Run v13 gameplay plan batch. 기존 생성기를 사용한 topology/doors/area/seed/5개 가상 방 정책별 검사, 시도 횟수 히스토그램, 평균/p95/최대 ms 및 실패 단계 집계. Library/PatchNote/v13-gameplay-plan-cases.csv, v13-gameplay-plan-attempts.csv로 사례와 후보별 기록을 분리한다. 3회 초과는 진단용 분류, 8회 상한은 테스트 설정일 뿐 확정 게임 설정이 아니다.
+- 구현 범위: 독립 계획기와 Editor 진단. 기존 미리보기 및 인게임, 물리 발판 생성에는 아직 연결하지 않았다. Unity 컴파일/실행 및 실측 시간은 미검증. 앞선 절의 내용은 기존 Allocate API에 해당한다.

@@ -77,7 +77,7 @@ public static class RoomV13BudgetAllocator
     static bool Positive(double x)=>Finite(x)&&x>0;
     static bool Close(double a,double b)=>Math.Abs(a-b)<=1e-9*Math.Max(Math.Abs(a),Math.Abs(b));
 
-    static void ValidateProfile(RoomV13BudgetProfile p)
+    internal static void ValidateProfile(RoomV13BudgetProfile p)
     {
         if(p==null) throw new ArgumentNullException(nameof(p));
         if(!Positive(p.CombatConcentration)||!Positive(p.MovementSuppression)||
@@ -187,12 +187,12 @@ public static class RoomV13BudgetAllocator
         return result;
     }
 
-    enum DistributionStatus { Success, CapacityExceeded, NumericalFailure }
+    internal enum DistributionStatus { Success, CapacityExceeded, NumericalFailure }
 
     // Weighted water filling: b_i=min(cap_i,lambda*w_i).
     // Sort breakpoints once, then use a suffix sum of active weights.
     // Deterministic ties use NodeId. O(n log n) time, O(n) space.
-    static DistributionStatus Distribute(double total,double[] weight,double[] cap,
+    internal static DistributionStatus Distribute(double total,double[] weight,double[] cap,
         out double[] values,out double capacity)
     {
         int n=cap.Length;
