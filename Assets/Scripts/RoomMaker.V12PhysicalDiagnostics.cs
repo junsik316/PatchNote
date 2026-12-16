@@ -211,8 +211,8 @@ public partial class RoomMaker
                     r.Graph.Nodes[i].Type==RoomV12NodeType.Start?TerrainNodeRole.Start:TerrainNodeRole.Normal});
             }
         }
-        // Immutable local profiles: same owner/slot/width always produces the
-        // same shape throughout candidate search. Never consume growth RNG.
+        // Immutable local profiles within an attempt: same owner/slot/width
+        // produces the same shape throughout candidate search. Never consume growth RNG.
         sealed class TerrainProfile
         {
             public int Seed,Thickness;
@@ -253,6 +253,30 @@ public partial class RoomMaker
             // the old single-platform hub width multiplier.
             return Mathf.Max(baseline,RunCount(owner)*SurfaceUnit);
         }
+        // Relative to the safe single-jump apex, not a hard-coded tile count.
+        enum StepBand { Low, Medium, High }
+        int StepHeight(StepBand band,SeededRandom random)
+        {
+            float lo=band==StepBand.Low?.20f:band==StepBand.Medium?.50f:.80f;
+            float hi=band==StepBand.Low?.30f:band==StepBand.Medium?.60f:.90f;
+            int cap=Mathf.FloorToInt(singleRise);
+            if(cap<1)return 0; // no positive tile step fits the movement snapshot
+            int min=Mathf.Max(1,Mathf.CeilToInt(singleRise*lo));
+            int max=Mathf.Min(cap,Mathf.FloorToInt(singleRise*hi));
+            if(min<=max)return random.Next(min,max+1);
+            // Discrete tiles can make a narrow percentage band empty.
+            return Mathf.Clamp(Mathf.RoundToInt(singleRise*(lo+hi)*.5f),1,cap);
+        }
+        StepBand ChooseStepBand(PlannedTerrainType preference,SeededRandom random)
+        {
+            int roll=random.Next(100);
+            switch(preference)
+            {
+                case PlannedTerrainType.Flat:return roll<65?StepBand.Low:roll<90?StepBand.Medium:StepBand.High;
+                case PlannedTerrainType.Terrace:return roll<30?StepBand.Low:roll<80?StepBand.Medium:StepBand.High;
+                default:return roll<35?StepBand.Low:roll<70?StepBand.Medium:StepBand.High;
+            }
+        }
         Platform Make(int owner,Vector2Int pos,int width)
         {
             var node=r.Graph.Nodes[owner];
@@ -263,36 +287,57 @@ public partial class RoomMaker
             var key=(owner,slot,width);
             if(!terrainProfiles.TryGetValue(key,out var profile))
             {
-                int seed=SeedUtility.Derive(node.Seed,slot+1);
+                int seed=SeedUtility.Attempt(SeedUtility.Derive(node.Seed,slot+1),attempt);
                 var random=new SeededRandom(seed);
-                int runs=width>=RunCount(owner)*SurfaceUnit?RunCount(owner):1;
-                // Conservative first integration: one tile per height step,
-                // preserving the area preference and a walkable landing run.
-                int relief=1;
-                int[] heights=new int[]{0};
-                if(runs>1)
+                bool anchor=slot==0;
+                int capacity=Mathf.Max(1,width/SurfaceUnit);
+                int runs=Mathf.Min(capacity,anchor?random.Next(5,9):random.Next(1,5));
+                if(singleRise<1f)runs=1;
+                int[] heights=new int[runs],widths=new int[runs];
+                // A wide anchor samples every band when there is room for
+                // three transitions. Other transitions use the Area's soft bias.
+                var bands=new List<StepBand>();
+                if(anchor&&runs>=4)bands.AddRange(new[]{StepBand.Low,StepBand.Medium,StepBand.High});
+                while(bands.Count<runs-1)bands.Add(ChooseStepBand(r.Preference[owner],random));
+                for(int i=bands.Count-1;i>0;i--)
                 {
-                    switch(r.Preference[owner])
-                    {
-                        case PlannedTerrainType.Hill:heights=new[]{0,relief,0};break;
-                        case PlannedTerrainType.Valley:heights=new[]{relief,0,relief};break;
-                        case PlannedTerrainType.Terrace:heights=new[]{0,relief,2*relief};break;
-                        case PlannedTerrainType.Uneven:heights=new[]{0,relief,0,relief};break;
-                    }
-                    if(random.Next(2)==0)Array.Reverse(heights);
+                    int j=random.Next(i+1);
+                    var tmp=bands[i];bands[i]=bands[j];bands[j]=tmp;
                 }
-                int peak=0;foreach(int h in heights)peak=Mathf.Max(peak,h);
-                var prototype=new Platform(Vector2Int.zero,width,type,peak+2,PlatformShape.Solid,seed);
+                // Rising and falling runs can coexist in a single solid.
+                // Bound the total relief so a random walk cannot create an
+                // arbitrarily thick wall; preserve every chosen step magnitude.
+                int minY=0,maxY=0;
+                int envelope=Mathf.Max(1,Mathf.CeilToInt(singleRise*1.5f));
+                int direction=random.Next(2)==0?-1:1;
+                for(int i=1;i<runs;i++)
+                {
+                    int step=StepHeight(bands[i-1],random);
+                    int turn=r.Preference[owner]==PlannedTerrainType.Terrace?30:55;
+                    if(random.Next(100)<turn)direction=-direction;
+                    int next=heights[i-1]+direction*step;
+                    if(Mathf.Max(maxY,next)-Mathf.Min(minY,next)>envelope)
+                    {
+                        direction=-direction;next=heights[i-1]+direction*step;
+                    }
+                    // Both directions can exceed the envelope if a large step
+                    // starts in its centre. Allow only the necessary expansion.
+                    heights[i]=next;minY=Mathf.Min(minY,next);maxY=Mathf.Max(maxY,next);
+                }
+                // Spread spare columns among all runs rather than giving them
+                // all to the first highest plateau. Minimum landing width stays.
+                if(runs==1)widths[0]=width;
+                else
+                {
+                    for(int i=0;i<runs;i++)widths[i]=SurfaceUnit;
+                    int spare=width-runs*SurfaceUnit;
+                    for(int i=0;i<spare;i++)widths[random.Next(runs)]++;
+                }
+                var prototype=new Platform(Vector2Int.zero,width,type,maxY-minY+2,PlatformShape.Solid,seed);
                 prototype.surfaceOffsets=new int[width];
                 int col=0;
-                // Each run independently sized; extra width is assigned
-                // to a highest run, ready for future encounter demand.
-                int combat=Array.IndexOf(heights,peak);
-                for(int i=0;i<heights.Length;i++)
-                {
-                    int count=heights.Length==1?width:SurfaceUnit+(i==combat?width-SurfaceUnit*heights.Length:0);
-                    for(int j=0;j<count;j++)prototype.surfaceOffsets[col++]=heights[i]-peak;
-                }
+                for(int i=0;i<runs;i++)
+                    for(int j=0;j<widths[i];j++)prototype.surfaceOffsets[col++]=heights[i]-maxY;
                 profile=new TerrainProfile{Seed=seed,Thickness=prototype.thickness,Top=prototype.surfaceOffsets,Bottom=prototype.bottomTrim};
                 terrainProfiles.Add(key,profile);
             }
