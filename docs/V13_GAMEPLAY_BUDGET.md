@@ -1,4 +1,6 @@
-# V13 — 독립 게임성 예산 분배기 (초기 구현)
+# V13 — 독립 게임성 예산 분배기 (버전별 기술 이력)
+
+> 최신 계약 및 실측 결과: [V13 그래프 설계 마감 기록](V13_GRAPH_DESIGN_RECORD.md). 이 문서의 버전별 항목은 당시 구현을 보존한다. V13.8 PlanRoutes가 신규 기준이며, V13.5 Plan은 호환/회귀 계약이다.
 
 ## 계약
 - 입력: 기존 `RoomV12Graph` (생성 및 검증 책임은 기존 기능), 전체 전투/이동 예산, 호출자가 구성한 `RoomV13BudgetProfile`, 선택적인 특수 Area ID 및 예외 정책.
@@ -79,3 +81,6 @@
 - Combat 역할 목표 가중치 기본: diffuse .9, normal .6, concentrated normal .25, rest .08, center 3.2, concentrated center 4, mixed primary 4 / secondary 2.2, special 5. Normal(비 diffuse)에 route distance 기반 NearCombatFactor(.75)~1 적용. TransitionDistance=3. M=sum(weights), scale=CombatPerArea*(M/ReferenceAreaCount)^(CombatExponent-1), requested=sum(scale*weights), 0 mass/per -> zero. 동일 강도 중심은 exponent=1일 때 방 크기와 무관.
 - 노드 envelope=min(absolute combat reference/combined cap after movement/rest absolute, 1.15*desired, scale*CombatMaxFactor(role)). Mixed secondary cap <= .75*min(primary desired,primary envelope). Background cap <= .5*weakest center floor. All hard; never spill. Feasible room total=min(requested,sum(envelopes)), unassigned=requested-feasible 기록; 물리 적 배치 비용으로 간주하지 않는다. 기존 Water-Filling으로 단 한 번 전체 방 분배. Start는 동일 plan 후 combat zero, Boss bypass 유지.
 - 신규 editor menu PatchNote/Diagnostics/Run v13 route gameplay batch. V13.7 동일 8960 seeds/fixtures/graphs/layout, 매 케이스 V13.7 비교. P3, 집중형 중심 목표 길이 불변, 혼합 위계, Start, saturation, zero 경계 검증. Library/PatchNote/v13-route-gameplay-{cases,routes,nodes,attempts,comparison,profiles}.csv. comparison은 Start의 primary share=0(전투 제거 후); profiles는 제거 전 목표/상한과 제거 후 실제를 구별. 기존 route composition 및 legacy 메뉴 유지. 정책 계수는 실험값, Unity 실행 및 물리 연동 별도.
+
+## V13.8 그래프 설계 마감 및 V13.9 인계 (2026-12-17)
+최신 논리 그래프/게임성 계획 계약, 실제 Unity 진단 CSV 재집계, 이전 버전의 설계 변경 이유, 영역 설계 재개 절차는 [V13_GRAPH_DESIGN_RECORD.md](V13_GRAPH_DESIGN_RECORD.md)를 기준으로 한다. 기존 방 생성 및 물리 미리보기/런타임의 동작은 아직 V13.8로 교체되지 않았다. 아래 이력의 '미검증' 문구는 작성 당시 상태이며, 최신 논리 진단 결과는 마감 문서에서 확인한다.

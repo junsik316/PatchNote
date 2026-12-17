@@ -493,3 +493,13 @@
 - [x] v9.0 independent primary planner, broad route corridors, movable anchors and intermediate nodes, coarse joint relaxation, exact whole-skeleton preview and bounded edge-directed repair, legacy v8.6 safety net, diagnostics.
 - [ ] Unity compilation, replay v8.7 four failures, replay v8.3 five failures, 1000-room and new-seed regression. Measure v9 primary success and its overhead separately.
 - [ ] Improve corridor allocation/orientation and per-edge local repair; consider initial compound hubs and ordinary connector insertion in v9 planner only when evidence warrants. Preserve logical graph, difficulty, collision contract.
+
+### V13.1–V13.8 논리 그래프/게임성 설계 마감 (2026-12-17)
+- [x] V13.1 영역 우선 preview 개선; V13.2–5 독립 게임성 분배/계획/완충 보호/시작 방 후처리 구현.
+- [x] V13.6 방 규모/구성 유형 분리; V13.7 루트별 길이, 공유 중심, 성장 루트 계약; V13.8 루트 기반 전투 배치 및 강도 분포.
+- [x] 사용자 Unity Editor CSV: V13.6, V13.7, V13.8 각 8,960/8,960 성공. V13.7→8 동일 그래프, 중심 생략 42→0. 마감 기록에 검증 범위 및 수치.
+- [x] 직접 인접 Rest 확보율은 참고 지표로 유지; Terminal 및 낮은 난이도/무적 구간의 기능적 완충은 후속 물리·적 배치에서 검증. V13.8.1 추가 보정은 보류.
+- [ ] V13.9 Area 공간 요구량, 좌표계, 경계/포트/내부 이동 경로 및 독립 검증 계약 확정.
+- [ ] 실제 물리 발판 생성/영역 배치/루트 연결, 상대적 적 배치, Play Mode 및 종합 회귀.
+- [ ] 생산 정책 튜닝, Hard 누적 난이도와 Elite 국소 난이도 구분, 물리 지름길 및 완충 기능 검증.
+- 상세: [V13_GRAPH_DESIGN_RECORD.md](V13_GRAPH_DESIGN_RECORD.md). V13.8은 논리 단계의 기준선이며 전체 런타임 완료를 뜻하지 않는다.
