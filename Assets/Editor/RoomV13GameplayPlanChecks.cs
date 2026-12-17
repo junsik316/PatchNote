@@ -263,6 +263,173 @@ public static class RoomV13GameplayPlanChecks
         report.Append("\nCSV: ").Append(Path.GetFullPath(dir));Debug.Log(report.ToString());
     }
 
+    // V13.7 experimental route lengths (Area counts, not meters).
+    static RoomV12RouteLengthPolicy RoutePolicy(int fixture)
+    {
+        double[] main={2,2,2.8,2,1},radial={1.6,2,2.6,2.4,1},
+            branch={1.6,2,2.6,2.4,1},connector={2,2,3,2,1},cycle={2,2,2.8,2,1};
+        // Start matches Common so start suppression can be compared directly.
+        if(fixture==0)fixture=1;
+        return new RoomV12RouteLengthPolicy{Main=main[fixture],Radial=radial[fixture],Branch=branch[fixture],
+            Connector=connector[fixture],Cycle=cycle[fixture],ChordProduct=12,MaxAreas=24,RequireArea=fixture==3};
+    }
+
+    [MenuItem("PatchNote/Diagnostics/Run v13 route composition batch")]
+    public static void RunRoutes()
+    {
+        Boundaries();CompositionBoundaries();RouteBoundaries();
+        var policies=new RoomV13RoomBudgetPolicies{Start=Policy(10,8,.2),Common=Policy(10,8,.2),
+            Hard=Policy(16,10,.25),Elite=Policy(24,12,.3),Reward=Policy(2,6,0)};
+        var budgets=new[]{policies.Start,policies.Common,policies.Hard,policies.Elite,policies.Reward};
+        var types=new[]{MapTree.NodeType.common,MapTree.NodeType.common,MapTree.NodeType.hard,MapTree.NodeType.elite,MapTree.NodeType.reward};
+        var names=new[]{"Start","Common","Hard","Elite","Reward"};
+        var configs=new RoomV13CompositionPolicy[5];
+        for(int f=0;f<5;f++)
+        {
+            configs[f]=CompositionPolicy(f);configs[f].Routes=RoutePolicy(f);
+            configs[f].MinBonus=configs[f].MaxBonus=configs[f].MaxBaseExtra=0;configs[f].MaxAreas=24;
+        }
+        var cases=new StringBuilder("fixture,topology,doors,seed,areas,minimum,routeCount,growthRoot,entry,outerShortestEdges,shortcutEdges,layout,status,targetCenters,actualCenters,omittedCenters,targetRest,actualRest,restCapacityPruned,attempts,distributionPasses,combat,finalCombat,removedCombat,movement,allocatedMovement,unusedMovement,redistributedCombat,graphMs,planMs,totalMs,lastFailure\n");
+        var routes=new StringBuilder("fixture,topology,doors,seed,routeId,routeKind,closed,segment,preferred,sampled,minimum,actual,routeNodes,segmentNodes,addedAreas\n");
+        var nodes=new StringBuilder("fixture,topology,doors,seed,nodeId,nodeType,degree,routeIds,isHub,isIntersection,isGrowthRoot,role,combat,movement,adjacentNodeIds\n");
+        var attempts=new StringBuilder("fixture,topology,doors,seed,attempt,requestedCenters,actualCenters,targetRest,restCount,restCapacityPruned,primaryCenterId,initialFailure,finalFailure,success,distributionPasses,ms\n");
+        var counts=new Dictionary<RoomV13PlanStatus,int>();var layouts=new Dictionary<string,int>();
+        var times=new List<double>();int reduced=0,omitted=0,pruned=0,slow=0,shortcuts=0,shared=0;
+        var hist=new int[9];
+        foreach(RoomTopologyType topology in Enum.GetValues(typeof(RoomTopologyType)))
+        for(int doors=0;doors<=6;doors++)
+        {
+            if(!RoomV12GraphGenerator.Supports(topology,doors))continue;
+            for(int seed=0;seed<64;seed++)
+            {
+                RoomV13CompositionResult start=null;
+                for(int f=0;f<5;f++)
+                {
+                    var cfg=configs[f];var budget=budgets[f];
+                    var r=RoomV13CompositionPlanner.GenerateRoutes(topology,doors,seed,types[f],f==0,policies,cfg);
+                    var g=r.Graph;var plan=r.Plan;
+                    Require(RoomV12GraphGenerator.Validate(g,out string reason),"Route graph: "+reason);
+                    Require(g.Version==RoomV12Graph.RouteSchemaVersion&&g.AreaCount==r.AreaCount&&g.AreaCount<=cfg.Routes.MaxAreas&&
+                        r.AppliedBonus==0&&r.AppliedBaseExtra==0,"Route size accounting");
+                    if(topology==RoomTopologyType.ChordedRing){Require(g.ShortcutEdges<g.OuterShortestEdges,"Strict chord");shortcuts++;}
+                    if(topology==RoomTopologyType.Convergence||topology==RoomTopologyType.Branching)
+                        Require(g.Growth[0].NodeIds[0]==g.GrowthRootId&&g.GrowthRootId!=g.EntryId&&g.Nodes[g.GrowthRootId].IsHub,"Hub-first");
+                    Check(g,budget,plan,f==3?cfg.EliteException:null);
+                    Require(plan.Attempts<=budget.MaxAttempts&&plan.Trace.Count==plan.Attempts&&plan.DistributionPasses<=2*plan.Attempts,"Route plan bound");
+                    if(f==0)start=r;
+                    if(f==1)
+                    {
+                        Require(JsonUtility.ToJson(start.Graph)==JsonUtility.ToJson(g)&&start.Layout==r.Layout&&start.Plan.Status==plan.Status,"Start/Common graph");
+                        for(int i=0;i<plan.Budgets.Length;i++)Require(start.Plan.Roles[i]==plan.Roles[i]&&
+                            start.Plan.Budgets[i].MovementBudget==plan.Budgets[i].MovementBudget&&start.Plan.Budgets[i].CombatBudget==0,"Start route roles");
+                    }
+                    var repeat=RoomV13CompositionPlanner.GenerateRoutes(topology,doors,seed,types[f],f==0,policies,cfg);
+                    Require(JsonUtility.ToJson(g)==JsonUtility.ToJson(repeat.Graph)&&r.Layout==repeat.Layout&&
+                        plan.Status==repeat.Plan.Status&&plan.Attempts==repeat.Plan.Attempts,"Route determinism");
+                    string key=names[f]+","+topology+","+doors+","+seed+",";
+                    foreach(var route in g.Routes)
+                        for(int j=0;j<route.Segments.Count;j++)
+                        {
+                            var s=route.Segments[j];
+                            routes.Append(key).Append(route.Id).Append(',').Append(route.Kind).Append(',').Append(route.Closed).Append(',')
+                                .Append(j).Append(',').Append(F(s.PreferredAreas)).Append(',').Append(s.SampledAreas).Append(',')
+                                .Append(s.MinimumAreas).Append(',').Append(s.ActualAreas).Append(',').Append(string.Join(";",route.NodeIds))
+                                .Append(',').Append(string.Join(";",s.NodeIds)).Append(',').Append(string.Join(";",s.AddedAreaIds)).AppendLine();
+                        }
+                    var adjacency=new List<int>[g.Nodes.Count];for(int i=0;i<adjacency.Length;i++)adjacency[i]=new List<int>();
+                    foreach(var e in g.Edges){adjacency[e.A].Add(e.B);adjacency[e.B].Add(e.A);}
+                    int special=0;
+                    foreach(var node in g.Nodes)
+                    {
+                        int i=node.Id;if(node.IsIntersection)shared++;
+                        nodes.Append(key).Append(i).Append(',').Append(node.Type).Append(',').Append(node.Degree).Append(',')
+                            .Append(string.Join(";",node.RouteIds)).Append(',').Append(node.IsHub).Append(',').Append(node.IsIntersection)
+                            .Append(',').Append(i==g.GrowthRootId).Append(',');
+                        if(plan.Status==RoomV13PlanStatus.Success)
+                        {
+                            var b=plan.Budgets[i];var rb=repeat.Plan.Budgets[i];
+                            Require(plan.Roles[i]==repeat.Plan.Roles[i]&&b.CombatBudget==rb.CombatBudget&&b.MovementBudget==rb.MovementBudget,"Route allocation determinism");
+                            if(plan.Roles[i]==RoomV13GameplayRole.Special)special++;
+                            nodes.Append(plan.Roles[i]).Append(',').Append(F(b.CombatBudget)).Append(',').Append(F(b.MovementBudget));
+                        }
+                        else nodes.Append(",,");
+                        nodes.Append(',').Append(string.Join(";",adjacency[i])).AppendLine();
+                    }
+                    if(plan.Status==RoomV13PlanStatus.Success)
+                    {
+                        Require(f!=3||special==1,"Elite forced route center");
+                        Require(plan.ActualCenters<=plan.TargetCenters,"Route center upper bound");
+                        foreach(var edge in g.Edges)
+                        {
+                            var a=plan.Roles[edge.A];var b=plan.Roles[edge.B];
+                            Require(!((a==RoomV13GameplayRole.Combat||a==RoomV13GameplayRole.Special)&&
+                                (b==RoomV13GameplayRole.Combat||b==RoomV13GameplayRole.Special)),"Adjacent route centers");
+                        }
+                        if(plan.OmittedCenters>0){reduced++;omitted+=plan.OmittedCenters;}
+                    }
+                    foreach(var a in plan.Trace)
+                        attempts.Append(key).Append(a.Attempt).Append(',').Append(a.RequestedCenters).Append(',').Append(a.ActualCenters)
+                            .Append(',').Append(a.TargetRest).Append(',').Append(a.RestCount).Append(',').Append(a.RestCapacityPruned)
+                            .Append(',').Append(a.PrimaryCenterId).Append(',').Append(a.InitialFailure).Append(',').Append(a.FinalFailure)
+                            .Append(',').Append(a.Success).Append(',').Append(a.DistributionPasses).Append(',').Append(F(a.ElapsedMs)).AppendLine();
+                    cases.Append(key).Append(g.AreaCount).Append(',').Append(r.StructuralMinimum).Append(',').Append(g.Routes.Count)
+                        .Append(',').Append(g.GrowthRootId).Append(',').Append(g.EntryId).Append(',').Append(g.OuterShortestEdges)
+                        .Append(',').Append(g.ShortcutEdges).Append(',').Append(r.Layout).Append(',').Append(plan.Status)
+                        .Append(',').Append(plan.TargetCenters).Append(',').Append(plan.ActualCenters).Append(',').Append(plan.OmittedCenters)
+                        .Append(',').Append(plan.TargetRest).Append(',').Append(plan.ActualRest).Append(',').Append(plan.RestCapacityPruned)
+                        .Append(',').Append(plan.Attempts).Append(',').Append(plan.DistributionPasses).Append(',').Append(F(plan.TotalCombat))
+                        .Append(',').Append(F(plan.FinalCombatBudget)).Append(',').Append(F(plan.RemovedCombatBudget)).Append(',').Append(F(plan.TotalMovement))
+                        .Append(',').Append(F(plan.AllocatedMovementBudget)).Append(',').Append(F(plan.UnusedMovementBudget)).Append(',')
+                        .Append(F(plan.RedistributedCombatBudget)).Append(',').Append(F(r.GraphMs)).Append(',').Append(F(plan.ElapsedMs))
+                        .Append(',').Append(F(r.TotalMs)).Append(',').Append(plan.LastFailure).AppendLine();
+                    counts[plan.Status]=counts.TryGetValue(plan.Status,out int old)?old+1:1;
+                    string lk=names[f]+"/"+r.Layout;layouts[lk]=layouts.TryGetValue(lk,out int prior)?prior+1:1;
+                    hist[plan.Attempts]++;times.Add(r.TotalMs);pruned+=plan.RestCapacityPruned;if(plan.Attempts>3)slow++;
+                }
+            }
+        }
+        times.Sort();double sum=0;foreach(double ms in times)sum+=ms;
+        string dir=Path.Combine("Library","PatchNote");Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir,"v13-route-composition-cases.csv"),cases.ToString());
+        File.WriteAllText(Path.Combine(dir,"v13-route-composition-routes.csv"),routes.ToString());
+        File.WriteAllText(Path.Combine(dir,"v13-route-composition-nodes.csv"),nodes.ToString());
+        File.WriteAllText(Path.Combine(dir,"v13-route-composition-attempts.csv"),attempts.ToString());
+        var report=new StringBuilder("[V13RouteComposition V13.7] cases="+times.Count+" avgMs="+F(sum/times.Count)+
+            " p95Ms="+F(times[(int)Math.Ceiling(.95*times.Count)-1])+" maxMs="+F(times[times.Count-1])+" attempts>3="+slow);
+        foreach(var item in counts)report.Append("\n").Append(item.Key).Append('=').Append(item.Value);
+        report.Append("\nReduced=").Append(reduced).Append(" omitted=").Append(omitted).Append(" pruned=").Append(pruned)
+            .Append(" strictShortcuts=").Append(shortcuts).Append(" sharedNodes=").Append(shared);
+        report.Append("\nAttempt histogram: ");for(int i=0;i<hist.Length;i++)report.Append(i).Append(':').Append(hist[i]).Append(' ');
+        foreach(var item in layouts)report.Append("\n").Append(item.Key).Append('=').Append(item.Value);
+        report.Append("\nCSV: ").Append(Path.GetFullPath(dir));Debug.Log(report.ToString());
+    }
+
+    static void RouteBoundaries()
+    {
+        var zero=new RoomV12RouteLengthPolicy{Main=0,Radial=0,Branch=0,Connector=0,Cycle=0,MaxAreas=0};
+        var empty=RoomV12GraphGenerator.GenerateRoutes(RoomTopologyType.Separate,0,1,zero);
+        Require(empty.AreaCount==0&&empty.Routes[0].NodeIds.Count==1,"Empty route");
+        var capped=new RoomV12RouteLengthPolicy{Main=10,Radial=10,Branch=10,Connector=10,Cycle=10,MaxAreas=5};
+        var ring=RoomV12GraphGenerator.GenerateRoutes(RoomTopologyType.ChordedRing,3,1,capped);
+        Require(ring.AreaCount==5&&ring.ShortcutEdges<ring.OuterShortestEdges&&ring.Routes.Count==2,"Minimal strict chord");
+        int intersection=0;foreach(var n in ring.Nodes)if(n.IsIntersection)intersection++;
+        Require(intersection==2,"Chord shared endpoints");
+        var bad=ring.Nodes[ring.Routes[1].NodeIds[0]];bad.RouteIds.RemoveAt(bad.RouteIds.Count-1);
+        Require(!RoomV12GraphGenerator.Validate(ring,out _),"Reject inconsistent membership");
+        capped.MaxAreas=4;
+        var star=RoomV12GraphGenerator.GenerateRoutes(RoomTopologyType.Convergence,3,7,capped,3);
+        Require(star.AreaCount==4&&star.Nodes[star.GrowthRootId].RouteIds.Count==3&&star.GrowthRootId!=star.EntryId,"Capped center-first star");
+        var branch=RoomV12GraphGenerator.GenerateRoutes(RoomTopologyType.Branching,4,7,capped);
+        Require(branch.Routes[0].Kind==RoomV12RouteKind.Connector&&branch.Routes[0].Segments[0].ActualAreas<=2,"Connector cap");
+        var p=new RoomV13CompositionPolicy();
+        var boss=RoomV13CompositionPlanner.GenerateRoutes(RoomTopologyType.Separate,1,1,MapTree.NodeType.boss,false,null,p);
+        Require(boss.AuthoredBoss&&boss.Graph==null&&boss.Plan==null,"Route boss bypass");
+        bool rejected=false;
+        try{RoomV12GraphGenerator.GenerateRoutes(RoomTopologyType.ChordedRing,3,1,capped);}
+        catch(ArgumentException){rejected=true;}
+        Require(rejected,"Reject cap too small for strict chord");
+    }
+
     static void CompositionBoundaries()
     {
         var p=Policy(10,8,.2);

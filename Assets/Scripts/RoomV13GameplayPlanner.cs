@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 
-// V13.6: room policy -> roles -> bounded numerical allocation.
+// V13.7: room policy -> roles -> bounded numerical allocation.
 // Graph is read-only. Legacy terrain budgets and physical generation are not touched.
 [Serializable]
 public sealed class RoomV13RoomBudgetPolicy
@@ -56,6 +56,8 @@ public sealed class RoomV13CompositionPolicy
     // Multipliers on size-band weights. Caller owns all tuning.
     public double DiffuseWeight=1, ConcentratedWeight=1, SeparatedWeight=1, MixedWeight=1;
     public RoomV13BudgetException EliteException;
+    // V13.7 structural policy; legacy count/bonus fields remain for old tests only.
+    public RoomV12RouteLengthPolicy Routes;
 }
 
 public sealed class RoomV13CompositionResult
@@ -103,7 +105,35 @@ public static class RoomV13CompositionPlanner
         // A hub makes concentrated/mixed more plausible, not compulsory.
         bool hub=false;
         foreach(var node in g.Nodes)if(node.Type==RoomV12NodeType.Area&&node.Degree>=3){hub=true;break;}
-        if(hub){w[2]*=1.5;w[3]*=1.25;}
+        if(g.Version==RoomV12Graph.RouteSchemaVersion)
+        {
+            // Route structure changes selection probability, not budget or
+            // hard role requirements. Count distinct route interior Areas.
+            int maxPath=0,longRoutes=0,hubs=0,maxSurround=0;
+            foreach(var r in g.Routes)
+            {
+                int count=0;foreach(int id in r.NodeIds)
+                    if(g.Nodes[id].Type==RoomV12NodeType.Area&&!g.Nodes[id].IsHub)count++;
+                maxPath=Math.Max(maxPath,count);if(count>=2)longRoutes++;
+            }
+            foreach(var node in g.Nodes)if(node.IsHub){hubs++;maxSurround=Math.Max(maxSurround,node.RouteIds.Count);}
+            w[1]*=maxPath>=4||longRoutes>=2?1.5:0.75;
+            w[2]*=maxSurround>=3&&n>=6?1.75:hub?1.25:1;
+            w[3]*=hubs>=2&&longRoutes>=2?1.75:hub?1.15:.75;
+            // A small graph with no nonadjacent Area pair cannot express separation.
+            // Exact cheap pair test: the minimum Area-induced degree is < N-1.
+            if(n>=2)
+            {
+                var areaDegree=new int[g.Nodes.Count];
+                foreach(var e in g.Edges)
+                    if(g.Nodes[e.A].Type==RoomV12NodeType.Area&&g.Nodes[e.B].Type==RoomV12NodeType.Area)
+                    {areaDegree[e.A]++;areaDegree[e.B]++;}
+                bool pair=false;
+                foreach(var node in g.Nodes)if(node.Type==RoomV12NodeType.Area&&areaDegree[node.Id]<n-1){pair=true;break;}
+                if(!pair){w[1]=0;w[3]=0;}
+            }
+        }
+        else if(hub){w[2]*=1.5;w[3]*=1.25;}
         double total=0;foreach(double v in w)total+=v;
         if(total==0)return RoomV13CombatLayout.Diffuse;
         double roll=Unit(g.Seed,17)*total;
@@ -133,10 +163,42 @@ public static class RoomV13CompositionPlanner
             throw new ArgumentException("Elite composition requires at least one Area.");
         var result=new RoomV13CompositionResult{StructuralMinimum=minimum,RequestedBaseExtra=baseExtra,
             AppliedBaseExtra=appliedExtra,RequestedBonus=bonus,AppliedBonus=appliedBonus,AreaCount=n};
-        var budget=budgets.Select(type,isStart);
         var graphWatch=Stopwatch.StartNew();
         result.Graph=RoomV12GraphGenerator.Generate(topology,doors,n,seed,hubDegree);
         result.GraphMs=graphWatch.Elapsed.TotalMilliseconds;
+        Complete(result,budgets,type,isStart,p);
+        result.TotalMs=watch.Elapsed.TotalMilliseconds;
+        return result;
+    }
+
+    // New route-based production-facing planning contract. No baseExtra or
+    // difficulty bonus is consulted; caller supplies route-length policy.
+    public static RoomV13CompositionResult GenerateRoutes(RoomTopologyType topology,int doors,int seed,
+        MapTree.NodeType type,bool isStart,RoomV13RoomBudgetPolicies budgets,RoomV13CompositionPolicy p,int hubDegree=3)
+    {
+        var watch=Stopwatch.StartNew();
+        if(!isStart&&type==MapTree.NodeType.boss)return new RoomV13CompositionResult{AuthoredBoss=true,TotalMs=watch.Elapsed.TotalMilliseconds};
+        if(budgets==null)throw new ArgumentNullException(nameof(budgets));
+        Validate(p);
+        if(p.Routes==null)throw new ArgumentException("Route length policy required.");
+        // Elite must have a special Area, without adding any bonus after generation.
+        var rp=p.Routes;
+        if(!isStart&&type==MapTree.NodeType.elite&&!rp.RequireArea)
+            rp=new RoomV12RouteLengthPolicy{Main=rp.Main,Radial=rp.Radial,Branch=rp.Branch,
+                Connector=rp.Connector,Cycle=rp.Cycle,ChordProduct=rp.ChordProduct,MaxAreas=rp.MaxAreas,RequireArea=true};
+        var graphWatch=Stopwatch.StartNew();
+        var graph=RoomV12GraphGenerator.GenerateRoutes(topology,doors,seed,rp,hubDegree);
+        var result=new RoomV13CompositionResult{Graph=graph,AreaCount=graph.AreaCount,
+            StructuralMinimum=RoomV12GraphGenerator.MinimumAreas(topology,doors),GraphMs=graphWatch.Elapsed.TotalMilliseconds};
+        Complete(result,budgets,type,isStart,p);
+        result.TotalMs=watch.Elapsed.TotalMilliseconds;
+        return result;
+    }
+
+    static void Complete(RoomV13CompositionResult result,RoomV13RoomBudgetPolicies budgets,MapTree.NodeType type,bool isStart,RoomV13CompositionPolicy p)
+    {
+        var budget=budgets.Select(type,isStart);
+        int seed=result.Graph.Seed;
         var layout=ChooseLayout(result.Graph,type,isStart,p);
         HashSet<int> special=null;
         if(layout==RoomV13CombatLayout.Specialized)
@@ -149,8 +211,6 @@ public static class RoomV13CompositionPlanner
             special=new HashSet<int>{id};
         }
         result.Plan=RoomV13GameplayPlanner.Plan(result.Graph,budget,special,special==null?null:p.EliteException,isStart,layout);
-        result.TotalMs=watch.Elapsed.TotalMilliseconds;
-        return result;
     }
 }
 
@@ -484,11 +544,41 @@ public static class RoomV13GameplayPlanner
             bool separated=layout==RoomV13CombatLayout.Separated;
             int cmp=separated?(da>=p.Distribution.HubDegreeThreshold).CompareTo(db>=p.Distribution.HubDegreeThreshold):
                 (db>=p.Distribution.HubDegreeThreshold).CompareTo(da>=p.Distribution.HubDegreeThreshold);
+            if(cmp==0&&g.Version==RoomV12Graph.RouteSchemaVersion)
+            {
+                int ra=g.Nodes[a].RouteIds.Count,rb=g.Nodes[b].RouteIds.Count;
+                cmp=separated?ra.CompareTo(rb):rb.CompareTo(ra);
+                if(cmp==0&&separated)
+                {
+                    int la=0,lb=0;
+                    foreach(int id in g.Nodes[a].RouteIds)la=Math.Max(la,g.Routes[id].NodeIds.Count);
+                    foreach(int id in g.Nodes[b].RouteIds)lb=Math.Max(lb,g.Routes[id].NodeIds.Count);
+                    cmp=lb.CompareTo(la);
+                }
+            }
             if(cmp==0&&hv==0&&!separated)cmp=db.CompareTo(da);
             if(cmp==0)cmp=Rank(g.Seed,a,hv).CompareTo(Rank(g.Seed,b,hv));
             return cmp!=0?cmp:a.CompareTo(b);
         });
         bool separate=p.RequireSeparatedCenters||layout!=RoomV13CombatLayout.Legacy;
+        // In separated layouts, prefer one center on each independent route
+        // before filling additional nonadjacent positions on long routes.
+        if(g.Version==RoomV12Graph.RouteSchemaVersion&&layout==RoomV13CombatLayout.Separated)
+        {
+            var usedRoutes=new HashSet<int>();
+            foreach(int i in area)if(Center(roles[i]))foreach(int id in g.Nodes[i].RouteIds)usedRoutes.Add(id);
+            foreach(int i in order)
+            {
+                if(selected>=k)break;
+                if(Center(roles[i])||near[i])continue;
+                bool fresh=false;foreach(int id in g.Nodes[i].RouteIds)if(!usedRoutes.Contains(id)){fresh=true;break;}
+                if(!fresh)continue;
+                roles[i]=RoomV13GameplayRole.Combat;selected++;
+                if(t.PrimaryCenterId<0)t.PrimaryCenterId=i;
+                foreach(int id in g.Nodes[i].RouteIds)usedRoutes.Add(id);
+                foreach(int j in adj[i])near[j]=true;
+            }
+        }
         for(int pass=0;pass<(separate?1:2)&&selected<k;pass++)
             foreach(int i in order)
             {
