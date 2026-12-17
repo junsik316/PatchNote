@@ -1,4 +1,6 @@
-# V13 — 독립 게임성 예산 분배기 (초기 구현)
+# V13 — 독립 게임성 예산 분배기 (버전별 기술 이력)
+
+> 최신 계약 및 실측 결과: [V13 그래프 설계 마감 기록](V13_GRAPH_DESIGN_RECORD.md). 이 문서의 버전별 항목은 당시 구현을 보존한다. V13.8 PlanRoutes가 신규 기준이며, V13.5 Plan은 호환/회귀 계약이다.
 
 ## 계약
 - 입력: 기존 `RoomV12Graph` (생성 및 검증 책임은 기존 기능), 전체 전투/이동 예산, 호출자가 구성한 `RoomV13BudgetProfile`, 선택적인 특수 Area ID 및 예외 정책.
@@ -54,3 +56,31 @@
 - StartFixture는 CommonFixture와 같은 양수 예산 정책으로 동일한 분배 후 전투 제거를 검증한다(이전 0/0과 직접적인 성능 비교 시 주의). 사례 CSV에 isStart, finalCombat, removedCombat을 추가한다. 노드 CSV는 최종 예산, 시도 CSV는 후처리 전 분배를 기록한다.
 - 단일 특수 Area(24/12), 완충 보호 잔여 재분배, 동일 가중치 잔여 분배, 절대 용량 실패, 시작 방 이동/역할 보존을 경계 테스트에 추가/교체. 모든 Area가 강제 특수 중심이면 실패 후 동일 역할 탐색을 반복하지 않는다. 후보당 분배 호출 최대 2회 유지.
 - 초기 Allocate API와 물리 지형/발판/인게임 연결은 변경하지 않는다. Unity 실제 실행은 별도 검증 필요.
+
+## V13.6 — 방 규모 및 전투 구성 (독립 진입점)
+- RoomV13CompositionPlanner.Generate(topology, doors, baseExtra, seed, type, isStart, budgetPolicies, compositionPolicy, hubDegree)에서 구조적 최소 Area + 적용 기본 추가량 + 시드 기반 정수 보너스를 계산하고 기존 RoomV12GraphGenerator에 전달한다. MaxAreas가 구조 최소보다 작으면 잘못된 정책으로 거부. 상한에서는 기본 추가량을 먼저 확보한 후 보너스를 줄인다. 보스는 사전 제작 대상(AuthoredBoss=true, Graph/Plan=null)이며 생성 및 정책 조회 없이 반환. typed Plan의 boss도 NotApplicable. 보스 로더 자체는 범위 밖.
+- 난이도와 구성 분리. ChooseLayout: N=1~2 비집중, 3~5 비집중/분리, 6~9 집중 추가, 10 이상 혼합 추가. 크기별 확률표는 100/0/0/0, 40/60/0/0, 15/40/45/0, 5/25/50/20, 5/15/35/45(15+), 순서 비집중/분리/집중/혼합. caller multiplier 및 hub(집중×1.5/혼합×1.25) 적용 후 seeded draw. 보상 비집중, Elite 특수 집중 및 최대 차수 Area 한 개 필수(동점 seed), 시작은 일반 선택 후 기존 전투 제거. 0 Area는 비집중. 수치는 실험.
+- 중심 최대 목표: 비집중 0, 집중 1, 분리 max(2,round(.3N)), 혼합 max(2,round(.2N)), 특수 forced+floor(N/8), 실제 N으로 제한. 강제 특수는 유지. 중심 인접 금지; 분리는 비허브 우선, 집중/혼합/특수는 허브 우선. 혼합의 첫 중심 ID를 진단하며 별도 주/보조 예산 가중치는 아직 없다. 적합 후보가 부족하면 생략하고 전체 전투 예산과 기존 가중치 유지(통합 보정 없음). Legacy 진입점도 선택 개수 미달을 허용. 실제 필수 제약 실패에만 제한적 후보 재탐색, 목표 이상 추가 금지.
+- 완충 목표는 실제 중심 수 및 ceil(N×ratio) 중 큰 값(남은 Area 수로 제한), 집중 .6, 분리 .3, 혼합 .4, 특수 .5. 우선 직접 인접 중심 커버, 이후 다중 출발 BFS 거리 우선으로 추가. 선택적 완충 전환 시 V13.5 절대 전투 수용량 및 최소 이동 합계 확인, 불가능한 전환 생략. 완충의 최종 상한/시작 후처리/기존 두 번의 분배 계약 변경 없음. 중심 부족 및 완충 부족은 그 자체로 실패가 아님; RequireRest 등 명시 필수 조건은 유지.
+- 실험 정책은 Editor fixture: Start/Common 기본 추가 최대12, bonus0; Hard +2..4, Elite +1..2, Reward 기본 추가 최대2/bonus0, MaxAreas24. Hard 구성 가중치 비집중×.4, 분리/혼합×1.5. 다른 정책은 기본 배수 1. 크기와 예산 밀도의 동시 증가는 별도 평가 필요.
+- 기존 batch 메뉴/CSV 유지(legacy 회귀), 신규 PatchNote/Diagnostics/Run v13 room composition batch에서 8,960 구성 사례 및 경계 테스트. Library/PatchNote/v13-room-composition-{cases,attempts,nodes}.csv: baseExtra 포함 복합 키, 크기 회계, layout, 목표/실제/생략 중심, 완충 목표/수용량 가지치기, 개별/전체 시간 및 예산. 그래프 검증/반복 결정성/예산 회계/역할/상한/시도 제한 검사. Unity 실행 및 밸런스 실측은 별도 필요. 기존 공간 생성, 인게임 호출 및 보스 프리팹은 변경하지 않음.
+
+## V13.7 — 루트 기반 논리 그래프 (동일 v13/6-room-composition 브랜치)
+- 신규 RoomV12GraphGenerator.GenerateRoutes(topology,doors,seed,RoomV12RouteLengthPolicy,hubDegree): Area 총량을 외부에서 정하지 않는다. Main/Radial/Branch/Connector/Cycle별 권장 추가 또는 내부 Area 수를 seeded stochastic rounding + triangular jitter(-1,0,+1)로 표본화. 최소 길이를 보존하며 전체 상한에서 seed 순서 round-robin으로 추가량을 절삭한다. Chord는 마지막에 종속 산정. 난이도는 호출자 정책을 통해 길이에 반영되며 별도 추가 노드 보너스는 없다.
+- 기존 Generate 및 schema 1 검증 유지. 새 schema 2에는 Routes, 각 route의 ordered NodeIds/Closed/Kind/Segments, segment의 PreferredAreas/MinimumAreas/SampledAreas/AddedAreaIds/NodeIds, 노드 RouteIds/IsHub/IsIntersection, GrowthRootId 추가. ActualAreas는 segment가 새로 소유한 Area 수(공유 중심 제외). 공유 노드는 ID 하나만 가지며 교차점의 복수 RouteIds가 양방향으로 검증된다. 기존 Growth는 생성 순서/의존성, Route는 구조적 의미. schema 2 Growth replay는 GrowthRootId에서 시작하고 EntryId와 분리 가능.
+- Separate 단일 Main(문 사이 segment); Convergence 중심 Seed 후 모든 radial arm 생장; Branching 중심 Seed, connector에서 두 번째 중심 생성 후 두 중심에서 branch 생장; Ring 단일 closed Cycle; ChordedRing cycle + Shortcut, 공유 교차점 2개. Ring의 문 사이 최소 Area 1, ChordedRing은 세 문에서 strict shortcut 확보를 위해 외곽 Area 추가 1 강제. 더 작은 cap은 명시 오류. Chord endpoints는 seeded Area 한 개와 외곽 최단거리 최대인 Area(동점 순서), shortEdges=min(two outer arc edge counts). chord interior=max(1,round(ChordProduct/(shortEdges-1)))에서 shortEdges-2와 남은 cap으로 제한. 논리적 간선 거리 기준으로 엄격히 짧으며 물리 거리는 미검증.
+- RoomV13CompositionPlanner.GenerateRoutes: boss bypass, Elite는 최소 한 Area, 기존 ChooseLayout/Plan에 연결. 신규 route graph의 긴 경로/복수 경로/공유 중심에 따라 구성 확률 보정; 비인접 Area pair가 없으면 분리/혼합 제외. 분리형은 비허브/독립 루트 우선, 다른 유형은 교차 중심 우선; 기존 완충/분배기/수치 정책 유지. 기존 Generate(baseExtra) 및 legacy 회귀용 bonus 필드는 호환용으로만 남음.
+- Editor 실험 권장 길이 (Main,Radial,Branch,Connector,Cycle): Start/Common (2,2,2,2,2), Hard (2.8,2.6,2.6,3,2.8), Elite (2,2.4,2.4,2,2), Reward (1,1,1,1,1). ChordProduct=12, MaxAreas=24. 실제 밸런스 미확정.
+- 신규 PatchNote/Diagnostics/Run v13 route composition batch: 지원 topology/doors 0..6 × seed 0..63 × 5 fixtures = 8960 cases, 경계 및 결정성/route coverage/공유 노드/상한/회계/시작 보스 검사. CSV Library/PatchNote/v13-route-composition-{cases,routes,nodes,attempts}.csv. 기존 두 batch 메뉴 유지. Unity 및 물리 생성 연동은 별도 검증 대상; 기존 preview/runtime 경로는 변경하지 않음.
+
+## V13.8 — 루트 기반 전투 배치 및 방 단위 난이도 분포
+- 동일 브랜치. V13.7 그래프 생성, 길이 정책, ChooseLayout, 기존 Plan/Generate 및 예산 allocator를 보존한다. GenerateRoutes 기본은 PlanRoutes, routeGameplay:false로 V13.7 비교. 물리/런타임 및 적 배치는 미변경.
+- 전투 후보: 강제 Special 우선, 선택 대상은 Area만. 최대 SelectionVariants(기본 4, 최대 8) 개의 유한 greedy 후보를 만들고 실제 중심 수, 주 중심의 공유 루트 수(분리형 제외), 커버 루트 수, 중심 간 최소 그래프 거리를 비교한다. 최소 충돌 첫 후보는 P3 양 끝 배치를 보장; 이후 루트 새 소속, 거리, 후보 차단 수, 시드 순으로 선택. 일반 그래프의 최대 독립집합 최적해 보장은 없다. 후보 수와 실제 allocation 시도 수는 별도.
+- 완충: 각 중심에 직접 인접한 Area 우선(공유 완충 가능), 루트상 각 방향에서 첫 일반 Area 후보, 이후 같은 루트 거리/그래프 거리/seed. 기존 RestTarget 유지. 전투 예산을 먼저 확정하지 않으므로 전투 수용량을 이유로 완충을 제거하지 않는다. RequireRest 위반 및 이동 불가능은 명시 실패.
+- 거리: ordered route에서 양방향 스캔, Cycle wraparound, 공유 노드 min, 중심 없는 루트는 graph BFS fallback. 교차 노드는 한 번만 계산. 이동 총량 공식 유지; Normal 이동 목표만 중심 근처에서 NearMovementFactor(기본 .8)~1로 조절, Rest/Combat/Special 기존 factor 유지. 실제 사용량은 allowance 이하. 이동 수용 불가 시 실패.
+- Combat 역할 목표 가중치 기본: diffuse .9, normal .6, concentrated normal .25, rest .08, center 3.2, concentrated center 4, mixed primary 4 / secondary 2.2, special 5. Normal(비 diffuse)에 route distance 기반 NearCombatFactor(.75)~1 적용. TransitionDistance=3. M=sum(weights), scale=CombatPerArea*(M/ReferenceAreaCount)^(CombatExponent-1), requested=sum(scale*weights), 0 mass/per -> zero. 동일 강도 중심은 exponent=1일 때 방 크기와 무관.
+- 노드 envelope=min(absolute combat reference/combined cap after movement/rest absolute, 1.15*desired, scale*CombatMaxFactor(role)). Mixed secondary cap <= .75*min(primary desired,primary envelope). Background cap <= .5*weakest center floor. All hard; never spill. Feasible room total=min(requested,sum(envelopes)), unassigned=requested-feasible 기록; 물리 적 배치 비용으로 간주하지 않는다. 기존 Water-Filling으로 단 한 번 전체 방 분배. Start는 동일 plan 후 combat zero, Boss bypass 유지.
+- 신규 editor menu PatchNote/Diagnostics/Run v13 route gameplay batch. V13.7 동일 8960 seeds/fixtures/graphs/layout, 매 케이스 V13.7 비교. P3, 집중형 중심 목표 길이 불변, 혼합 위계, Start, saturation, zero 경계 검증. Library/PatchNote/v13-route-gameplay-{cases,routes,nodes,attempts,comparison,profiles}.csv. comparison은 Start의 primary share=0(전투 제거 후); profiles는 제거 전 목표/상한과 제거 후 실제를 구별. 기존 route composition 및 legacy 메뉴 유지. 정책 계수는 실험값, Unity 실행 및 물리 연동 별도.
+
+## V13.8 그래프 설계 마감 및 V13.9 인계 (2026-12-17)
+최신 논리 그래프/게임성 계획 계약, 실제 Unity 진단 CSV 재집계, 이전 버전의 설계 변경 이유, 영역 설계 재개 절차는 [V13_GRAPH_DESIGN_RECORD.md](V13_GRAPH_DESIGN_RECORD.md)를 기준으로 한다. 기존 방 생성 및 물리 미리보기/런타임의 동작은 아직 V13.8로 교체되지 않았다. 아래 이력의 '미검증' 문구는 작성 당시 상태이며, 최신 논리 진단 결과는 마감 문서에서 확인한다.

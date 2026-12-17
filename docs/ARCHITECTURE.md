@@ -236,3 +236,10 @@ SampleScene
 - RoomEnemySpawner는 유형별 프리팹을 직접 참조하고 행동의 세부 내용을 알지 않는다. 프리팹/씬 참조와 스크립트 GUID를 이전한 뒤에만 기존 EnemyController를 제거한다.
 - 현재 적끼리의 충돌 무시 정책은 유지 여부를 별도 결정한다. 집단 배치의 간격 유지/겹침 방지는 별도 검증한다.
 - Unity 프리팹·씬 변경은 기존 작업 원칙대로 PR에서 검토한다. 컴파일, Missing Script/Reference, 모든 유형 스폰, 공격 예고와 취소, 넉백/착지, 방 클리어 및 보스 전환 검증 전에는 완료 처리하지 않는다.
+
+## V13.8 그래프 설계 마감 및 V13.9 인계 (2026-12-17)
+최신 논리 그래프/게임성 계획 계약, 실제 Unity 진단 CSV 재집계, 이전 버전의 설계 변경 이유, 영역 설계 재개 절차는 [V13_GRAPH_DESIGN_RECORD.md](V13_GRAPH_DESIGN_RECORD.md)를 기준으로 한다. 기존 방 생성 및 물리 미리보기/런타임의 동작은 아직 V13.8로 교체되지 않았다. 아래 이력의 '미검증' 문구는 작성 당시 상태이며, 최신 논리 진단 결과는 마감 문서에서 확인한다.
+
+- 공간 구조 체계와 게임성 구성 체계는 논리 그래프에서 연결되되 별도 책임이다. RoomV12GraphGenerator.GenerateRoutes -> RoomV13CompositionPlanner.ChooseLayout -> RoomV13GameplayPlanner.PlanRoutes -> RoomV13BudgetAllocator.Distribute.
+- Area가 예산의 단일 소유자다. Route는 순서/소속/구조 관계를 표현하고 별도 예산 소유자가 아니다. GrowthRootId와 EntryId는 분리될 수 있다.
+- 신규 모듈은 순수 C# 및 Editor 진단 범위다. MapManager, RoomMaker 기존 물리 생성, RoomEnemySpawner 및 씬/프리팹 통합은 다음 단계 이후의 별도 작업이다.
