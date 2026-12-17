@@ -338,16 +338,16 @@ public static class RoomV13GameplayPlanChecks
                     string key=names[f]+","+topology+","+doors+","+seed+",";
                     if(routeGameplay)
                     {
-                        var old=RoomV13CompositionPlanner.GenerateRoutes(topology,doors,seed,types[f],f==0,policies,cfg,routeGameplay:false);
-                        Require(JsonUtility.ToJson(old.Graph)==JsonUtility.ToJson(g)&&old.Layout==r.Layout,"Paired V13.7 graph/layout");
-                        if(plan.ActualCenters>old.Plan.ActualCenters)improved++;
-                        if(plan.ActualCenters<old.Plan.ActualCenters)worse++;
+                        var olld=RoomV13CompositionPlanner.GenerateRoutes(topology,doors,seed,types[f],f==0,policies,cfg,routeGameplay:false);
+                        Require(JsonUtility.ToJson(olld.Graph)==JsonUtility.ToJson(g)&&olld.Layout==r.Layout,"Paired V13.7 graph/layout");
+                        if(plan.ActualCenters>olld.Plan.ActualCenters)improved++;
+                        if(plan.ActualCenters<olld.Plan.ActualCenters)worse++;
                         if(plan.UnassignedCombat>1e-7){clipped++;unassigned+=plan.UnassignedCombat;}
-                        double oldShare=PrimaryShare(old.Plan),newShare=PrimaryShare(plan);
+                        double oldShare=PrimaryShare(olld.Plan),newShare=PrimaryShare(plan);
                         profileCases.Append(key).Append(r.Layout).Append(',').Append(g.AreaCount).Append(',')
-                            .Append(F(old.Plan.TotalCombat)).Append(',').Append(F(plan.RequestedCombat)).Append(',')
+                            .Append(F(olld.Plan.TotalCombat)).Append(',').Append(F(plan.RequestedCombat)).Append(',')
                             .Append(F(plan.TotalCombat)).Append(',').Append(F(plan.UnassignedCombat)).Append(',')
-                            .Append(old.Plan.ActualCenters).Append(',').Append(plan.ActualCenters).Append(',')
+                            .Append(olld.Plan.ActualCenters).Append(',').Append(plan.ActualCenters).Append(',')
                             .Append(F(oldShare)).Append(',').Append(F(newShare)).Append(',').Append(plan.SelectionCandidates)
                             .Append(',').Append(plan.PrimaryCenterId).Append(',').Append(F(plan.RouteCombatScale)).AppendLine();
                         if(plan.Status==RoomV13PlanStatus.Success)
@@ -357,7 +357,7 @@ public static class RoomV13GameplayPlanChecks
                                 profileNodes.Append(key).Append(i).Append(',').Append(plan.Roles[i]).Append(',')
                                     .Append(i==plan.PrimaryCenterId).Append(',').Append(plan.DistanceToCenter[i]).Append(',')
                                     .Append(plan.RouteDistanceToCenter[i]).Append(',')
-                                    .Append(F(old.Plan.Status==RoomV13PlanStatus.Success?old.Plan.Budgets[i].CombatBudget:0)).Append(',')
+                                    .Append(F(olld.Plan.Status==RoomV13PlanStatus.Success?olld.Plan.Budgets[i].CombatBudget:0)).Append(',')
                                     .Append(F(plan.RouteCombatTargets[i])).Append(',').Append(F(plan.RouteCombatCaps[i])).Append(',')
                                     .Append(F(plan.Budgets[i].CombatBudget)).Append(',').Append(F(plan.Budgets[i].MovementBudget)).AppendLine();
                             }
