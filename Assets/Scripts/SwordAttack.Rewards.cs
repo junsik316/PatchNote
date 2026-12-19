@@ -380,38 +380,60 @@ public sealed partial class SwordAttack
             }
             float charge = Mathf.Clamp01(dashChargeTime / Mathf.Max(.01f, spearDashAccelerationTime));
             float flash = Mathf.Clamp01(1f - (Time.time - dashFullChargeAt) / .18f);
-            Color glow = Color.Lerp(new Color(1f,.55f,.05f,.65f), new Color(1f,.05f,.02f,.9f), charge);
-            glow = Color.Lerp(glow, new Color(1f,.85f,.55f,1f), flash);
-            float width = .24f + .22f * charge;
-            Vector3 tip = end + axis * (.85f + .15f * charge);
-            Vector3 tail = pivot - axis * (.25f + 1.35f * charge);
+            Color glow = Color.Lerp(new Color(1f,.55f,.05f,.85f), new Color(1f,.08f,.025f,.95f), charge);
+            glow = Color.Lerp(glow, new Color(1f,.58f,.08f,1f), flash);
+            Color core = Color.Lerp(new Color(1f,.91f,.56f,1f), new Color(1f,.68f,.18f,1f), flash);
+            float width = .24f + .24f * charge;
+            float speedStretch = Mathf.Clamp(dashSpeed / Mathf.Max(.01f, motor.RunSpeed), 0f, 1.5f);
+            Vector3 tip = end + axis * .76f;
+            Vector3 tail = pivot - axis * (.2f + 1.1f * charge + .35f * speedStretch);
             dashAura.enabled = true;
-            dashAura.loop = true;
-            dashAura.positionCount = 6;
-            dashAura.startColor = dashAura.endColor = glow;
-            dashAura.widthMultiplier = Mathf.Lerp(.055f,.13f,charge);
-            dashAura.sortingOrder = shaft.sortingOrder - 1;
-            dashAura.SetPosition(0, tip);
-            dashAura.SetPosition(1, end - axis * .35f + side * width);
-            dashAura.SetPosition(2, pivot + side * width * .8f);
-            dashAura.SetPosition(3, tail);
-            dashAura.SetPosition(4, pivot - side * width * .8f);
-            dashAura.SetPosition(5, end - axis * .35f - side * width);
+            dashAura.loop = false;
+            dashAura.positionCount = 5;
+            dashAura.startColor = new Color(core.r, core.g, core.b, .9f);
+            dashAura.endColor = core;
+            dashAura.widthMultiplier = .07f + .05f * charge;
+            dashAura.sortingOrder = shaft.sortingOrder + 1;
+            dashAura.SetPosition(0, tip - axis * .20f + side * width * .48f);
+            dashAura.SetPosition(1, tip - axis * .06f + side * width * .24f);
+            dashAura.SetPosition(2, tip);
+            dashAura.SetPosition(3, tip - axis * .06f - side * width * .24f);
+            dashAura.SetPosition(4, tip - axis * .20f - side * width * .48f);
             for (int i = 0; i < 2; i++)
             {
                 var wind = i == 0 ? dashWindUpper : dashWindLower;
                 float sign = i == 0 ? 1f : -1f;
+                float flicker = Mathf.Sin(Time.time * 31f + i * 2.4f);
                 wind.enabled = true;
                 wind.loop = false;
-                wind.positionCount = 3;
+                wind.positionCount = 9;
                 wind.sortingOrder = shaft.sortingOrder - 1;
-                wind.startColor = new Color(glow.r, glow.g, glow.b, 0f);
-                wind.endColor = glow;
-                wind.startWidth = .015f;
-                wind.endWidth = .035f + .045f * charge;
-                wind.SetPosition(0, tail - axis * (.2f + .4f * charge) + side * sign * width);
-                wind.SetPosition(1, pivot + axis * .7f + side * sign * width * 1.55f);
-                wind.SetPosition(2, tip - axis * .25f + side * sign * width * .3f);
+                wind.startColor = new Color(core.r, core.g, core.b, 1f);
+                wind.endColor = new Color(glow.r, glow.g, glow.b, 0f);
+                var gradient = new Gradient();
+                gradient.SetKeys(new[] {
+                    new GradientColorKey(core, 0f),
+                    new GradientColorKey(glow, .25f),
+                    new GradientColorKey(glow, 1f)
+                }, new[] {
+                    new GradientAlphaKey(1f, 0f),
+                    new GradientAlphaKey(.9f, .35f),
+                    new GradientAlphaKey(0f, 1f)
+                });
+                wind.colorGradient = gradient;
+                wind.widthCurve = new AnimationCurve(
+                    new Keyframe(0f, .25f), new Keyframe(.22f, 1f),
+                    new Keyframe(.65f, .7f), new Keyframe(1f, 0f));
+                wind.widthMultiplier = .16f + .20f * charge;
+                wind.SetPosition(0, tip);
+                wind.SetPosition(1, tip - axis * .22f + side * sign * width * .65f);
+                wind.SetPosition(2, end - axis * .12f + side * sign * width);
+                wind.SetPosition(3, Vector3.Lerp(end, pivot, .25f) + side * sign * width * (1.15f + .12f * flicker));
+                wind.SetPosition(4, Vector3.Lerp(end, pivot, .5f) + side * sign * width * .75f);
+                wind.SetPosition(5, Vector3.Lerp(end, pivot, .75f) + side * sign * width * (1.35f - .15f * flicker));
+                wind.SetPosition(6, pivot + side * sign * width * .9f);
+                wind.SetPosition(7, Vector3.Lerp(pivot, tail, .55f) + side * sign * width * (1.45f + .25f * flicker));
+                wind.SetPosition(8, tail - axis * (.12f * flicker) + side * sign * width * .45f);
             }
         }
         shaft.positionCount = head.positionCount = 2;
