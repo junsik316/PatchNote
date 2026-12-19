@@ -210,7 +210,15 @@ public sealed class EnemyFormation
             }
             members.RemoveAt(i);
         }
-        bool present = PlayerNearPlatform(player);
+        // Awareness is independent of the home platform's movement bounds.
+        bool present = false;
+        foreach (Member m in members)
+        {
+            if (m.Enemy == null || !OnHomePlatform(m.Enemy)) continue;
+            float range = active ? m.Enemy.loseRange : m.Enemy.detectionRange;
+            if (Vector2.Distance(m.Enemy.transform.position, player.position) <= range)
+            { present = true; break; }
+        }
         if (present)
         {
             if (!active)
@@ -370,7 +378,7 @@ public sealed class EnemyFormation
         Member m = Find(enemy);
         if (m == null || player == null) return default(Order);
         UpdateGroup(m, player);
-        bool present = active && m.Alerted && PlayerNearPlatform(player);
+        bool present = active && m.Alerted;
         bool allowed = present && m.Role == FormationRole.Attacker && Time.time >= m.HoldUntil;
         return new Order
         {
