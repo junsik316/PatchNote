@@ -55,15 +55,22 @@ public partial class RoomMaker
         v13Tiles=null; v13Grid=null; v13Sprite=null; v13Texture=null;
     }
 
-    public static string VerifyV13Surface(Collider2D ground,RoomV13TerrainRoute route,Vector2 origin)
+    public static string VerifyV13Surface(Collider2D[] ground,RoomV13TerrainRoute route,Vector2 origin)
     {
         Physics2D.SyncTransforms();
-        foreach(var b in route.Solids)
+        // Query each independent shape directly. Do not rely on a multi-shape
+        // collider returning the same result as every constituent rectangle.
+        if(ground.Length!=1 && ground.Length!=route.Solids.Count)
+            throw new ArgumentException("Expected a merged collider or one collider per solid.");
+        for(int i=0;i<route.Solids.Count;i++)
+        {
+            var b=route.Solids[i];
+            var shape=ground[ground.Length==1 ? 0 : i];
             for(int x=(int)b.Left;x<(int)b.Right;x++)
             {
                 Vector2 top=origin+new Vector2(x+.5f,(float)b.Top);
-                bool below=ground.OverlapPoint(top-Vector2.up*.125f);
-                bool above=ground.OverlapPoint(top+Vector2.up*.125f);
+                bool below=shape.OverlapPoint(top-Vector2.up*.125f);
+                bool above=shape.OverlapPoint(top+Vector2.up*.125f);
                 if(below && !above) continue;
                 string owner="unassigned";
                 foreach(var a in route.Areas)
@@ -71,21 +78,25 @@ public partial class RoomMaker
                 foreach(var c in route.Crossings)
                     if(c.Bridge!=null && c.Bridge.X<=x && x<c.Bridge.End && c.Bridge.Top(x-c.Bridge.X)==b.Top)
                         owner=$"bridge {c.FromNode} to {c.ToNode}";
-                return $"V13 collider height mismatch ({ground.GetType().Name}) {owner}, world {top}, "+
-                    $"local ({x+.5}, {b.Top}), below={below}, above={above} (expected True, False)";
+                return $"V13 collider height mismatch ({shape.GetType().Name}) {owner}, world {top}, "+
+                    $"local ({x+.5}, {b.Top}), below={below}, above={above} (expected True, False), bounds={shape.bounds}, shapes={shape.shapeCount}";
             }
+        }
         return null;
     }
 
-    public static CustomCollider2D BuildV13Rectangles(GameObject go,RoomV13TerrainRoute route,int dx,int dy)
+    public static BoxCollider2D[] BuildV13Rectangles(GameObject go,RoomV13TerrainRoute route,int dx,int dy)
     {
-        var shapes=new PhysicsShapeGroup2D();
-        foreach(var b in route.Solids)
-            shapes.AddBox(new Vector2(dx+(float)((b.Left+b.Right)*.5),dy+(float)((b.Bottom+b.Top)*.5)),
-                new Vector2((float)(b.Right-b.Left),(float)(b.Top-b.Bottom)));
-        var exact=go.AddComponent<CustomCollider2D>();
-        exact.SetCustomShapes(shapes);
-        return exact;
+        var ground=new BoxCollider2D[route.Solids.Count];
+        for(int i=0;i<ground.Length;i++)
+        {
+            var b=route.Solids[i];
+            var shape=go.AddComponent<BoxCollider2D>();
+            shape.size=new Vector2((float)(b.Right-b.Left),(float)(b.Top-b.Bottom));
+            shape.offset=new Vector2(dx+(float)((b.Left+b.Right)*.5),dy+(float)((b.Bottom+b.Top)*.5));
+            ground[i]=shape;
+        }
+        return ground;
     }
 
     // A separate 1 x 0.25 grid avoids rounding or changing the saved integer tile schema.
@@ -157,7 +168,7 @@ public partial class RoomMaker
             collider.ProcessTilemapChanges();
             composite.GenerateGeometry();
             Vector2 origin=(Vector2)grid.transform.position+new Vector2(dx,dy);
-            note=VerifyV13Surface(composite,route,origin);
+            note=VerifyV13Surface(new Collider2D[]{composite},route,origin);
             if(note!=null)
             {
                 // Keep the rendered tiles. Replace only the failed merged collider

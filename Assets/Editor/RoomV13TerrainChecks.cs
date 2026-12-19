@@ -76,6 +76,12 @@ public static class RoomV13TerrainChecks
             Require(flight.Sweep.Exists(box=>box.Left<=x-body.Half+1e-7 && box.Right>=x+body.Half-1e-7 &&
                 box.Bottom<=y+1e-7 && box.Top>=y+body.BodyHeight+body.Margin-1e-7),"Incomplete flight sweep");
         }
+        var levels=new V13Area();
+        levels.Ports.Add(new V13Port{Surface=new V13Box(0,-1,4,0)});
+        levels.Ports.Add(new V13Port{Surface=new V13Box(10,5,14,6)});
+        Require(levels.PortHeightGap()>body.PhysicalSingleRise,"Missing double jump gap");
+        levels.Platforms.Add(V13Platform.Flat(V13PlatformKind.Growth,4,5,12));
+        Near(levels.PortHeightGap(),3,"Intermediate shelf bypass");
         var single=new RoomV13Jump(new V13Motion{Jumps=1});
         Require(!single.TryCross(a,b,solids,out _),"Single jump overreach");
         solids.Add(new V13Box(-6,3,22,4));
@@ -182,16 +188,31 @@ public static class RoomV13TerrainChecks
 
     sealed class GrowthCoverage
     {
-        public int Stacked,Turns,Interior;
-        public readonly StringBuilder Areas=new StringBuilder("topology,doors,fixture,seed,node,role,left,bottom,right,top,ports,movement,spent,combat\n");
+        public int Stacked,Turns,Interior,Normal,HighPorts,Flat,Steps,HighSteps;
+        public readonly StringBuilder Areas=new StringBuilder("topology,doors,fixture,seed,node,role,left,bottom,right,top,ports,movement,spent,combat,portHeightGap,aboveSingleApex\n");
         public void Check(V13Area area,V13Motion body)
         {
+            bool normal=area.Role==RoomV13GameplayRole.Normal;
+            if(normal)
+            {
+                Normal++;
+                if(area.PortHeightGap()>body.PhysicalSingleRise) HighPorts++;
+            }
             var parents=new Dictionary<int,V13Link>();
             foreach(var l in area.Links)
             {
                 var p=area.Platforms[l.From];var q=area.Platforms[l.To];
                 if(l.From==l.To || q.Kind!=V13PlatformKind.Growth) continue;
                 var f=l.Forward;var r=l.Reverse;
+                double delta=f.EndY-f.StartY;
+                if(normal)
+                {
+                    Steps++;
+                    if(delta==0) Flat++;
+                    if(Math.Abs(delta)>body.PhysicalSingleRise) HighSteps++;
+                }
+                if(Math.Abs(delta)>body.PhysicalSingleRise)
+                    Require((delta>0 ? f : r).SecondAt>=0,"Uphill jump exceeds physical single apex");
                 Require(OnPad(p,f.StartX,f.StartY,body) && OnPad(q,f.EndX,f.EndY,body) &&
                     OnPad(q,r.StartX,r.StartY,body) && OnPad(p,r.EndX,r.EndY,body),"Jump missed a pad");
                 int dir=Math.Sign(f.EndX-f.StartX);
@@ -270,9 +291,10 @@ public static class RoomV13TerrainChecks
             var pad=placed.World(a.Platforms[0].Pad(0));
             Require(result.NearestArea((pad.Left+pad.Right)*.5,pad.Top)==placed,"Wrong preview area");
             coverage.Areas.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11:R},{12:R},{13:R}",
+                "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11:R},{12:R},{13:R},{14},{15}",
                 graph.Topology,graph.DoorCount,fixture,seed,a.NodeId,a.Role,bounds.Left,bounds.Bottom,
-                bounds.Right,bounds.Top,a.Ports.Count,a.Movement,a.Spent,a.Combat));
+                bounds.Right,bounds.Top,a.Ports.Count,a.Movement,a.Spent,a.Combat,
+                a.PortHeightGap(),a.PortHeightGap()>body.PhysicalSingleRise));
             var reachable=new HashSet<int>{0};
             foreach(var link in a.Links)
             {
@@ -331,6 +353,7 @@ public static class RoomV13TerrainChecks
     }
 
 #if UNITY_EDITOR
+    [UnityEditor.MenuItem("PatchNote/Diagnostics/Check V13.9 preview collider")]
     static void CheckPreviewCollider()
     {
         var route=new RoomV13TerrainRoute();
@@ -341,18 +364,21 @@ public static class RoomV13TerrainChecks
         area.Solids.Add(new V13Box(2,-.25,4,.25));
         area.Solids.Add(new V13Box(0,3,3,3.5));
         foreach(var b in area.Solids) route.Solids.Add(placed.World(b));
-        var go=new UnityEngine.GameObject("V13 collider check"){hideFlags=UnityEngine.HideFlags.HideAndDontSave};
+        var go=new UnityEngine.GameObject("V13 collider check");
         try
         {
             go.transform.position=new UnityEngine.Vector3(-9,6,0);
+            go.AddComponent<UnityEngine.Rigidbody2D>().bodyType=UnityEngine.RigidbodyType2D.Static;
             var ground=RoomMaker.BuildV13Rectangles(go,route,7,11);
             var origin=(UnityEngine.Vector2)go.transform.position+new UnityEngine.Vector2(7,11);
-            Require(RoomMaker.VerifyV13Surface(ground,route,origin)==null,"Quarter-step fallback failed");
+            string failure=RoomMaker.VerifyV13Surface(ground,route,origin);
+            Require(failure==null,"Quarter-step fallback failed: "+failure);
             var shift=UnityEngine.Vector2.up*.25f;
             var low=RoomMaker.VerifyV13Surface(ground,route,origin+shift);
             var high=RoomMaker.VerifyV13Surface(ground,route,origin-shift);
             Require(low!=null && low.Contains("A17") && low.Contains("below=False"),"Missed low collider");
             Require(high!=null && high.Contains("A17") && high.Contains("above=True"),"Missed high collider");
+            UnityEngine.Debug.Log("V13.9 quarter-step collider checks passed.");
         }
         finally
         {
@@ -367,9 +393,7 @@ public static class RoomV13TerrainChecks
     public static void Run()
     {
         Boundaries();
-#if UNITY_EDITOR
-        CheckPreviewCollider();
-#endif
+
         var motion=new V13Motion();
         var policy=new V13TerrainPolicy();
         int rooms=0,forks=0,routes=0,modules=0,bridges=0,jumps=0,limited=0;
@@ -436,6 +460,9 @@ public static class RoomV13TerrainChecks
                 }
             }
         }
+        Require(coverage.Normal>0 && coverage.HighPorts*2>coverage.Normal,
+            "Too few normal areas require a second jump between port levels");
+        Require(coverage.Steps>0 && coverage.Flat*4<coverage.Steps,"Horizontal growth dominates");
         Require(coverage.Stacked>0 && coverage.Turns>0 && coverage.Interior>0,
             "Internal growth regressed to outward-only chains");
         Require(jumps>0 && bridges>0,"Port coverage");
@@ -452,9 +479,13 @@ public static class RoomV13TerrainChecks
         File.WriteAllText("Library/PatchNote/v13-terrain.csv",csv.ToString());
         string summary=$"V13.9 terrain passed: {rooms} whole rooms, {forks} forks, {routes} paths, {modules} modules, "+
             $"{bridges} bridges, {jumps} port jumps, {limited} limited. Whole-room growth: "+
-            $"{coverage.Stacked} stacked, {coverage.Turns} turns, {coverage.Interior} interior launches.";
+            $"{coverage.Stacked} stacked, {coverage.Turns} turns, {coverage.Interior} interior launches. "+
+            $"Normal: {coverage.HighPorts}/{coverage.Normal} vertical port gaps, "+
+            $"{coverage.Flat} flat and {coverage.HighSteps} above single apex in {coverage.Steps} steps.";
 #if UNITY_EDITOR
         UnityEngine.Debug.Log(summary);
+        // Keep the generated CSVs available even if Unity rejects a collider.
+        CheckPreviewCollider();
 #else
         Console.WriteLine(summary);
 #endif

@@ -12,6 +12,7 @@ public sealed class RoomV13TerrainPreview : EditorWindow
     int roomIndex,routeIndex,seam;
     RoomV13TerrainRoute shown;
     string message="";
+    double singleApex;
     bool showFlights, singlePath,showAreas=true;
 
     Bounds AreaBounds(V13PlacedArea area)
@@ -188,7 +189,7 @@ public sealed class RoomV13TerrainPreview : EditorWindow
                         : RoomV13TerrainRoom.Build(plan,body,tuning);
                     if(manager.ShowV13Preview(node,path,out string failure))
                     {
-                        shown=path;
+                        shown=path;singleApex=body.PhysicalSingleRise;
                         string selection=singlePath ? $"{route.Kind} {route.Id}" : "Whole room";
                         message=$"Seed {node.roomSeed}   {topology}   {selection}";
                         SceneView.RepaintAll();
@@ -214,6 +215,9 @@ public sealed class RoomV13TerrainPreview : EditorWindow
                 }
                 EditorGUILayout.LabelField($"M {a.Spent:F2} / {a.Movement:F2}   C {a.Combat:F2}   Remaining {a.Remaining:F2}"+
                     (a.GrowthLimited ? " (limited)" : ""));
+                double heightGap=a.PortHeightGap();
+                if(heightGap>singleApex)
+                    EditorGUILayout.LabelField($"Uphill requires 2 jumps · gap {heightGap:F2} · single apex {singleApex:F2}");
                 foreach(var link in a.Links)
                     if(link.Cost>0) EditorGUILayout.LabelField($"  {link.From} → {link.To}   {link.Cost:F2}   takeoff {link.Forward.TakeoffAfter:F2}s   second {link.Forward.SecondAt:F2}s");
             }

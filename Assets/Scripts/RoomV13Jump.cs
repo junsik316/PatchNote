@@ -41,6 +41,8 @@ public sealed class V13Motion
     public int Jumps=2, MaxSingleRise=6, MaxDoubleRise=12;
     public double Half => BodyWidth*.5+Margin;
     public int Pad => Math.Max(4,(int)Math.Ceiling(2*Half)+2);
+    // Full ballistic apex before the designer's safety margin or height cap.
+    public double PhysicalSingleRise => Jump*Jump/(2*Gravity);
     public double SingleRise => Math.Min(MaxSingleRise, Jump*Jump/(2*Gravity)*Safety);
     public double Rise => Math.Floor(Math.Min(Jumps==1 ? MaxSingleRise :
         (MaxDoubleRise>0 ? MaxDoubleRise : double.MaxValue), Jump*Jump/(2*Gravity)*Safety*Jumps));

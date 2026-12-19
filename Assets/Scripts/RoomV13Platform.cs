@@ -19,6 +19,14 @@ public sealed class V13Platform
     public double CombatShare;
     public readonly List<V13HeightGroup> Groups=new List<V13HeightGroup>();
     public int Width => TopQ.Length;
+    public int HighestQ => YQ+Extreme(true);
+    public int LowestQ => YQ+Extreme(false);
+    int Extreme(bool high)
+    {
+        int result=TopQ[0];
+        foreach(int q in TopQ) result=high ? Math.Max(result,q) : Math.Min(result,q);
+        return result;
+    }
     public int End => X+Width;
     public double Top(int column) => (YQ+TopQ[column])*.25;
     public V13Box Pad(int group)
