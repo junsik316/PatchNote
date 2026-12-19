@@ -44,6 +44,7 @@ public class Playercontroller : MonoBehaviour
     [SerializeField, Min(0f)] private float jumpBufferTime = 0.15f;
 
     public float MaxStepHeight => maxStepHeight;
+    public float RunSpeed => physicsEffects.MoveSpeed * runMultiplier;
 
     [Header("Short ledge assist")]
     [SerializeField, Range(0f, 0.5f)] private float maxStepHeight = 0.35f;
@@ -107,7 +108,9 @@ public class Playercontroller : MonoBehaviour
 
         if (weapons != null && weapons.isActiveAndEnabled && weapons.TickWeaponMotion(rb))
         {
-            pendingJump = false;
+            if (weapons.AllowsMotionJump && pendingJump && Time.time - pendingJumpAt <= jumpBufferTime)
+                ExecuteBufferedJump();
+            else pendingJump = false;
             return;
         }
 
