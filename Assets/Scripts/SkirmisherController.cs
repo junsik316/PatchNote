@@ -29,8 +29,9 @@ public sealed class SkirmisherController : EnemyController
     private enum Flight { None, Attack, Retreat }
     private Flight flight;
     private bool windingUp, retreatQueued, hitPlayer;
-    private float fireAt, launchAt, lockedDirection, lockedDistance, readyAt;
-    private float lockedUpSpeed;
+    private float fireAt, launchAt, readyAt;
+    private Vector2 lockedLaunchVelocity;
+    [SerializeField, Min(1f)] private float maxAimedLeapSpeedMultiplier = 1.5f;
     private LineRenderer warning;
     private Material warningMaterial;
 
@@ -113,19 +114,13 @@ public sealed class SkirmisherController : EnemyController
         if (Mathf.Abs(delta.y) < 1.6f && distance < LaunchMin && TryWalk(-toward)) return;
         StopMoving();
         if (Time.time < nextAttackTime || Time.time < readyAt) return;
-        lockedDirection = toward;
-        lockedDistance = Mathf.Clamp(distance, 0.7f, leapDistance);
-        lockedUpSpeed = leapUpSpeed;
-        if (!TryPlanVoluntaryJump(lockedDirection, lockedDistance, lockedUpSpeed,
-            out Vector2 plannedImpulse, out Vector2 landing))
+        if (!TryAimLeap(delta, out Vector2 plannedImpulse, out Vector2 landing))
         {
             nextAttackTime = Time.time + 0.25f;
             TryAdjustLaunchPosition(toward, distance);
             return;
         }
-        // Do not wind up for a jump that cannot get reasonably close.
-        if (!TrajectoryNearPlayer(plannedImpulse))
-        { nextAttackTime = Time.time + 0.25f; TryAdjustLaunchPosition(toward, distance); return; }
+        lockedLaunchVelocity = rb.linearVelocity + plannedImpulse / rb.mass;
         BeginWindupPoise(leapPoiseDamageMultiplier);
         windingUp = true;
         fireAt = Time.time + windup;
@@ -136,6 +131,31 @@ public sealed class SkirmisherController : EnemyController
             warning.startColor = warning.endColor = new Color(1f, 0.55f, 0.15f, 0.9f);
             warning.enabled = true;
         }
+    }
+
+    private bool TryAimLeap(Vector2 delta, out Vector2 impulse, out Vector2 landing)
+    {
+        impulse = Vector2.zero;
+        landing = Vector2.zero;
+        float gravity = -Physics2D.gravity.y * rb.gravityScale;
+        if (gravity <= 0f) return false;
+        float maxUp = leapUpSpeed * maxAimedLeapSpeedMultiplier;
+        float maxX = leapDistance * gravity / Mathf.Max(.1f, 2f * leapUpSpeed);
+        float best = float.PositiveInfinity;
+        for (float t = .12f; t <= 1.8f; t += .06f)
+        {
+            Vector2 desired = new Vector2(delta.x / t, delta.y / t + gravity * t * .5f);
+            if (desired.y <= 0f || desired.y > maxUp || Mathf.Abs(desired.x) > maxX) continue;
+            Vector2 candidate = (desired - rb.linearVelocity) * rb.mass;
+            if (!TryPredictImpulseLanding(candidate, out Vector2 point, out _) ||
+                !TrajectoryNearPlayer(candidate)) continue;
+            float score = Mathf.Abs(desired.y - leapUpSpeed) + t * .1f;
+            if (score >= best) continue;
+            best = score;
+            impulse = candidate;
+            landing = point;
+        }
+        return !float.IsPositiveInfinity(best);
     }
 
     private bool TrajectoryNearPlayer(Vector2 impulse)
@@ -186,8 +206,8 @@ public sealed class SkirmisherController : EnemyController
         if (warning != null) warning.enabled = false;
         nextAttackTime = Time.time + attackInterval;
         // Terrain or physics may have changed since the warning began.
-        if (!TryPlanVoluntaryJump(lockedDirection, lockedDistance, lockedUpSpeed,
-            out Vector2 impulse, out _))
+        Vector2 impulse = (lockedLaunchVelocity - rb.linearVelocity) * rb.mass;
+        if (!TryPredictImpulseLanding(impulse, out _, out _))
         { ResetWindupPoise(); readyAt = Time.time + retreatRecovery; return true; }
         hitPlayer = false;
         Launch(impulse, Flight.Attack);
