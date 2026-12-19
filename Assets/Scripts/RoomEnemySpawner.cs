@@ -109,10 +109,8 @@ public class RoomEnemySpawner : MonoBehaviour
                         continue;
                     }
                     EnemySpawnEntry rule = spawnRules[index];
-                    var surface = RoomTerrainGeometry.EncounterSurface(p);
-                    int min = surface.MinX + edgePadding;
-                    int max = surface.MaxX - 1 - edgePadding;
-                    if (min > max) min = max = (surface.MinX + surface.MaxX - 1) / 2;
+                    int min = p.Bounds.xMin + edgePadding;
+                    int max = Mathf.Max(min, p.Bounds.xMax - 1 - edgePadding);
                     int x = Mathf.RoundToInt(Mathf.Lerp(min, max,
                         (i + 0.5f) / n));
                     SpawnEnemy(rule.enemyPrefab, rule.archetype, p, tilemap, player, x);
@@ -262,62 +260,46 @@ public class RoomEnemySpawner : MonoBehaviour
             tilemap.GetCellCenterWorld(
                 new Vector3Int(
                     spawnX,
-                    RoomTerrainGeometry.TopAt(platform, spawnX),
+                    platform.position.y,
                     0
                 )
             );
 
         spawnPosition.y += spawnYOffset;
 
-        var enemy = SpawnFighter(prefab, archetype, player, spawnPosition);
+        Transform parent = enemyContainer != null
+            ? enemyContainer
+            : transform;
+
+        EnemyController enemy = Instantiate(
+     prefab,
+     spawnPosition,
+     Quaternion.identity,
+     parent
+ );
+
+        if (!enemy.UsesPrefabProfile) enemy.ConfigureArchetype(archetype);
+        enemy.Initialize(player);
+
+        // 적 사망 컴포넌트 초기화
+        EnemyLife life = enemy.GetComponent<EnemyLife>();
+
+        if (life == null)
+            life = enemy.gameObject.AddComponent<EnemyLife>();
+
+        life.Initialize(this, enemy, enemy.HealthMultiplier);
+
+        RegisterSpawnedEnemy(enemy);
         if (!formations.TryGetValue(platform, out EnemyFormation group))
         {
-            var surface = RoomTerrainGeometry.EncounterSurface(platform);
-            Vector3 a = tilemap.CellToWorld(new Vector3Int(surface.MinX, surface.TopY + 1, 0));
-            Vector3 z = tilemap.CellToWorld(new Vector3Int(surface.MaxX, surface.TopY + 1, 0));
+            RectInt b = platform.Bounds;
+            Vector3 a = tilemap.CellToWorld(new Vector3Int(b.xMin, b.yMax, 0));
+            Vector3 z = tilemap.CellToWorld(new Vector3Int(b.xMax, b.yMax, 0));
             group = new EnemyFormation(++nextFormationId, a.x, z.x, a.y,
                 formationGap, formationCloseSpeed, formationGrace);
             formations.Add(platform, group);
         }
         enemy.JoinFormation(group);
-    }
-
-    private EnemyController SpawnFighter(EnemyController prefab, EnemyArchetype archetype,
-        Transform player, Vector3 position)
-    {
-        var enemy = Instantiate(prefab, position, Quaternion.identity,
-            enemyContainer != null ? enemyContainer : transform);
-        if (!enemy.UsesPrefabProfile) enemy.ConfigureArchetype(archetype);
-        enemy.Initialize(player);
-        var life = enemy.GetComponent<EnemyLife>();
-        if (life == null) life = enemy.gameObject.AddComponent<EnemyLife>();
-        life.Initialize(this, enemy, enemy.HealthMultiplier);
-        RegisterSpawnedEnemy(enemy);
-        return enemy;
-    }
-
-    public void SpawnV13Enemies(MapTree.Node node, RoomV13PlayPlan plan, Vector3 origin, Transform player)
-    {
-        ClearEnemies();
-        if (!Enum.TryParse(node.type.ToString(), true, out EnemyRoomType roomType)) return;
-
-        int next = 0;
-        foreach (var rule in spawnRules)
-        {
-            if (rule == null || rule.roomType != roomType || rule.enemyPrefab == null) continue;
-            for (int i = 0; i < rule.count; i++)
-            {
-                if (next >= plan.Enemies.Count) return;
-                var pad = plan.Enemies[next++];
-                float left = origin.x + (float)pad.Left;
-                float right = origin.x + (float)pad.Right;
-                float top = origin.y + (float)pad.Top;
-                var position = new Vector3((left + right) * .5f, top + Mathf.Max(.65f, spawnYOffset - .5f), origin.z);
-                var enemy = SpawnFighter(rule.enemyPrefab, rule.archetype, player, position);
-                enemy.JoinFormation(new EnemyFormation(++nextFormationId, left, right, top,
-                    formationGap, formationCloseSpeed, formationGrace));
-            }
-        }
     }
 
     // Ignores collision only between spawned enemies. Player and Ground
@@ -401,17 +383,6 @@ public class RoomEnemySpawner : MonoBehaviour
         {
             Debug.Log("현재 방의 모든 적 처치!");
             AllEnemiesDefeated?.Invoke();
-        }
-    }
-
-    public void RemoveFallenEnemies(float floorLimit)
-    {
-        // Die removes its owner from spawnedEnemies synchronously.
-        for (int i = spawnedEnemies.Count - 1; i >= 0; i--)
-        {
-            var enemy = spawnedEnemies[i];
-            if (enemy != null && enemy.transform.position.y < floorLimit)
-                enemy.GetComponent<EnemyLife>().Die();
         }
     }
 
