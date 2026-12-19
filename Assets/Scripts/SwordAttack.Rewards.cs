@@ -80,15 +80,26 @@ public sealed partial class SwordAttack
         {
             yield return new WaitForFixedUpdate();
             float step = Mathf.Min(remaining, swordWaveSpeed * Time.fixedDeltaTime);
-            var hits = Physics2D.BoxCastAll(pos, new Vector2(.3f, 1.25f), 0f, axis, step);
+            float terrainDistance = float.PositiveInfinity;
+            foreach (var wall in Physics2D.RaycastAll(pos, axis, step))
+            {
+                if (wall.collider == null || wall.collider.isTrigger ||
+                    !wall.collider.CompareTag("Ground")) continue;
+                terrainDistance = Mathf.Min(terrainDistance, wall.distance);
+            }
+            var hits = Physics2D.BoxCastAll(pos, new Vector2(.3f, 1.25f), 0f, axis,
+                Mathf.Min(step, terrainDistance));
             System.Array.Sort(hits, (a,b) => a.distance.CompareTo(b.distance));
-            bool stopped = false;
+            bool stopped = terrainDistance <= step;
             foreach (var hit in hits)
             {
                 if (hit.collider == null || hit.collider.isTrigger) continue;
-                if (hit.collider.CompareTag("Ground")) { stopped = true; break; }
+                if (hit.distance >= terrainDistance) break;
+                if (hit.collider.CompareTag("Ground")) continue;
                 var enemy = hit.collider.GetComponentInParent<EnemyLife>();
-                if (enemy == null || enemy.IsDead || !waveHits.Add(enemy)) continue;
+                if (enemy == null || enemy.IsDead || waveHits.Contains(enemy) ||
+                    IsBlockedByTerrain(pos, hit.collider.bounds.center)) continue;
+                waveHits.Add(enemy);
                 enemy.TakeDamage(swordWaveDamage);
             }
             if (stopped) break;
