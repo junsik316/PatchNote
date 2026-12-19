@@ -64,6 +64,8 @@ public sealed class SkirmisherController : EnemyController
 
     // The base state machine uses radial detection/attack ranges. Inside that
     // envelope, ground positioning is governed by horizontal launch distance.
+    protected override bool CanStartAttack(float distance) => distance <= LaunchMax + contactRange;
+
     protected override void ChasePlayer()
     {
         if (player == null || bodyCollider == null) return;
@@ -126,8 +128,10 @@ public sealed class SkirmisherController : EnemyController
         fireAt = Time.time + windup;
         if (warning != null)
         {
-            warning.SetPosition(0, bodyCollider.bounds.center);
-            warning.SetPosition(1, landing);
+            Vector2 origin = bodyCollider.bounds.center;
+            warning.positionCount = 2;
+            warning.SetPosition(0, origin);
+            warning.SetPosition(1, player.position);
             warning.startColor = warning.endColor = new Color(1f, 0.55f, 0.15f, 0.9f);
             warning.enabled = true;
         }
