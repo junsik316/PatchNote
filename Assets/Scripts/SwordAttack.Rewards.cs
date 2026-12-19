@@ -29,7 +29,10 @@ public sealed partial class SwordAttack
     private float visualStart, visualDuration;
     private bool shock;
     private Weapon visualWeapon;
-    private LineRenderer shaft, head, dashAura, dashWindUpper, dashWindLower;
+    private LineRenderer shaft, head, dashAura, dashHeatBody, dashWindUpper, dashWindLower;
+    private Gradient dashFlameGradient;
+    private GradientColorKey[] dashFlameColors;
+    private GradientAlphaKey[] dashFlameAlphas;
     private float dashFullChargeAt = float.NegativeInfinity;
 
     public bool SlamProtected => motion == Motion.Slam || landedAt == Time.fixedTime;
@@ -266,6 +269,7 @@ public sealed partial class SwordAttack
     private void HideDashWind()
     {
         if (dashAura != null) dashAura.enabled = false;
+        if (dashHeatBody != null) dashHeatBody.enabled = false;
         if (dashWindUpper != null) dashWindUpper.enabled = false;
         if (dashWindLower != null) dashWindLower.enabled = false;
     }
@@ -343,12 +347,16 @@ public sealed partial class SwordAttack
 
     private void LateUpdate()
     {
-        if (dashAura != null) dashAura.enabled = false;
+        if (motion != Motion.Dash) HideDashWind();
         if (shaft == null) return;
         float t = visualDuration > 0 ? Mathf.Clamp01((Time.time - visualStart) / visualDuration) : 1f;
         shaft.enabled = !shock && (t < 1 || motion != Motion.None);
         head.enabled = t < 1 || motion != Motion.None;
-        if (!head.enabled) return;
+        if (!head.enabled)
+        {
+            HideDashWind();
+            return;
+        }
         Vector3 pivot = bodyCollider.bounds.center;
         bool hammer = visualWeapon == Weapon.Hammer;
         Color tint = hammer ? new Color(1f,.64f,.18f) : new Color(.28f,.92f,1f);
@@ -375,24 +383,66 @@ public sealed partial class SwordAttack
             if (dashAura == null)
             {
                 dashAura = MakeLine("SpearChargeAura");
+                dashHeatBody = MakeLine("SpearHeatBody");
                 dashWindUpper = MakeLine("SpearWindUpper");
                 dashWindLower = MakeLine("SpearWindLower");
+
+                // Fill behind the shaft; the two narrower streams overlap its edges.
+                dashHeatBody.positionCount = 9;
+                dashHeatBody.widthCurve = new AnimationCurve(
+                    new Keyframe(0f, .015f), new Keyframe(.05f, .48f),
+                    new Keyframe(.18f, .78f), new Keyframe(.45f, .8f),
+                    new Keyframe(.65f, .88f), new Keyframe(.85f, .9f),
+                    new Keyframe(1f, 0f));
+                var windCurve = new AnimationCurve(
+                    new Keyframe(0f, .25f), new Keyframe(.22f, 1f),
+                    new Keyframe(.65f, .7f), new Keyframe(1f, 0f));
+                dashWindUpper.widthCurve = windCurve;
+                dashWindLower.widthCurve = windCurve;
+                dashFlameGradient = new Gradient();
+                dashFlameColors = new GradientColorKey[3];
+                dashFlameAlphas = new[] {
+                    new GradientAlphaKey(1f, 0f),
+                    new GradientAlphaKey(.9f, .35f),
+                    new GradientAlphaKey(0f, 1f)
+                };
             }
             float charge = Mathf.Clamp01(dashChargeTime / Mathf.Max(.01f, spearDashAccelerationTime));
-            float flash = Mathf.Clamp01(1f - (Time.time - dashFullChargeAt) / .18f);
+            // Hold the peak for 0.10 seconds, then fade through the remaining 0.20.
+            float flash = Mathf.Clamp01((.30f - (Time.time - dashFullChargeAt)) / .20f);
+            float expansion = Mathf.Lerp(1f, 1.4f, flash);
             Color glow = Color.Lerp(new Color(1f,.55f,.05f,.85f), new Color(1f,.08f,.025f,.95f), charge);
-            glow = Color.Lerp(glow, new Color(1f,.58f,.08f,1f), flash);
-            Color core = Color.Lerp(new Color(1f,.91f,.56f,1f), new Color(1f,.68f,.18f,1f), flash);
-            float width = .24f + .24f * charge;
+            glow = Color.Lerp(glow, new Color(1f,.55f,.025f,1f), flash);
+            Color core = Color.Lerp(new Color(1f,.91f,.56f,1f), new Color(1f,.99f,.83f,1f), flash);
+            float width = (.24f + .24f * charge) * expansion;
             float speedStretch = Mathf.Clamp(dashSpeed / Mathf.Max(.01f, motor.RunSpeed), 0f, 1.5f);
-            Vector3 tip = end + axis * .76f;
-            Vector3 tail = pivot - axis * (.2f + 1.1f * charge + .35f * speedStretch);
+            Vector3 tip = end + axis * (.65f + .11f * expansion);
+            Vector3 tail = pivot - axis * ((.2f + 1.1f * charge + .35f * speedStretch) * expansion);
+
+            dashFlameColors[0] = new GradientColorKey(core, 0f);
+            dashFlameColors[1] = new GradientColorKey(glow, .25f);
+            dashFlameColors[2] = new GradientColorKey(glow, 1f);
+            dashFlameGradient.SetKeys(dashFlameColors, dashFlameAlphas);
+
+            dashHeatBody.enabled = true;
+            dashHeatBody.sortingOrder = shaft.sortingOrder - 2;
+            dashHeatBody.widthMultiplier = width * 3.2f;
+            dashHeatBody.colorGradient = dashFlameGradient;
+            dashHeatBody.SetPosition(0, tip);
+            dashHeatBody.SetPosition(1, tip - axis * .22f);
+            dashHeatBody.SetPosition(2, end - axis * .12f);
+            dashHeatBody.SetPosition(3, Vector3.Lerp(end, pivot, .25f));
+            dashHeatBody.SetPosition(4, Vector3.Lerp(end, pivot, .5f));
+            dashHeatBody.SetPosition(5, Vector3.Lerp(end, pivot, .75f));
+            dashHeatBody.SetPosition(6, pivot);
+            dashHeatBody.SetPosition(7, Vector3.Lerp(pivot, tail, .55f));
+            dashHeatBody.SetPosition(8, tail);
             dashAura.enabled = true;
             dashAura.loop = false;
             dashAura.positionCount = 5;
             dashAura.startColor = new Color(core.r, core.g, core.b, .9f);
             dashAura.endColor = core;
-            dashAura.widthMultiplier = .07f + .05f * charge;
+            dashAura.widthMultiplier = (.07f + .05f * charge) * expansion;
             dashAura.sortingOrder = shaft.sortingOrder + 1;
             dashAura.SetPosition(0, tip - axis * .20f + side * width * .48f);
             dashAura.SetPosition(1, tip - axis * .06f + side * width * .24f);
@@ -408,23 +458,8 @@ public sealed partial class SwordAttack
                 wind.loop = false;
                 wind.positionCount = 9;
                 wind.sortingOrder = shaft.sortingOrder - 1;
-                wind.startColor = new Color(core.r, core.g, core.b, 1f);
-                wind.endColor = new Color(glow.r, glow.g, glow.b, 0f);
-                var gradient = new Gradient();
-                gradient.SetKeys(new[] {
-                    new GradientColorKey(core, 0f),
-                    new GradientColorKey(glow, .25f),
-                    new GradientColorKey(glow, 1f)
-                }, new[] {
-                    new GradientAlphaKey(1f, 0f),
-                    new GradientAlphaKey(.9f, .35f),
-                    new GradientAlphaKey(0f, 1f)
-                });
-                wind.colorGradient = gradient;
-                wind.widthCurve = new AnimationCurve(
-                    new Keyframe(0f, .25f), new Keyframe(.22f, 1f),
-                    new Keyframe(.65f, .7f), new Keyframe(1f, 0f));
-                wind.widthMultiplier = .16f + .20f * charge;
+                wind.colorGradient = dashFlameGradient;
+                wind.widthMultiplier = (.16f + .20f * charge) * expansion;
                 wind.SetPosition(0, tip);
                 wind.SetPosition(1, tip - axis * .22f + side * sign * width * .65f);
                 wind.SetPosition(2, end - axis * .12f + side * sign * width);
