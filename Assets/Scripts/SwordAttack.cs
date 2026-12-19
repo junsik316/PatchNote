@@ -83,6 +83,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private void OnDisable()
     {
+        StopSwordWave();
         CancelWeaponMotion();
         UnsubscribeInput();
 
@@ -282,6 +283,8 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     public void ResetForNewRun()
     {
+        StopSwordWave();
+        swordWaveReadyAt = 0f;
         CancelWeaponMotion();
         selected = unlocked = Weapon.Sword;
         nextAttackTime = 0f;
