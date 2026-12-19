@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -14,6 +15,9 @@ public sealed partial class SwordAttack
     [SerializeField, Min(.01f)] private float spearDashAccelerationTime = 5f;
     [SerializeField, Min(0)] private int spearDashKillContinues;
     private int dashContinuesRemaining;
+    private float dashChargeTime;
+    [SerializeField, Range(0f, 1f)] private float spearFullChargeBonus = .9f;
+    private readonly List<(Collider2D player, Collider2D enemy)> slamIgnored = new();
     public bool AllowsMotionJump => motion == Motion.Dash;
     private float visualStart, visualDuration;
     private bool shock;
@@ -56,10 +60,14 @@ public sealed partial class SwordAttack
             dashSpeed = Mathf.Clamp(direction * GetComponent<Rigidbody2D>().linearVelocity.x, 0f, maxSpeed);
             dashAcceleration = (maxSpeed - dashSpeed) / Mathf.Max(.01f, spearDashAccelerationTime);
             dashContinuesRemaining = spearDashKillContinues;
+            dashChargeTime = 0f;
             dashStartX = bodyCollider.bounds.center.x;
         }
         else if (hammer && !motor.isOnGround)
+        {
             motion = Motion.Slam;
+            IgnoreSlamEnemyCollisions();
+        }
         else
             Strike(false);
         ShowWeapon(dash ? .32f : hammer ? .29f : .2f, false);
@@ -72,6 +80,7 @@ public sealed partial class SwordAttack
         var v = body.linearVelocity;
         if (motion == Motion.Slam)
         {
+            IgnoreSlamEnemyCollisions();
             body.linearVelocity = new Vector2(v.x * .8f, Mathf.Min(-16f, v.y));
             return true;
         }
@@ -81,6 +90,7 @@ public sealed partial class SwordAttack
             CancelWeaponMotion();
             return false;
         }
+        dashChargeTime += Time.fixedDeltaTime;
         Strike(false);
         if (motion != Motion.Dash) return true;
         dashSpeed = Mathf.MoveTowards(dashSpeed, motor.RunSpeed * spearDashSpeedMultiplier,
@@ -114,13 +124,38 @@ public sealed partial class SwordAttack
             motion = Motion.None;
             nextAttackTime = Mathf.Max(nextAttackTime, Time.time + .35f);
             Strike(true);
+            RestoreSlamEnemyCollisions();
             ShowWeapon(.3f, true);
             return;
         }
     }
 
+    private void IgnoreSlamEnemyCollisions()
+    {
+        foreach (EnemyLife enemy in FindObjectsByType<EnemyLife>(FindObjectsSortMode.None))
+        {
+            if (enemy == null || enemy.IsDead) continue;
+            foreach (Collider2D own in GetComponentsInChildren<Collider2D>())
+            foreach (Collider2D other in enemy.GetComponentsInChildren<Collider2D>())
+            {
+                if (own.isTrigger || other.isTrigger || Physics2D.GetIgnoreCollision(own, other)) continue;
+                Physics2D.IgnoreCollision(own, other, true);
+                slamIgnored.Add((own, other));
+            }
+        }
+    }
+
+    private void RestoreSlamEnemyCollisions()
+    {
+        foreach (var pair in slamIgnored)
+            if (pair.player != null && pair.enemy != null)
+                Physics2D.IgnoreCollision(pair.player, pair.enemy, false);
+        slamIgnored.Clear();
+    }
+
     public void CancelWeaponMotion()
     {
+        RestoreSlamEnemyCollisions();
         motion = Motion.None;
         landedAt = -1f;
         visualDuration = 0;
@@ -154,7 +189,9 @@ public sealed partial class SwordAttack
                 IsBlockedByTerrain(origin, target.bounds.center)) continue;
             hitThisSwing.Add(enemy);
             float factor = slam ? 1.25f : hammer ? .65f : dash ?
-                DashDamageFactor(enemy.MaxHealth, Mathf.Abs(origin.x - dashStartX)) : .8f;
+                (.8f + spearFullChargeBonus * DashDamageFactor(enemy.MaxHealth,
+                    Mathf.Abs(origin.x - dashStartX)) * Mathf.Clamp01(dashChargeTime /
+                    Mathf.Max(.01f, spearDashAccelerationTime))) : .8f;
             float push = slam ? Mathf.Sign(target.bounds.center.x - origin.x) : direction;
             enemy.TakeDamage(Mathf.Max(0, power) * factor);
             if (dash)
