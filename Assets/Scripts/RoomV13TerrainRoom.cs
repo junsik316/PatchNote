@@ -9,15 +9,13 @@ public sealed class RoomV13TerrainRoom
     readonly RoomV13CompositionResult room;
     readonly V13Motion body;
     readonly V13TerrainPolicy policy;
-    readonly RoomV13Junction junction;
+    RoomV13Junction junction;
     readonly RoomV13TerrainRoute result=new RoomV13TerrainRoute();
     RoomV12Graph Graph => room.Graph;
 
     RoomV13TerrainRoom(RoomV13CompositionResult room,V13Motion body,V13TerrainPolicy policy)
     {
         this.room=room; this.body=body; this.policy=policy;
-        junction=new RoomV13Junction(body,policy,Graph.Topology==RoomTopologyType.Branching ||
-            Graph.Topology==RoomTopologyType.Convergence);
     }
 
     public static RoomV13TerrainRoute Build(RoomV13CompositionResult room,V13Motion body,V13TerrainPolicy policy)
@@ -26,13 +24,137 @@ public sealed class RoomV13TerrainRoom
            room.Graph.Version!=RoomV12Graph.RouteSchemaVersion)
             throw new ArgumentException("A generated route graph is required.");
         var graph=room.Graph;
+        var layout=new RoomV13TerrainRoom(room,body,policy);
+        if(layout.Direct()) return layout.Finish();
         if(graph.Topology==RoomTopologyType.Separate)
             return RoomV13TerrainRoute.Build(room,graph.Routes[0].NodeIds,body,policy);
-        var layout=new RoomV13TerrainRoom(room,body,policy);
+        layout.result.Grid=null;
+        layout.result.Packed=true;
+        layout.junction=new RoomV13Junction(body,policy,graph.Topology==RoomTopologyType.Branching ||
+            graph.Topology==RoomTopologyType.Convergence);
         if(graph.Topology==RoomTopologyType.Ring || graph.Topology==RoomTopologyType.ChordedRing)
             layout.Cycle();
         else layout.Branches();
         return layout.Finish();
+    }
+
+    // Solve one graph with a fixed set of completed cores. On failure discard
+    // the entire tentative combination, including all port assignments/charges.
+    bool Direct()
+    {
+        var growth=new RoomV13AreaGrowth(body,policy);
+        var modules=new V13PlacedArea[Graph.Nodes.Count];
+        foreach(var node in Graph.Nodes)
+            modules[node.Id]=new V13PlacedArea{Area=growth.Generate(room,node.Id,-1,-1,true,0)};
+        result.Grid=new RoomV13Grid(modules,policy);
+        bool ring=Graph.Topology==RoomTopologyType.Ring || Graph.Topology==RoomTopologyType.ChordedRing;
+        var search=new RoomV13PortSearch(result,body,policy,!ring);
+        var placed=new HashSet<int>();
+        void Commit(int id)
+        {
+            placed.Add(id);
+            var p=modules[id];
+            result.Areas.Add(p);
+            result.Grid.Record(p);
+            foreach(var b in p.Area.Solids) result.Solids.Add(p.World(b));
+        }
+        int attemptIndex=0;
+        bool Add(int parent,int id,double dx,double dy)
+        {
+            var closing=new List<V13PlacedArea>();
+            foreach(var e in Graph.Edges)
+            {
+                int other=e.A==id ? e.B : e.B==id ? e.A : -1;
+                if(other!=parent && placed.Contains(other)) closing.Add(modules[other]);
+            }
+            if(!search.Place(modules[parent],modules[id],dx,dy,false,closing,attemptIndex>0)) return false;
+            Commit(id);
+            return true;
+        }
+        bool Tree(double offset)
+        {
+            Commit(Graph.GrowthRootId);
+            var counts=new Dictionary<int,int>();
+            foreach(var r in Graph.Routes)
+            {
+                int root=r.NodeIds[0];
+                counts.TryGetValue(root,out int index);
+                counts[root]=index+1;
+                // Reserve a sector for the incoming trunk at the second hub.
+                int degree=Graph.Nodes[root].Degree;
+                double angle=offset+2*Math.PI*index/degree;
+                if(root!=Graph.GrowthRootId) angle+=Math.PI+2*Math.PI/degree;
+                for(int i=1;i<r.NodeIds.Count;i++)
+                {
+                    double turn=angle+.35*Math.Sin(i+offset);
+                    if(!Add(r.NodeIds[i-1],r.NodeIds[i],Math.Cos(turn),Math.Sin(turn))) return false;
+                }
+            }
+            return true;
+        }
+        bool Loop(int attempt)
+        {
+            var cycle=Graph.Routes[0].NodeIds;
+            var chord=Graph.Topology==RoomTopologyType.ChordedRing ? Graph.Routes[1].NodeIds : null;
+            int n=cycle.Count;
+            int start=chord==null ? 0 : cycle.IndexOf(chord[0]);
+            int last=chord==null ? n/2 : cycle.IndexOf(chord[chord.Count-1]);
+            int source=cycle[start],target=cycle[last];
+            Commit(source);
+            int sign=attempt%2==0 ? 1 : -1;
+            int side=attempt<2 ? 1 : -1;
+            if(chord!=null)
+            {
+                // Solve the shortest path first. Its actual endpoints constrain
+                // both outer arcs, even for a very short shortcut.
+                for(int i=1;i<chord.Count;i++)
+                    if(!Add(chord[i-1],chord[i],-modules[chord[i-1]].X/body.MaxDistance,side*2.5)) return false;
+            }
+            for(int arm=0;arm<2;arm++)
+            {
+                int dir=arm==0 ? sign : -sign;
+                int steps=((last-start)*dir+n)%n;
+                int parent=source;
+                bool anchored=placed.Contains(target);
+                double width=anchored ? modules[target].X : side*steps*body.MaxDistance*1.18;
+                double height=anchored ? modules[target].YQ*.25 : 0;
+                double rise=dir*body.Rise*Math.Max(1.4,steps*.42);
+                for(int i=1;i<=steps-(anchored ? 1 : 0);i++)
+                {
+                    int id=cycle[(start+i*dir+n)%n];
+                    double u=(double)i/steps;
+                    double arch=rise*Math.Sin(Math.PI*u);
+                    double dx=width*u+(chord==null ? 0 : arch*body.MaxDistance/body.Rise)-modules[parent].X;
+                    double dy=height*u+(chord==null ? arch : 0)-modules[parent].YQ*.25;
+                    if(!Add(parent,id,dx/body.MaxDistance,dy/body.Rise)) return false;
+                    parent=id;
+                }
+            }
+            return true;
+        }
+        double initial=new SeededRandom(Graph.Seed).NextDouble()*Math.PI*2;
+        for(int attempt=0;attempt<3;attempt++)
+        {
+            attemptIndex=attempt;
+            if(ring ? Loop(attempt) : Tree(initial+attempt*1.07))
+            {
+                // Finish rebuilds the combined solid list in node order.
+                result.Solids.Clear();
+                return true;
+            }
+            result.Grid.Reset();
+            result.Areas.Clear();result.Solids.Clear();result.Crossings.Clear();placed.Clear();
+            foreach(var p in modules)
+            {
+                if(p.Area.Platforms.Exists(z=>z.Kind==V13PlatformKind.Port))
+                    p.Area=growth.Generate(room,p.Area.NodeId,-1,-1,true,0);
+                p.X=p.YQ=0;
+                p.Area.Ports.Clear();
+                p.Area.Spent=0;
+                foreach(var l in p.Area.Links) p.Area.Spent+=l.Debit;
+            }
+        }
+        return false;
     }
 
     // A row excludes the shared endpoints. Its bounds include the actual
@@ -94,7 +216,7 @@ public sealed class RoomV13TerrainRoom
         foreach(var c in strip.Crossings)
         {
             if(c.Bridge!=null){c.Bridge.X+=x;c.Bridge.YQ+=yQ;}
-            else {Move(c.Forward);Move(c.Reverse);}
+            else if(!c.Walk) {Move(c.Forward);Move(c.Reverse);}
             result.Crossings.Add(c);
         }
     }
@@ -129,7 +251,7 @@ public sealed class RoomV13TerrainRoom
         var forks=new RoomV13Junction.Fork[rows.Count];
         if(!costs.ContainsKey(id)) costs[id]=0;
         if(rows.Count<2) return forks;
-        double cap=room.Plan.Budgets[id].MovementBudget/count;
+        double cap=Math.Min(room.Plan.Budgets[id].MovementBudget/count,5/(policy.JumpFraction*count));
         for(int i=1;i<rows.Count;i++)
         {
             var lower=rows[i-1];var upper=rows[i];
@@ -139,7 +261,7 @@ public sealed class RoomV13TerrainRoom
             double midQ=(upper.YQ+upper.Level(side,id)+lower.YQ+lower.Level(side,id))*.5;
             double y=upper.YQ*.25+pad.Top-midQ*.25;
             forks[i]=junction.Select(x+policy.BridgeMin+body.Pad,y,cap);
-            costs[id]+=forks[i].Cost;
+            costs[id]+=policy.Debit(room.Plan.Budgets[id].MovementBudget,forks[i].Cost);
         }
         return forks;
     }
@@ -153,7 +275,14 @@ public sealed class RoomV13TerrainRoom
             neighbors[i]=(side>0 ? r.First : r.Last).Area.NodeId;
             levels[i]=r.YQ+r.Level(side,owner.Area.NodeId);
         }
-        return junction.Connect(owner,side,neighbors,levels,forks);
+        int first=owner.Area.Links.Count;
+        int offset=junction.Connect(owner,side,neighbors,levels,forks);
+        for(int i=first;i<owner.Area.Links.Count;i++)
+        {
+            var link=owner.Area.Links[i];
+            link.Debit=policy.Debit(owner.Area.Movement,link.Cost);
+        }
+        return offset;
     }
 
     void Arms(V13PlacedArea hub,int side,List<Row> rows,RoomV13Junction.Fork[] forks)
@@ -300,6 +429,33 @@ public sealed class RoomV13TerrainRoom
                 var b=result.Solids[j];
                 if(Math.Max(b.Bottom-a.Top,a.Bottom-b.Top)<body.BodyHeight+body.Margin)
                     throw new InvalidOperationException("No walking clearance at X="+b.Left);
+            }
+        }
+        // A packed seam can still be a jump. Test against the complete room
+        // with only this bridge removed, so adjacent rows stay protected.
+        if(result.Packed)
+        {
+            var solver=new RoomV13Jump(body,policy.HorizontalPower);
+            foreach(var c in result.Crossings)
+            {
+                if(c.Bridge==null || c.Bridge.Width>solver.Reach(0)) continue;
+                var src=result.Areas[c.FromNode];var dst=result.Areas[c.ToNode];
+                var s=Port(src,dst);var t=Port(dst,src);
+                var box=c.Bridge.Pad(0);
+                if(!result.Solids.Remove(box)) throw new InvalidOperationException("Missing seam.");
+                if(solver.Sample(s,t,t,result.Solids,true,out var f) &&
+                   solver.Sample(t,s,s,result.Solids,true,out var r))
+                {
+                    var forward=solver.Materialize(f);var reverse=solver.Materialize(r);
+                    double debit=policy.Debit(src.Area.Movement,Math.Max(f.Cost,r.Cost));
+                    if(debit<=src.Area.Remaining && forward.Clear(result.Solids) && reverse.Clear(result.Solids))
+                    {
+                        c.Bridge=null;c.Forward=forward;c.Reverse=reverse;c.Debit=debit;
+                        src.Area.Spent+=debit;
+                        continue;
+                    }
+                }
+                result.Solids.Add(box);
             }
         }
         result.EntryIndex=Graph.EntryId;

@@ -66,14 +66,20 @@ public sealed class V13TerrainPolicy
     public double EasyChance=.40, BoostPerPoint=.15, DecayPerBudget=.01, HorizontalPower=3;
     public double MinJumpCost=.15, MicroChance=.4, Roughness=.5, VerticalBias=0;
     public int BridgeMin=3, BridgeMax=7;
-    public double PortJumpChance=.35, PortBudgetFraction=.2;
+    public double PlatformsPerCell=.75,RoomAspect=1.3;
+    public int AreaSide=21, FillCells=5;
+    public double JumpFraction=.05, DifficultyReference=8;
+    public double Difficulty(double movement) => movement/(movement+DifficultyReference);
+    public double RecoveryFloor(double movement) => Math.Clamp(EasyChance+.35-.70*Difficulty(movement),.05,.95);
+    public double Debit(double movement,double effort) => movement*JumpFraction*(effort/5);
 
     public void Validate()
     {
         if(CenterMin<1 || CenterMax<CenterMin || CenterMax>512 || MaxGroups<1 || MaxGroups>16 ||
            MaxGrowth<1 || MaxGrowth>256 || Candidates<1 || Candidates>128 ||
            BridgeMin<1 || BridgeMax<BridgeMin || BridgeMax>128 ||
-           !(PortJumpChance>=0 && PortJumpChance<=1 && PortBudgetFraction>=0 && PortBudgetFraction<=1 &&
+           !(PlatformsPerCell>=.1 && PlatformsPerCell<=10 && RoomAspect>=.5 && RoomAspect<=3 &&
+             AreaSide>=12 && AreaSide<=64 && FillCells>=2 && FillCells<=9 && JumpFraction>0 && JumpFraction<=1 && DifficultyReference>0 && DifficultyReference<100000 &&
              EasyChance>=0 && EasyChance<=1 && BoostPerPoint>=0 && BoostPerPoint<=1 &&
              DecayPerBudget>=0 && DecayPerBudget<=1 && HorizontalPower>=1 && HorizontalPower<=8 &&
              MinJumpCost>0 && MinJumpCost<=2 && MicroChance>=0 && MicroChance<=1 &&
@@ -82,10 +88,10 @@ public sealed class V13TerrainPolicy
     }
 
     // A free connector never consumes a recovery step. Probability belongs to a path.
-    public double NextChance(double current,double actual,double initial)
+    public double NextChance(double current,double actual,double initial,double baseline=-1)
     {
         if(actual<=0) return current;
-        double floor=EasyChance+BoostPerPoint*Math.Max(0,actual-2);
+        double floor=(baseline<0 ? EasyChance : baseline)+BoostPerPoint*Math.Max(0,actual-2);
         return Math.Min(1,Math.Max(floor,current-initial*DecayPerBudget));
     }
 

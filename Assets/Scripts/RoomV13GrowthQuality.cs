@@ -48,6 +48,18 @@ internal sealed class RoomV13GrowthQuality
         return 1.5/(1+count);
     }
 
+    public int Coverage(int side)
+    {
+        int mask=0,count=0;
+        int Bin(double v)=>Math.Clamp((int)Math.Floor(3*(v/side+.5)),0,2);
+        foreach(var b in bounds)
+        {
+            int bit=1<<(3*Bin(b.Top)+Bin(X(b)));
+            if((mask&bit)==0){count++;mask|=bit;}
+        }
+        return count;
+    }
+
     public double Easy(int index)=>recovery[index];
 
     static V13Box Bounds(V13Platform p)

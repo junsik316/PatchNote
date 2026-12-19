@@ -70,6 +70,9 @@ public static class RoomV13TerrainChecks
         Near(jump.Cost(.8*jump.Reach(0),0),2.56,"Horizontal fatigue");
         Near(jump.Cost(.8*jump.Reach(.8*body.Rise),.8*body.Rise),4.1216,"Diagonal fatigue");
         Require(double.IsInfinity(jump.Cost(1,body.Rise+.25)),"Over-height credit");
+        Near(policy.Debit(10,5),.5,"Five percent of ten");
+        Near(policy.Debit(100,5),5,"Five percent of one hundred");
+        Require(policy.RecoveryFloor(2)>policy.RecoveryFloor(20),"Difficulty weighting");
         Near(policy.NextChance(.4,4,10),.7,"Recovery");
         Near(policy.NextChance(.7,1,10),.6,"Decay");
         Near(policy.NextChance(.7,1,20),.5,"Total budget decay");
@@ -124,6 +127,17 @@ public static class RoomV13TerrainChecks
         budget.MovementBudget=100;
         var limited=new RoomV13AreaGrowth(body,new V13TerrainPolicy{MaxGrowth=1}).Generate(room,id);
         Require(limited.GrowthLimited && limited.Spent<=5,"Iteration limit");
+        Require(zero.Side==limited.Side && limited.Side==policy.AreaSide,"Difficulty changed area size");
+        budget.MovementBudget=2;
+        var low=new RoomV13AreaGrowth(body,new V13TerrainPolicy{FillCells=2}).Generate(room,id);
+        Require(low.Side==limited.Side && low.Difficulty<limited.Difficulty &&
+            low.Filled>=2 && !low.GrowthLimited && low.Remaining>0,"Coverage stop");
+        var sample=new[]{new V13PlacedArea{Area=limited},new V13PlacedArea{Area=low}};
+        var sparse=new RoomV13Grid(sample,new V13TerrainPolicy{PlatformsPerCell=.5});
+        var dense=new RoomV13Grid(sample,new V13TerrainPolicy{PlatformsPerCell=2});
+        Require(sparse.Columns*sparse.Rows>dense.Columns*dense.Rows,"Density did not change partitions");
+        Require(sparse.Index(sparse.Left,sparse.Bottom)==0 && sparse.Index(sparse.Right,sparse.Top)==-1,
+            "Grid boundary ownership");
         var small=new V13Motion{MaxStep=0};
         var flat=RoomV13Platform.Make(-13,true,small,policy,.5);
         foreach(var g in flat.Groups)
@@ -198,7 +212,8 @@ public static class RoomV13TerrainChecks
                 Require(link.Cost<=5 && link.Reverse!=null && link.Forward!=null,"Bidirectional cap");
                 Near(link.Cost,Math.Max(link.Forward.Cost,link.Reverse.Cost),"Directional cost");
             }
-            move+=link.Cost;
+            Near(link.Debit,area.Movement*.05*link.Cost/5,"Relative movement charge");
+            move+=link.Debit;
         }
         Require(paid==growth,"Missing paid jump");
         Near(combat,area.Combat,"C shares");
@@ -220,10 +235,12 @@ public static class RoomV13TerrainChecks
 
     sealed class GrowthCoverage
     {
-        public int Compact,Total;
+        public int Compact,Total,DirectRooms,DirectEdges,Bridges,InnerPorts;
+        public readonly StringBuilder Rooms=new StringBuilder("topology,doors,fixture,seed,packed,width,height,platforms,columns,rows,pitch,occupied,outside,ramps,bridges\n");
+        public readonly StringBuilder Ports=new StringBuilder("topology,doors,fixture,seed,packed,from,to,kind,fromPad,toPad,goalX,goalY,score,effort,debit,fromX,fromY,toX,toY\n");
         public int Stacked,Turns,Interior,Normal,HighPorts,Flat,Steps,HighSteps;
-        public readonly StringBuilder Reach=new StringBuilder("topology,doors,fixture,seed,node,parent,child,minimumCost,safeCost,forwardCost,reverseCost,launchX,launchY,landingX,landingY,horizontalDelay,secondAt,reverseDelay,reverseSecondAt\n");
-        public readonly StringBuilder Areas=new StringBuilder("topology,doors,fixture,seed,node,role,left,bottom,right,top,ports,movement,spent,combat,portHeightGap,aboveSingleApex,side,coreWidth,coreHeight,aspect,reachCells,safeCells,rechecked\n");
+        public readonly StringBuilder Reach=new StringBuilder("topology,doors,fixture,seed,node,parent,child,minimumCost,safeCost,forwardCost,reverseCost,launchX,launchY,landingX,landingY,horizontalDelay,secondAt,reverseDelay,reverseSecondAt,debit\n");
+        public readonly StringBuilder Areas=new StringBuilder("topology,doors,fixture,seed,node,role,left,bottom,right,top,ports,movement,spent,combat,portHeightGap,aboveSingleApex,side,coreWidth,coreHeight,aspect,reachCells,safeCells,rechecked,difficulty,filled,limited\n");
         public void Check(V13Area area,V13Motion body)
         {
             bool normal=area.Role==RoomV13GameplayRole.Normal;
@@ -270,6 +287,35 @@ public static class RoomV13TerrainChecks
         GrowthCoverage coverage,StringBuilder trace,int fixture,int seed,Dictionary<(RoomTopologyType,double),HashSet<(int,int)>> patterns)
     {
         var result=RoomV13TerrainRoom.Build(room,body,policy);
+        if(!result.Packed) coverage.DirectRooms++;
+        var grid=result.Grid;
+        int platforms=0,ramps=0;
+        double leftEdge=double.MaxValue,rightEdge=double.MinValue,bottomEdge=double.MaxValue,topEdge=double.MinValue;
+        foreach(var placed in result.Areas)
+        {
+            platforms+=placed.Area.Platforms.Count;
+            ramps+=placed.Area.Platforms.FindAll(p=>p.Kind==V13PlatformKind.Ramp).Count;
+        }
+        foreach(var box in result.Solids)
+        {
+            leftEdge=Math.Min(leftEdge,box.Left);rightEdge=Math.Max(rightEdge,box.Right);
+            bottomEdge=Math.Min(bottomEdge,box.Bottom);topEdge=Math.Max(topEdge,box.Top);
+        }
+        if(grid!=null)
+        {
+            int counted=grid.Outside;
+            for(int y=0;y<grid.Rows;y++)
+            for(int x=0;x<grid.Columns;x++) counted+=grid.Count(x,y);
+            Require(counted==platforms && grid.Occupied>0,"Stale density grid");
+            Require(grid.Columns*grid.Rows*policy.PlatformsPerCell>=grid.PlatformCount,"Undersized grid");
+        }
+        coverage.Rooms.AppendLine(string.Format(CultureInfo.InvariantCulture,
+            "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12},{13},{14}",
+            room.Graph.Topology,room.Graph.DoorCount,fixture,seed,result.Packed,rightEdge-leftEdge,topEdge-bottomEdge,
+            platforms,grid?.Columns,grid?.Rows,grid?.Pitch,grid?.Occupied,grid?.Outside,ramps,
+            result.Crossings.FindAll(c=>c.Bridge!=null).Count));
+        if(seed==0 && fixture==1)
+            Require(Signature(result)==Signature(RoomV13TerrainRoom.Build(room,body,policy)),"Unstable room");
         var graph=room.Graph;
         Require(result.Areas.Count==graph.Nodes.Count && result.Crossings.Count==graph.Edges.Count,
             "Room lost a node or edge");
@@ -286,7 +332,8 @@ public static class RoomV13TerrainChecks
             var from=nodes[left];var to=nodes[right];
             var a=from.World(from.Area.PortTo(right).Surface);
             var b=to.World(to.Area.PortTo(left).Surface);
-            if(c.Bridge!=null)
+            if(c.Walk) Require((a.Right==b.Left || b.Right==a.Left) && a.Top==b.Top,"Broken walk");
+            else if(c.Bridge!=null)
                 Require(a.Right==c.Bridge.X && b.Left==c.Bridge.End && a.Top==b.Top &&
                     c.Bridge.Top(0)==a.Top,"Room bridge missed the port");
             else
@@ -298,7 +345,19 @@ public static class RoomV13TerrainChecks
                 Near(c.Forward.StartY,a.Top,"Translated takeoff");
                 Near(c.Reverse.StartY,b.Top,"Translated return");
             }
-            charges[left]+=c.Cost;
+            Near(c.Debit,policy.Debit(from.Area.Movement,c.Cost),"External charge");
+            if(c.Bridge!=null) coverage.Bridges++;
+            else if(!c.Walk && !c.Support) coverage.DirectEdges++;
+            if(!result.Packed) Require(c.Bridge==null,"Bridge in direct layout");
+            var core=from.World(from.Area.CoreBounds());
+            if(a.Left>core.Left && a.Right<core.Right) coverage.InnerPorts++;
+            coverage.Ports.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10:R},{11:R},{12:R},{13:R},{14:R},{15:R},{16:R},{17:R},{18:R}",
+                graph.Topology,graph.DoorCount,fixture,seed,result.Packed,left,right,
+                c.Bridge!=null ? "bridge" : c.Walk ? "walk" : c.Support ? "support" : "jump",
+                from.Area.PortTo(right).Platform,to.Area.PortTo(left).Platform,c.GoalX,c.GoalY,c.Score,
+                c.Cost,c.Debit,(a.Left+a.Right)/2,a.Top,(b.Left+b.Right)/2,b.Top));
+            charges[left]+=c.Debit;
         }
         bool Joined(int a,int b) => edges.Contains((Math.Min(a,b),Math.Max(a,b)));
         foreach(var r in graph.Routes)
@@ -334,11 +393,11 @@ public static class RoomV13TerrainChecks
                 if(aspect<=1.5) coverage.Compact++;
             }
             coverage.Areas.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11:R},{12:R},{13:R},{14},{15},{16},{17},{18},{19:R},{20},{21},{22}",
+                "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11:R},{12:R},{13:R},{14},{15},{16},{17},{18},{19:R},{20},{21},{22},{23:R},{24},{25}",
                 graph.Topology,graph.DoorCount,fixture,seed,a.NodeId,a.Role,bounds.Left,bounds.Bottom,
                 bounds.Right,bounds.Top,a.Ports.Count,a.Movement,a.Spent,a.Combat,
                 a.PortHeightGap(),a.PortHeightGap()>body.PhysicalSingleRise,
-                a.Side,w,h,aspect,a.ReachCells,a.SafeCells,a.Rechecked));
+                a.Side,w,h,aspect,a.ReachCells,a.SafeCells,a.Rechecked,a.Difficulty,a.Filled,a.GrowthLimited));
             var reachable=new HashSet<int>{0};
             foreach(var link in a.Links)
             {
@@ -355,10 +414,10 @@ public static class RoomV13TerrainChecks
                     Require(forward.LandingSpeed<=body.SafeLandingSpeed && reverse.LandingSpeed<=body.SafeLandingSpeed,
                         "Unsafe impact");
                     coverage.Reach.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                        "{0},{1},{2},{3},{4},{5},{6},{7:R},{8:R},{9:R},{10:R},{11:R},{12:R},{13:R},{14:R},{15:R},{16:R},{17:R},{18:R}",
+                        "{0},{1},{2},{3},{4},{5},{6},{7:R},{8:R},{9:R},{10:R},{11:R},{12:R},{13:R},{14:R},{15:R},{16:R},{17:R},{18:R},{19:R}",
                         graph.Topology,graph.DoorCount,fixture,seed,a.NodeId,link.From,link.To,
                         link.MinimumCost,link.SafeCost,forward.Cost,reverse.Cost,forward.StartX,forward.StartY,
-                        forward.EndX,forward.EndY,forward.HorizontalDelay,forward.SecondAt,reverse.HorizontalDelay,reverse.SecondAt));
+                        forward.EndX,forward.EndY,forward.HorizontalDelay,forward.SecondAt,reverse.HorizontalDelay,reverse.SecondAt,link.Debit));
                 }
                 if(link.Forward==null)
                 {
@@ -379,16 +438,16 @@ public static class RoomV13TerrainChecks
                     if(!patterns.TryGetValue(key,out var shapes)) patterns[key]=shapes=new HashSet<(int,int)>();
                     shapes.Add((gap,riseQ));
                     trace.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                        "{0},{1},{2},{3},{4},{5},{6},{7:R},{8:R},{9},{10},{11:R},{12:R},{13},{14:R}",
+                        "{0},{1},{2},{3},{4},{5},{6},{7:R},{8:R},{9},{10},{11:R},{12:R},{13},{14:R},{15:R}",
                         graph.Topology,graph.DoorCount,fixture,seed,a.NodeId,link.To,side,link.ForkGoalX,
-                        link.ForkGoalY,gap,riseQ*.25,link.ForkScore,link.Cost,link.PreferredJump,a.Movement));
+                        link.ForkGoalY,gap,riseQ*.25,link.ForkScore,link.Cost,link.PreferredJump,a.Movement,link.Debit));
                     Require(q.YQ>p.YQ && link.Cost>0 && link.Reverse!=null,"Flat or unpaid fork");
                 }
             }
             Require(reachable.Count==a.Platforms.Count,"Unreachable platform");
             foreach(var port in a.Ports) Require(reachable.Contains(port.Platform),"Unreachable port");
         }
-        if(graph.Topology!=RoomTopologyType.Separate)
+        if(result.Packed)
         {
             Require(forks>0,"Topology collapsed into a single path");
             if(rank>0) Require(forks==2*rank,"Loop endpoints must split and rejoin");
@@ -456,8 +515,8 @@ public static class RoomV13TerrainChecks
         int rooms=0,forks=0,routes=0,modules=0,bridges=0,jumps=0,limited=0;
         var coverage=new GrowthCoverage();
         var patterns=new Dictionary<(RoomTopologyType,double),HashSet<(int,int)>>();
-        var trace=new StringBuilder("topology,doors,fixture,seed,node,shelf,side,goalDx,goalDy,gap,rise,score,cost,v12Band,movement\n");
-        var csv=new StringBuilder("topology,doors,fixture,seed,route,node,role,platforms,ports,combat,movement,spent,remaining,limited,exitCost\n");
+        var trace=new StringBuilder("topology,doors,fixture,seed,node,shelf,side,goalDx,goalDy,gap,rise,score,cost,v12Band,movement,debit\n");
+        var csv=new StringBuilder("topology,doors,fixture,seed,route,node,role,platforms,ports,combat,movement,spent,remaining,limited,exitCost,exitDebit\n");
         var types=new[]{MapTree.NodeType.common,MapTree.NodeType.common,MapTree.NodeType.hard,
             MapTree.NodeType.elite,MapTree.NodeType.reward};
         foreach(RoomTopologyType topology in Enum.GetValues(typeof(RoomTopologyType)))
@@ -487,7 +546,7 @@ public static class RoomV13TerrainChecks
                         var a=placed.Area;
                         var exit=i<result.Crossings.Count ? result.Crossings[i] : null;
                         double cost=exit?.Cost ?? 0;
-                        CheckArea(a,room,motion,cost);
+                        CheckArea(a,room,motion,exit?.Debit ?? 0);
                         modules++;
                         if(a.GrowthLimited) limited++;
                         if(f==0) Require(a.Combat==0,"Combat in start");
@@ -496,7 +555,8 @@ public static class RoomV13TerrainChecks
                             var next=result.Areas[i+1];
                             var from=placed.World(a.PortTo(next.Area.NodeId).Surface);
                             var to=next.World(next.Area.PortTo(a.NodeId).Surface);
-                            if(exit.Bridge!=null)
+                            if(exit.Walk) Require(from.Right==to.Left && from.Top==to.Top,"Broken strip walk");
+                            else if(exit.Bridge!=null)
                             {
                                 bridges++;
                                 Require(cost==0 && from.Right==exit.Bridge.X && to.Left==exit.Bridge.End &&
@@ -510,9 +570,9 @@ public static class RoomV13TerrainChecks
                             }
                         }
                         csv.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                            "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9:R},{10:R},{11:R},{12:R},{13},{14:R}",
+                            "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9:R},{10:R},{11:R},{12:R},{13},{14:R},{15:R}",
                             topology,doors,f,seed,route.Id,a.NodeId,a.Role,a.Platforms.Count,a.Ports.Count,
-                            a.Combat,a.Movement,a.Spent,a.Remaining,a.GrowthLimited,cost));
+                            a.Combat,a.Movement,a.Spent,a.Remaining,a.GrowthLimited,cost,exit?.Debit ?? 0));
                     }
                 }
             }
@@ -523,7 +583,9 @@ public static class RoomV13TerrainChecks
         Require(coverage.Steps>0 && coverage.Flat*4<coverage.Steps,"Horizontal growth dominates");
         Require(coverage.Stacked>0 && coverage.Turns>0 && coverage.Interior>0,
             "Internal growth regressed to outward-only chains");
-        Require(jumps>0 && bridges>0,"Port coverage");
+        Require(coverage.DirectRooms>rooms/2 && coverage.DirectEdges>coverage.Bridges*3 && coverage.InnerPorts>0,
+            "External growth regressed to packed rows or extreme pads");
+        Require(jumps>bridges,"Direct jumps should dominate");
         foreach(var type in new[]{RoomTopologyType.Branching,RoomTopologyType.Ring})
         {
             bool varies=false;
@@ -532,6 +594,8 @@ public static class RoomV13TerrainChecks
             Require(varies,"Fixed fork shape across goals at the same budget for "+type);
         }
         Directory.CreateDirectory("Library/PatchNote");
+        File.WriteAllText("Library/PatchNote/v13-layout.csv",coverage.Rooms.ToString());
+        File.WriteAllText("Library/PatchNote/v13-ports.csv",coverage.Ports.ToString());
         File.WriteAllText("Library/PatchNote/v13-reach.csv",coverage.Reach.ToString());
         File.WriteAllText("Library/PatchNote/v13-areas.csv",coverage.Areas.ToString());
         File.WriteAllText("Library/PatchNote/v13-forks.csv",trace.ToString());

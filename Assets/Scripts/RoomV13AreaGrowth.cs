@@ -6,7 +6,7 @@ public sealed class V13Link
     public int From, To;
     public V13Flight Forward, Reverse;
     // Local target displacement from the launch pad centre, in tiles.
-    public double MinimumCost,SafeCost;
+    public double MinimumCost,SafeCost,Debit;
     public double ForkGoalX,ForkGoalY,ForkScore;
     public bool PreferredJump;
     public double Cost => From==To || Forward==null ? 0 : Math.Max(Forward.Cost,Reverse.Cost);
@@ -24,7 +24,8 @@ public sealed class V13Area
 {
     public int NodeId, Seed;
     public RoomV13GameplayRole Role;
-    public double Combat, Movement, Spent, Roughness, ReservedForExit;
+    public double Combat, Movement, Spent, Roughness, Difficulty;
+    public int Filled;
     public double Remaining => Math.Max(0,Movement-Spent);
     public bool GrowthLimited;
     // Keep both port banks separated even after adding recovery jumps.
@@ -83,11 +84,11 @@ public sealed class RoomV13AreaGrowth
         solver=new RoomV13Jump(body,policy.HorizontalPower);
     }
 
-    public V13Area Generate(RoomV13CompositionResult room,int id,int previous=-1,int next=-1,bool reserveExit=false)
-        => Generate(room,id,previous,next,reserveExit,false,0);
+    public V13Area Generate(RoomV13CompositionResult room,int id,int previous=-1,int next=-1)
+        => Generate(room,id,previous,next,false,0);
 
     internal V13Area Generate(RoomV13CompositionResult room,int id,int previous,int next,
-        bool reserveExit,bool deferOtherPorts,double junctionCost)
+        bool deferOtherPorts,double junctionCost)
     {
         if(room==null || room.AuthoredBoss || room.Graph==null || room.Plan==null ||
            room.Graph.Version!=RoomV12Graph.RouteSchemaVersion || room.Plan.Status!=RoomV13PlanStatus.Success)
@@ -114,25 +115,29 @@ public sealed class RoomV13AreaGrowth
         if(junctionCost>area.Movement+1e-8)
             throw new InvalidOperationException("Insufficient junction budget at node "+id);
         area.Spent=junctionCost;
-        area.Roughness=Math.Min(1,policy.Roughness*(.6+.6*area.Movement/(area.Movement+8)+.05*node.Degree));
+        area.Difficulty=policy.Difficulty(area.Movement);
+        area.Roughness=Math.Min(1,policy.Roughness*(.6+.6*area.Difficulty+.05*node.Degree));
         int seed=SeedUtility.Derive(node.Seed,SeedDomain.Terrain);
-        area.Side=(int)Math.Ceiling(Math.Max(3*body.Pad,Math.Min(40,10+4*Math.Sqrt(area.Remaining))));
+        area.Side=Math.Max(3*body.Pad,policy.AreaSide);
         if(node.Type==RoomV12NodeType.Area)
         {
             AddCenter(area,seed);
             var field=new RoomV13GrowthQuality(body,solver,room.Graph.Topology!=RoomTopologyType.Ring &&
                 room.Graph.Topology!=RoomTopologyType.ChordedRing);
-            field.Record(area.Platforms[0],-1,policy.EasyChance);
-            double reserve=Math.Min(area.Remaining,Math.Min(5,area.Movement*policy.PortBudgetFraction));
-            if(reserveExit && next>=0 && reserve>=policy.MinJumpCost)
-                area.ReservedForExit=reserve;
+            field.Record(area.Platforms[0],-1,policy.RecoveryFloor(area.Movement));
             var map=new RoomV13ReachMap(area,body,solver,area.Side);
             map.Publish(0);
-            for(int i=1;i<=policy.MaxGrowth && area.Remaining-area.ReservedForExit>=policy.MinJumpCost;i++)
-                if(!Extend(area,map,field,SeedUtility.Derive(seed,i))) break;
+            area.Filled=field.Coverage(area.Side);
+            while(area.Movement>0 && area.Filled<policy.FillCells &&
+                  area.Remaining>=policy.Debit(area.Movement,policy.MinJumpCost))
+            {
+                int i=area.Platforms.Count;
+                if(i>policy.MaxGrowth || !Extend(area,map,field,SeedUtility.Derive(seed,i)))
+                {area.GrowthLimited=true;break;}
+                area.Filled=field.Coverage(area.Side);
+            }
             area.ReachCells=map.Cells.Count;area.Rechecked=map.Rechecked;
             foreach(var cell in map.Cells.Values) if(cell.Exists(o=>o.Safe)) area.SafeCells++;
-            area.GrowthLimited=area.Remaining-area.ReservedForExit>=policy.MinJumpCost;
             AssignCombat(area);
         }
         else
@@ -220,11 +225,12 @@ public sealed class RoomV13AreaGrowth
     bool Extend(V13Area area,RoomV13ReachMap map,RoomV13GrowthQuality field,int key)
     {
         int index=area.Platforms.Count;
-        double available=area.Remaining-area.ReservedForExit;
+        double available=Math.Min(5,area.Remaining/policy.Debit(area.Movement,5)*5);
         double easy=field.Easy(index-1);
         double target=policy.SampleCost(new SeededRandom(key),easy,available);
         bool high=index==1 && body.Jumps>1 && area.Role==RoomV13GameplayRole.Normal &&
-            available>=3.3 && body.Rise>body.PhysicalSingleRise;
+            available>=3.3 && body.Rise>body.PhysicalSingleRise &&
+            new SeededRandom(SeedUtility.Attempt(key,31)).NextDouble()<Math.Min(1,1.8*area.Difficulty);
         if(high) target=Math.Min(available,Math.Max(target,3.7));
         double best=double.NegativeInfinity;
         V13Platform selected=null;
@@ -302,8 +308,9 @@ public sealed class RoomV13AreaGrowth
             area.ClimbSide=selected.End>=footprint.Right ? 1 : -1;
         }
         Append(area,selected,accepted);
-        area.Spent+=step.Cost;
-        field.Record(selected,step.From,policy.NextChance(easy,step.Cost,area.Movement));
+        step.Debit=policy.Debit(area.Movement,step.Cost);
+        area.Spent+=step.Debit;
+        field.Record(selected,step.From,policy.NextChance(easy,step.Cost,area.Movement,policy.RecoveryFloor(area.Movement)));
         map.Publish(index);
         return true;
     }
