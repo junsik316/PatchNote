@@ -83,6 +83,28 @@ public abstract class TelegraphedMeleeController : EnemyController
             height / Mathf.Max(0.0001f, Mathf.Abs(parentScale.y)), 1f);
     }
 
+    protected override bool CanStartAttack(float distance)
+    {
+        if (player == null || bodyCollider == null) return false;
+        Bounds body = bodyCollider.bounds;
+        Rect shape = BuildAttackArea(body, 1f);
+        Vector2 aim = (Vector2)player.position - (Vector2)body.center;
+        if (aim.sqrMagnitude < .0001f) aim = Vector2.right;
+        aim.Normalize();
+        float angle = Mathf.Atan2(aim.y, aim.x) * Mathf.Rad2Deg;
+        Vector2 center = (Vector2)body.center + aim * (Mathf.Min(body.extents.x, body.extents.y) + shape.width * .5f - .12f);
+        foreach (Collider2D hit in Physics2D.OverlapBoxAll(center, shape.size, angle))
+        {
+            if (hit == null || hit.isTrigger ||
+                (hit.transform != player && !hit.transform.IsChildOf(player))) continue;
+            bool blocked = false;
+            foreach (RaycastHit2D wall in Physics2D.LinecastAll(body.center, hit.bounds.center))
+                if (IsGround(wall.collider)) { blocked = true; break; }
+            if (!blocked) return true;
+        }
+        return false;
+    }
+
     protected override void TryAttack()
     {
         if (pending || Time.time < nextAttackTime ||
