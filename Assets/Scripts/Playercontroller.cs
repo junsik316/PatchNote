@@ -40,8 +40,8 @@ public class Playercontroller : MonoBehaviour
     [SerializeField] private LayerMask groundLayers = ~0;
     [SerializeField, Range(0.5f, 0.95f)] private float minGroundNormalY = 0.65f;
     [SerializeField, Min(0.01f)] private float groundProbeDistance = 0.09f;
-    [SerializeField, Min(0f)] private float coyoteTime = 0.09f;
-    [SerializeField, Min(0f)] private float jumpBufferTime = 0.10f;
+    [SerializeField, Min(0f)] private float coyoteTime = 0.12f;
+    [SerializeField, Min(0f)] private float jumpBufferTime = 0.15f;
 
     public float MaxStepHeight => maxStepHeight;
 
