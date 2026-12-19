@@ -10,6 +10,25 @@ public partial class RoomMaker
     Tile[] v13Tiles;
     Sprite v13Sprite;
     Texture2D v13Texture;
+    Transform v13Player;
+    RoomV13TerrainRoute v13Route;
+    public string V13ColliderNote { get; private set; }
+
+    public static Color V13AreaColor(V13PlacedArea a) => a.Terminal
+        ? new Color(.73f,.76f,.8f) : Color.HSVToRGB(Mathf.Repeat(.58f+a.Area.NodeId*.618034f,1),.56f,.94f);
+
+    void OnGUI()
+    {
+        if(v13Grid==null || v13Player==null || v13Route==null || Event.current.type!=EventType.Repaint) return;
+        Vector3 local=v13Player.position-V13PreviewOrigin;
+        var a=v13Route.NearestArea(local.x,local.y);
+        if(a==null) return;
+        GUI.Box(new Rect(12,Screen.height-42,210,28),"Nearest   "+a.Label);
+        var old=GUI.color;
+        GUI.color=V13AreaColor(a);
+        GUI.DrawTexture(new Rect(18,Screen.height-35,12,12),Texture2D.whiteTexture);
+        GUI.color=old;
+    }
 
     public V13Motion V13BaseMotion()
     {
@@ -32,12 +51,46 @@ public partial class RoomMaker
         if(v13Tiles!=null) foreach(var tile in v13Tiles) if(tile!=null) Destroy(tile);
         if(v13Sprite!=null) Destroy(v13Sprite);
         if(v13Texture!=null) Destroy(v13Texture);
+        v13Player=null;v13Route=null;V13ColliderNote=null;
         v13Tiles=null; v13Grid=null; v13Sprite=null; v13Texture=null;
+    }
+
+    public static string VerifyV13Surface(Collider2D ground,RoomV13TerrainRoute route,Vector2 origin)
+    {
+        Physics2D.SyncTransforms();
+        foreach(var b in route.Solids)
+            for(int x=(int)b.Left;x<(int)b.Right;x++)
+            {
+                Vector2 top=origin+new Vector2(x+.5f,(float)b.Top);
+                bool below=ground.OverlapPoint(top-Vector2.up*.125f);
+                bool above=ground.OverlapPoint(top+Vector2.up*.125f);
+                if(below && !above) continue;
+                string owner="unassigned";
+                foreach(var a in route.Areas)
+                    if(a.Area.Solids.Exists(local=>a.World(local).Equals(b))) {owner=a.Label;break;}
+                foreach(var c in route.Crossings)
+                    if(c.Bridge!=null && c.Bridge.X<=x && x<c.Bridge.End && c.Bridge.Top(x-c.Bridge.X)==b.Top)
+                        owner=$"bridge {c.FromNode} to {c.ToNode}";
+                return $"V13 collider height mismatch ({ground.GetType().Name}) {owner}, world {top}, "+
+                    $"local ({x+.5}, {b.Top}), below={below}, above={above} (expected True, False)";
+            }
+        return null;
+    }
+
+    public static CustomCollider2D BuildV13Rectangles(GameObject go,RoomV13TerrainRoute route,int dx,int dy)
+    {
+        var shapes=new PhysicsShapeGroup2D();
+        foreach(var b in route.Solids)
+            shapes.AddBox(new Vector2(dx+(float)((b.Left+b.Right)*.5),dy+(float)((b.Bottom+b.Top)*.5)),
+                new Vector2((float)(b.Right-b.Left),(float)(b.Top-b.Bottom)));
+        var exact=go.AddComponent<CustomCollider2D>();
+        exact.SetCustomShapes(shapes);
+        return exact;
     }
 
     // A separate 1 x 0.25 grid avoids rounding or changing the saved integer tile schema.
     // Build and bake before replacing the current playable room.
-    public bool TryShowV13Preview(MapTree.Node node,RoomV13TerrainRoute route,out Vector3 spawn,out string failure)
+    public bool TryShowV13Preview(MapTree.Node node,RoomV13TerrainRoute route,out Vector3 spawn,out string failure,Transform player=null)
     {
         spawn=Vector3.zero; failure=null;
         if(tilemap==null || tileset==null || route==null || route.Areas.Count==0 || !route.Clear())
@@ -58,7 +111,8 @@ public partial class RoomMaker
         var grid=new GameObject("V13.9 terrain preview",typeof(Grid));
         Texture2D texture=null;
         Sprite sprite=null;
-        Tile[] tiles=new Tile[3];
+        string note=null;
+        Tile[] tiles=new Tile[route.Areas.Count+2];
         try
         {
             grid.transform.position=tilemap.CellToWorld(Vector3Int.zero);
@@ -74,22 +128,26 @@ public partial class RoomMaker
             for(int y=0;y<4;y++)for(int x=0;x<16;x++)texture.SetPixel(x,y,Color.white);
             texture.Apply();
             sprite=Sprite.Create(texture,new Rect(0,0,16,4),new Vector2(.5f,.5f),16);
-            var colors=new[]{new Color(.34f,.55f,.72f),new Color(.34f,.74f,.61f),new Color(.82f,.57f,.26f)};
+            const int bridge=0,port=1;
             for(int i=0;i<tiles.Length;i++)
             {
                 var tile=ScriptableObject.CreateInstance<Tile>();
-                tiles[i]=tile; tile.sprite=sprite; tile.color=colors[i]; tile.colliderType=Tile.ColliderType.Grid;
+                tiles[i]=tile; tile.sprite=sprite; tile.color=i==bridge ? new Color(.82f,.57f,.26f) :
+                    i==port ? new Color(.34f,.74f,.61f) : V13AreaColor(route.Areas[i-2]); tile.colliderType=Tile.ColliderType.Grid;
             }
-            void Paint(V13Platform p,int x,int yQ)
+            void Paint(V13Platform p,int x,int yQ,int index)
             {
-                int index=p.Kind==V13PlatformKind.Bridge ? 2 : p.Kind==V13PlatformKind.Port ? 1 : 0;
+                if(p.Kind==V13PlatformKind.Port) index=port;
                 for(int col=0;col<p.Width;col++)
                     for(int q=p.FloorQ(col);q<p.TopQ[col];q++)
                         map.SetTile(new Vector3Int(x+dx+p.X+col,yQ+4*dy+p.YQ+q,0),tiles[index]);
             }
-            foreach(var placed in route.Areas)
-                foreach(var p in placed.Area.Platforms) Paint(p,placed.X,placed.YQ);
-            foreach(var cross in route.Crossings) if(cross.Bridge!=null) Paint(cross.Bridge,0,0);
+            for(int i=0;i<route.Areas.Count;i++)
+            {
+                var placed=route.Areas[i];
+                foreach(var p in placed.Area.Platforms) Paint(p,placed.X,placed.YQ,i+2);
+            }
+            foreach(var cross in route.Crossings) if(cross.Bridge!=null) Paint(cross.Bridge,0,0,bridge);
             go.AddComponent<Rigidbody2D>().bodyType=RigidbodyType2D.Static;
             var composite=go.AddComponent<CompositeCollider2D>();
             composite.generationType=CompositeCollider2D.GenerationType.Manual;
@@ -98,18 +156,20 @@ public partial class RoomMaker
             collider.compositeOperation=Collider2D.CompositeOperation.Merge;
             collider.ProcessTilemapChanges();
             composite.GenerateGeometry();
-            if(composite.pathCount==0) throw new InvalidOperationException("No V13 ground colliders.");
-            // Verify the top edge of every baked column, including quarter steps.
-            // Query just this collider so the original room cannot mask a bad bake.
-            Physics2D.SyncTransforms();
-            foreach(var box in route.Solids)
-                for(int x=(int)box.Left;x<(int)box.Right;x++)
-                {
-                    var top=(Vector2)grid.transform.position+new Vector2(dx+x+.5f,dy+(float)box.Top);
-                    if(!composite.OverlapPoint(top-Vector2.up*.125f) ||
-                        composite.OverlapPoint(top+Vector2.up*.125f))
-                        throw new InvalidOperationException("V13 collider height mismatch at "+top);
-                }
+            Vector2 origin=(Vector2)grid.transform.position+new Vector2(dx,dy);
+            note=VerifyV13Surface(composite,route,origin);
+            if(note!=null)
+            {
+                // Keep the rendered tiles. Replace only the failed merged collider
+                // with the same coalesced rectangles used in jump verification.
+                collider.enabled=false;
+                composite.enabled=false;
+                var exact=BuildV13Rectangles(go,route,dx,dy);
+                var error=VerifyV13Surface(exact,route,origin);
+                if(error!=null) throw new InvalidOperationException($"Seed {node.roomSeed}  {note} / {error}");
+                note=$"Seed {node.roomSeed}  {note}. Using verified rectangle colliders.";
+                Debug.LogWarning(note,this);
+            }
             var entry=route.Areas[Math.Max(0,route.EntryIndex)];
             var pad=entry.World(entry.Area.Platforms[0].Pad(0));
             spawn=grid.transform.position+new Vector3(dx+(float)((pad.Left+pad.Right)*.5),
@@ -124,6 +184,7 @@ public partial class RoomMaker
             failure=ex.Message;return false;
         }
         ClearPreviousRoom();ResetGraphPlacement();
+        v13Route=route;v13Player=player;V13ColliderNote=note;
         v13Grid=grid;v13Tiles=tiles;v13Texture=texture;v13Sprite=sprite;
         V13PreviewOrigin=grid.transform.position+new Vector3(dx,dy,0);
         currentNode=node;

@@ -183,6 +183,7 @@ public static class RoomV13TerrainChecks
     sealed class GrowthCoverage
     {
         public int Stacked,Turns,Interior;
+        public readonly StringBuilder Areas=new StringBuilder("topology,doors,fixture,seed,node,role,left,bottom,right,top,ports,movement,spent,combat\n");
         public void Check(V13Area area,V13Motion body)
         {
             var parents=new Dictionary<int,V13Link>();
@@ -259,6 +260,19 @@ public static class RoomV13TerrainChecks
             var a=placed.Area;
             CheckArea(a,room,body,charges[a.NodeId]);
             coverage.Check(a,body);
+            var bounds=placed.Footprint();
+            foreach(var local in a.Solids)
+            {
+                var b=placed.World(local);
+                Require(bounds.Left<=b.Left && bounds.Bottom<=b.Bottom &&
+                    bounds.Right>=b.Right && bounds.Top>=b.Top,"Area outline missed a solid");
+            }
+            var pad=placed.World(a.Platforms[0].Pad(0));
+            Require(result.NearestArea((pad.Left+pad.Right)*.5,pad.Top)==placed,"Wrong preview area");
+            coverage.Areas.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11:R},{12:R},{13:R}",
+                graph.Topology,graph.DoorCount,fixture,seed,a.NodeId,a.Role,bounds.Left,bounds.Bottom,
+                bounds.Right,bounds.Top,a.Ports.Count,a.Movement,a.Spent,a.Combat));
             var reachable=new HashSet<int>{0};
             foreach(var link in a.Links)
             {
@@ -317,11 +331,45 @@ public static class RoomV13TerrainChecks
     }
 
 #if UNITY_EDITOR
+    static void CheckPreviewCollider()
+    {
+        var route=new RoomV13TerrainRoute();
+        var area=new V13Area{NodeId=17,Role=RoomV13GameplayRole.Normal};
+        var placed=new V13PlacedArea{Area=area,X=-3,YQ=5};
+        route.Areas.Add(placed);
+        area.Solids.Add(new V13Box(0,-.5,2,0));
+        area.Solids.Add(new V13Box(2,-.25,4,.25));
+        area.Solids.Add(new V13Box(0,3,3,3.5));
+        foreach(var b in area.Solids) route.Solids.Add(placed.World(b));
+        var go=new UnityEngine.GameObject("V13 collider check"){hideFlags=UnityEngine.HideFlags.HideAndDontSave};
+        try
+        {
+            go.transform.position=new UnityEngine.Vector3(-9,6,0);
+            var ground=RoomMaker.BuildV13Rectangles(go,route,7,11);
+            var origin=(UnityEngine.Vector2)go.transform.position+new UnityEngine.Vector2(7,11);
+            Require(RoomMaker.VerifyV13Surface(ground,route,origin)==null,"Quarter-step fallback failed");
+            var shift=UnityEngine.Vector2.up*.25f;
+            var low=RoomMaker.VerifyV13Surface(ground,route,origin+shift);
+            var high=RoomMaker.VerifyV13Surface(ground,route,origin-shift);
+            Require(low!=null && low.Contains("A17") && low.Contains("below=False"),"Missed low collider");
+            Require(high!=null && high.Contains("A17") && high.Contains("above=True"),"Missed high collider");
+        }
+        finally
+        {
+            go.SetActive(false);
+            if(UnityEngine.Application.isPlaying) UnityEngine.Object.Destroy(go);
+            else UnityEngine.Object.DestroyImmediate(go);
+        }
+    }
+
     [UnityEditor.MenuItem("PatchNote/Diagnostics/Run v13.9 terrain checks")]
 #endif
     public static void Run()
     {
         Boundaries();
+#if UNITY_EDITOR
+        CheckPreviewCollider();
+#endif
         var motion=new V13Motion();
         var policy=new V13TerrainPolicy();
         int rooms=0,forks=0,routes=0,modules=0,bridges=0,jumps=0,limited=0;
@@ -399,6 +447,7 @@ public static class RoomV13TerrainChecks
             Require(varies,"Fixed fork shape across goals at the same budget for "+type);
         }
         Directory.CreateDirectory("Library/PatchNote");
+        File.WriteAllText("Library/PatchNote/v13-areas.csv",coverage.Areas.ToString());
         File.WriteAllText("Library/PatchNote/v13-forks.csv",trace.ToString());
         File.WriteAllText("Library/PatchNote/v13-terrain.csv",csv.ToString());
         string summary=$"V13.9 terrain passed: {rooms} whole rooms, {forks} forks, {routes} paths, {modules} modules, "+

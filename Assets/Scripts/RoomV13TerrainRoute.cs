@@ -5,6 +5,21 @@ public sealed class V13PlacedArea
 {
     public V13Area Area;
     public int X, YQ;
+    public bool Terminal => Area.Role==RoomV13GameplayRole.Terminal;
+    public string Label => Terminal ? $"T{Area.NodeId}" : $"A{Area.NodeId}  {Area.Role}";
+
+    // World here means room coordinates, before the Unity preview offset.
+    public V13Box Footprint()
+    {
+        double x0=double.MaxValue,y0=double.MaxValue,x1=double.MinValue,y1=double.MinValue;
+        foreach(var b in Area.Solids)
+        {
+            x0=Math.Min(x0,b.Left);x1=Math.Max(x1,b.Right);
+            y0=Math.Min(y0,b.Bottom);y1=Math.Max(y1,b.Top);
+        }
+        return World(new V13Box(x0,y0,x1,y1));
+    }
+
     public V13Box World(V13Box local) => local.Offset(X,YQ*.25);
 }
 
@@ -24,6 +39,23 @@ public sealed class RoomV13TerrainRoute
     public readonly List<V13Crossing> Crossings=new List<V13Crossing>();
     public readonly List<V13Box> Solids=new List<V13Box>();
     public int EntryIndex=-1, GrowthRootIndex=-1;
+
+    // Use actual terrain rather than an enclosing rectangle in stacked rooms.
+    public V13PlacedArea NearestArea(double x,double y)
+    {
+        V13PlacedArea nearest=null;
+        double best=double.PositiveInfinity;
+        foreach(var a in Areas)
+            foreach(var local in a.Area.Solids)
+            {
+                var b=a.World(local);
+                double dx=Math.Max(0,Math.Max(b.Left-x,x-b.Right));
+                double dy=Math.Max(0,Math.Max(b.Bottom-y,y-b.Top));
+                double d=dx*dx+dy*dy;
+                if(d<best){best=d;nearest=a;}
+            }
+        return nearest;
+    }
 
     public static RoomV13TerrainRoute Build(RoomV13CompositionResult room,IReadOnlyList<int> ids,
         V13Motion body,V13TerrainPolicy policy)

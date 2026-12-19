@@ -12,16 +12,36 @@ public sealed class RoomV13TerrainPreview : EditorWindow
     int roomIndex,routeIndex,seam;
     RoomV13TerrainRoute shown;
     string message="";
-    bool showFlights, singlePath;
+    bool showFlights, singlePath,showAreas=true;
+
+    Bounds AreaBounds(V13PlacedArea area)
+    {
+        var b=area.Footprint();
+        return new Bounds(source.V13PreviewOrigin+new Vector3((float)((b.Left+b.Right)*.5),
+            (float)((b.Bottom+b.Top)*.5),0),new Vector3((float)(b.Right-b.Left),(float)(b.Top-b.Bottom),0));
+    }
 
     void OnEnable() => SceneView.duringSceneGui+=DrawFlights;
     void OnDisable() => SceneView.duringSceneGui-=DrawFlights;
 
     void DrawFlights(SceneView view)
     {
-        if(!showFlights || shown==null || source==null || source.mapManager==null ||
+        if(shown==null || source==null || source.mapManager==null ||
            !source.mapManager.IsV12PreviewActive || source.mapManager.V12PreviewResult!=null) return;
         var old=Handles.color;
+        if(showAreas)
+        {
+            foreach(var area in shown.Areas)
+            {
+                var bounds=AreaBounds(area);
+                Handles.color=RoomMaker.V13AreaColor(area);
+                if(!area.Terminal) Handles.DrawWireCube(bounds.center,bounds.size);
+                Handles.Label(new Vector3(bounds.min.x,bounds.max.y+.5f,bounds.center.z),area.Label,
+                    EditorStyles.helpBox);
+            }
+            Handles.color=old;
+        }
+        if(!showFlights) return;
         void Draw(V13Flight flight,Vector3 origin,Color color)
         {
             if(flight==null) return;
@@ -56,7 +76,7 @@ public sealed class RoomV13TerrainPreview : EditorWindow
     // schematic of the intended graph. Fit each axis to the inspector space.
     void Overview()
     {
-        var bounds=new Bounds(source.V13PreviewOrigin,Vector3.zero);
+        var bounds=AreaBounds(shown.Areas[0]);
         foreach(var box in shown.Solids)
         {
             bounds.Encapsulate(source.V13PreviewOrigin+new Vector3((float)box.Left,(float)box.Bottom,0));
@@ -71,15 +91,27 @@ public sealed class RoomV13TerrainPreview : EditorWindow
             float sx=(canvas.width-8)/bounds.size.x,sy=(canvas.height-12)/bounds.size.y;
             float X(double x)=>canvas.x+4+((float)x-min.x)*sx;
             float Y(double y)=>canvas.yMax-6-((float)y-min.y)*sy;
-            foreach(var box in shown.Solids)
+            void Block(V13Box box,Color color) =>
                 EditorGUI.DrawRect(new Rect(X(box.Left),Y(box.Top),
-                    Mathf.Max(1,(float)(box.Right-box.Left)*sx),Mathf.Max(1,(float)(box.Top-box.Bottom)*sy)),Color.cyan);
+                    Mathf.Max(1,(float)(box.Right-box.Left)*sx),Mathf.Max(1,(float)(box.Top-box.Bottom)*sy)),color);
+            foreach(var c in shown.Crossings)
+                if(c.Bridge!=null) Block(c.Bridge.Pad(0),new Color(.82f,.57f,.26f));
+            foreach(var a in shown.Areas)
+                foreach(var box in a.Area.Solids) Block(a.World(box),RoomMaker.V13AreaColor(a));
+            var labels=new System.Collections.Generic.List<Rect>();
             for(int i=0;i<shown.Areas.Count;i++)
             {
                 var a=shown.Areas[i];
                 var pad=a.World(a.Area.Platforms[0].Pad(0));
-                EditorGUI.DrawRect(new Rect(X((pad.Left+pad.Right)/2)-2,Y(pad.Top)-5,5,5),
-                    i==shown.EntryIndex ? Color.green : Color.yellow);
+                float x=X((pad.Left+pad.Right)/2),y=Y(pad.Top);
+                if(i==shown.EntryIndex) EditorGUI.DrawRect(new Rect(x-3,y-6,6,6),Color.green);
+                if(a.Terminal || !showAreas) continue;
+                var label=new Rect(Mathf.Clamp(x-15,canvas.x,canvas.xMax-30),
+                    Mathf.Clamp(y-20,canvas.y,canvas.yMax-17),30,17);
+                if(labels.Exists(other=>other.Overlaps(label))) label.y=y+2;
+                if(label.yMax>canvas.yMax || labels.Exists(other=>other.Overlaps(label))) continue;
+                labels.Add(label);
+                GUI.Label(label,"A"+a.Area.NodeId,EditorStyles.whiteMiniLabel);
             }
         }
         if(GUILayout.Button("Frame terrain in Scene View") && SceneView.lastActiveSceneView!=null)
@@ -138,7 +170,8 @@ public sealed class RoomV13TerrainPreview : EditorWindow
             }
             EditorGUILayout.HelpBox((singlePath ? "Isolated path. " :
                 $"Whole room · {routes.Count} routes · {plan.Graph.Nodes.Count} nodes · {plan.Graph.Edges.Count} edges. ")+
-                "Green ports, orange bridges. No enemies or live doors.",MessageType.Info);
+                "Area colors by ID, gray terminals, green ports, orange bridges. No enemies or live doors.",MessageType.Info);
+            showAreas=EditorGUILayout.Toggle("Area bounds and IDs",showAreas);
             showFlights=EditorGUILayout.Toggle("Scene flight envelopes",showFlights);
             if(GUI.changed) SceneView.RepaintAll();
             using var fields=new SerializedObject(this);
@@ -164,13 +197,21 @@ public sealed class RoomV13TerrainPreview : EditorWindow
                 }
                 catch(Exception error){message=error.Message;Debug.LogException(error);}
             }
-            EditorGUILayout.LabelField(message);
+            if(!string.IsNullOrEmpty(message)) EditorGUILayout.HelpBox(message,MessageType.Info);
             if(shown==null || !manager.IsV12PreviewActive || manager.V12PreviewResult!=null) return;
+            if(!string.IsNullOrEmpty(source.V13ColliderNote))
+                EditorGUILayout.HelpBox(source.V13ColliderNote,MessageType.Warning);
             Overview();
             foreach(var placed in shown.Areas)
             {
                 var a=placed.Area;
-                EditorGUILayout.LabelField($"Node {a.NodeId} · {a.Role} · {a.Ports.Count} ports",EditorStyles.boldLabel);
+                using(new EditorGUILayout.HorizontalScope())
+                {
+                    EditorGUI.DrawRect(GUILayoutUtility.GetRect(13,13,GUILayout.Width(13)),RoomMaker.V13AreaColor(placed));
+                    EditorGUILayout.LabelField($"{placed.Label} · {a.Ports.Count} ports",EditorStyles.boldLabel);
+                    if(GUILayout.Button("Frame",GUILayout.Width(56)) && SceneView.lastActiveSceneView!=null)
+                        SceneView.lastActiveSceneView.Frame(AreaBounds(placed),true);
+                }
                 EditorGUILayout.LabelField($"M {a.Spent:F2} / {a.Movement:F2}   C {a.Combat:F2}   Remaining {a.Remaining:F2}"+
                     (a.GrowthLimited ? " (limited)" : ""));
                 foreach(var link in a.Links)

@@ -400,7 +400,7 @@ public class MapManager : MonoBehaviour
         isTransitioning=true;
         try
         {
-            if(!roomMaker.TryShowV13Preview(node,path,out var spawn,out failure))return false;
+            if(!roomMaker.TryShowV13Preview(node,path,out var spawn,out failure,player.transform))return false;
             EnterTerrainPreview(node,player,spawn);
             return true;
         }
