@@ -13,6 +13,9 @@ public abstract class TelegraphedMeleeController : EnemyController
     public override bool IsAttackWindup => pending;
     private float fireAt, recoverAt;
     private Rect area;
+    private float attackAngle;
+    private Vector2 attackCenter;
+    private Vector2 AttackPoint(Vector2 local) => attackCenter + (Vector2)(Quaternion.Euler(0, 0, attackAngle) * local);
     private LineRenderer outline;
     private Material material;
     private SpriteRenderer fill;
@@ -73,8 +76,8 @@ public abstract class TelegraphedMeleeController : EnemyController
         fill.enabled = pending && height > 0f;
         if (!fill.enabled) return;
         Transform t = fill.transform;
-        t.position = new Vector3(area.center.x, area.yMin + height * 0.5f, 0f);
-        t.rotation = Quaternion.identity;
+        t.position = AttackPoint(new Vector2(0f, -area.height * .5f + height * .5f));
+        t.rotation = Quaternion.Euler(0, 0, attackAngle);
         Vector3 parentScale = t.parent.lossyScale;
         t.localScale = new Vector3(area.width / Mathf.Max(0.0001f, Mathf.Abs(parentScale.x)),
             height / Mathf.Max(0.0001f, Mathf.Abs(parentScale.y)), 1f);
@@ -86,16 +89,21 @@ public abstract class TelegraphedMeleeController : EnemyController
             player == null || bodyCollider == null) return;
         Bounds body = bodyCollider.bounds;
         float direction = player.position.x >= body.center.x ? 1f : -1f;
-        area = BuildAttackArea(body, direction);
+        area = BuildAttackArea(body, 1f);
+        Vector2 aim = (Vector2)player.position - (Vector2)body.center;
+        if (aim.sqrMagnitude < .0001f) aim = Vector2.right * direction;
+        aim.Normalize();
+        attackAngle = Mathf.Atan2(aim.y, aim.x) * Mathf.Rad2Deg;
+        attackCenter = (Vector2)body.center + aim * (Mathf.Min(body.extents.x, body.extents.y) + area.width * .5f - .12f);
         fireAt = Time.time + windup;
         BeginWindupPoise(basicAttackPoiseDamageMultiplier);
         pending = true;
         if (outline != null)
         {
-        outline.SetPosition(0, new Vector3(area.xMin, area.yMin, 0));
-        outline.SetPosition(1, new Vector3(area.xMax, area.yMin, 0));
-        outline.SetPosition(2, new Vector3(area.xMax, area.yMax, 0));
-        outline.SetPosition(3, new Vector3(area.xMin, area.yMax, 0));
+        outline.SetPosition(0, AttackPoint(new Vector2(-area.width * .5f, -area.height * .5f)));
+        outline.SetPosition(1, AttackPoint(new Vector2(area.width * .5f, -area.height * .5f)));
+        outline.SetPosition(2, AttackPoint(new Vector2(area.width * .5f, area.height * .5f)));
+        outline.SetPosition(3, AttackPoint(new Vector2(-area.width * .5f, area.height * .5f)));
         outline.startColor = outline.endColor = new Color(1f, 0.55f, 0.15f, 0.85f);
         outline.widthMultiplier = 0.055f;
         outline.enabled = true;
@@ -131,7 +139,7 @@ public abstract class TelegraphedMeleeController : EnemyController
         if (fill != null) fill.enabled = false;
         recoverAt = Time.time + attackRecovery;
         nextAttackTime = Time.time + Mathf.Max(attackInterval, attackRecovery);
-        foreach (Collider2D hit in Physics2D.OverlapBoxAll(area.center, area.size, 0f))
+        foreach (Collider2D hit in Physics2D.OverlapBoxAll(attackCenter, area.size, attackAngle))
         {
             if (hit == null || hit.isTrigger || player == null ||
                 (hit.transform != player && !hit.transform.IsChildOf(player))) continue;
