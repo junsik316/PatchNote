@@ -1,0 +1,230 @@
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public sealed partial class SwordAttack
+{
+    private enum Weapon { Sword, Spear, Hammer }
+    private enum Motion { None, Dash, Slam }
+    private Playercontroller motor;
+    private Weapon selected, unlocked;
+    public int UnlockedCount => (int)unlocked + 1;
+    private Motion motion;
+    private float direction, dashEnd, dashStartX, landedAt = -1f;
+    private float visualStart, visualDuration;
+    private bool shock;
+    private Weapon visualWeapon;
+    private LineRenderer shaft, head;
+
+    public bool SlamProtected => motion == Motion.Slam || landedAt == Time.fixedTime;
+
+    public void GrantRoomWeapon()
+    {
+        if (unlocked != Weapon.Hammer) unlocked++;
+    }
+
+    private void Update()
+    {
+        if (Time.timeScale <= 0 || motor == null || motor.HitLocked || motion != Motion.None ||
+            playerInput == null || !playerInput.inputIsActive) return;
+        var keys = Keyboard.current;
+        if (keys != null)
+        {
+            if (keys.digit1Key.wasPressedThisFrame) selected = Weapon.Sword;
+            if (keys.digit2Key.wasPressedThisFrame && unlocked != Weapon.Sword) selected = Weapon.Spear;
+            if (keys.digit3Key.wasPressedThisFrame && unlocked == Weapon.Hammer) selected = Weapon.Hammer;
+        }
+        if (selected == Weapon.Spear && Mouse.current != null &&
+            Mouse.current.rightButton.wasPressedThisFrame && Time.time >= nextAttackTime)
+            BeginRewardAttack(true);
+    }
+
+    private void BeginRewardAttack(bool dash)
+    {
+        direction = facing;
+        hitThisSwing.Clear();
+        bool hammer = selected == Weapon.Hammer;
+        nextAttackTime = Time.time + (dash ? .95f : hammer ? .72f : .4f);
+        if (dash)
+        {
+            motion = Motion.Dash;
+            dashEnd = Time.time + .32f;
+            dashStartX = bodyCollider.bounds.center.x;
+        }
+        else if (hammer && !motor.isOnGround)
+            motion = Motion.Slam;
+        else
+            Strike(false);
+        ShowWeapon(dash ? .32f : hammer ? .29f : .2f, false);
+    }
+
+    // Called instead of ordinary horizontal movement during a committed attack.
+    public bool TickWeaponMotion(Rigidbody2D body)
+    {
+        if (motion == Motion.None) return false;
+        var v = body.linearVelocity;
+        if (motion == Motion.Slam)
+        {
+            body.linearVelocity = new Vector2(v.x * .8f, Mathf.Min(-16f, v.y));
+            return true;
+        }
+        Strike(false);
+        if (motion != Motion.Dash) return true; // Boss defeat may teleport the player.
+        if (Time.time >= dashEnd)
+        {
+            motion = Motion.None;
+            return false;
+        }
+        var mat = bodyCollider.sharedMaterial;
+        float friction = mat != null ? Mathf.Clamp01(mat.friction) : .4f;
+        float acceleration = Mathf.Lerp(75f, 38f, friction);
+        float speed = Mathf.MoveTowards(Mathf.Clamp(direction * v.x, 4f, 16f),
+            16f, acceleration * Time.fixedDeltaTime);
+        body.linearVelocity = new Vector2(direction * speed, v.y);
+        return true;
+    }
+
+    private void OnCollisionEnter2D(Collision2D collision) => TrySlam(collision);
+    private void OnCollisionStay2D(Collision2D collision) => TrySlam(collision);
+
+    private void TrySlam(Collision2D collision)
+    {
+        if (!isActiveAndEnabled || motion != Motion.Slam || !collision.collider.CompareTag("Ground")) return;
+        for (int i = 0; i < collision.contactCount; i++)
+        {
+            if (collision.GetContact(i).normal.y < .65f) continue;
+            landedAt = Time.fixedTime;
+            motion = Motion.None;
+            nextAttackTime = Mathf.Max(nextAttackTime, Time.time + .35f);
+            Strike(true);
+            ShowWeapon(.3f, true);
+            return;
+        }
+    }
+
+    public void CancelWeaponMotion()
+    {
+        motion = Motion.None;
+        landedAt = -1f;
+        visualDuration = 0;
+        if (shaft != null) shaft.enabled = head.enabled = false;
+    }
+
+    public static float DashDamageFactor(float maxHealth, float distance)
+    {
+        float bonus = Mathf.Clamp(30f / Mathf.Max(1f, maxHealth), 0f, 1.5f);
+        return (1f + bonus) * Mathf.Lerp(1f, 1.4f, Mathf.Clamp01(distance / 4f));
+    }
+
+    private void Strike(bool slam)
+    {
+        bool hammer = selected == Weapon.Hammer;
+        bool dash = motion == Motion.Dash;
+        Bounds b = bodyCollider.bounds;
+        Vector2 origin = b.center;
+        float reachX = hammer ? 1.7f : 3f;
+        Vector2 center = origin + Vector2.right * direction * (b.extents.x + reachX * .5f - .12f);
+        var hits = slam ? Physics2D.OverlapCircleAll(origin, 3f) :
+            Physics2D.OverlapBoxAll(center, new Vector2(reachX + .24f, hammer ? 1.65f : .85f), 0f);
+        float power = CardManager.Instance != null ?
+            CardManager.Instance.GetModifiedStatValue(EffectTarget.Player, StatType.AttackPower, baseAttackPower)
+            : baseAttackPower;
+        foreach (var target in hits)
+        {
+            if (target == null || target.isTrigger) continue;
+            var enemy = target.GetComponentInParent<EnemyLife>();
+            if (enemy == null || enemy.IsDead || hitThisSwing.Contains(enemy) ||
+                IsBlockedByTerrain(origin, target.bounds.center)) continue;
+            hitThisSwing.Add(enemy);
+            float factor = slam ? 1.25f : hammer ? .65f : dash ?
+                DashDamageFactor(enemy.MaxHealth, Mathf.Abs(origin.x - dashStartX)) : .8f;
+            float push = slam ? Mathf.Sign(target.bounds.center.x - origin.x) : direction;
+            enemy.TakeDamage(Mathf.Max(0, power) * factor);
+            if (enemy.IsDead || power <= 0) continue;
+            if (!hammer && !dash) enemy.ApplyBleed();
+            var controller = enemy.GetComponent<EnemyController>();
+            if (controller != null)
+                controller.ReceiveKnockback(push, hammer ? 11f : 1.2f, slam ? 7f : hammer ? 4f : .4f,
+                    hammer ? .28f : .08f, hammer ? 3f : .65f);
+        }
+    }
+
+    private LineRenderer MakeLine(string label)
+    {
+        var go = new GameObject(label);
+        go.transform.SetParent(transform, false);
+        var line = go.AddComponent<LineRenderer>();
+        line.sharedMaterial = slashMaterial;
+        line.sortingLayerID = slashLine.sortingLayerID;
+        line.sortingOrder = slashLine.sortingOrder + 1;
+        line.useWorldSpace = true;
+        line.enabled = false;
+        return line;
+    }
+
+    private void ShowWeapon(float duration, bool landing)
+    {
+        if (slashLine == null) return;
+        if (shaft == null)
+        {
+            shaft = MakeLine("Weapon grip");
+            head = MakeLine("Weapon edge");
+        }
+        visualWeapon = selected;
+        visualStart = Time.time;
+        visualDuration = duration;
+        shock = landing;
+    }
+
+    private void LateUpdate()
+    {
+        if (shaft == null) return;
+        float t = visualDuration > 0 ? Mathf.Clamp01((Time.time - visualStart) / visualDuration) : 1f;
+        shaft.enabled = !shock && (t < 1 || motion == Motion.Slam);
+        head.enabled = t < 1 || motion == Motion.Slam;
+        if (!head.enabled) return;
+        Vector3 pivot = bodyCollider.bounds.center;
+        bool hammer = visualWeapon == Weapon.Hammer;
+        Color tint = hammer ? new Color(1f,.64f,.18f) : new Color(.28f,.92f,1f);
+        head.loop = shock;
+        if (shock)
+        {
+            head.positionCount = 40;
+            tint.a = 1f - t;
+            head.startColor = head.endColor = tint;
+            head.startWidth = head.endWidth = .18f * (1f - t);
+            for (int i = 0; i < 40; i++)
+            {
+                float a = i * Mathf.PI / 20f;
+                head.SetPosition(i, pivot + new Vector3(Mathf.Cos(a), Mathf.Sin(a)) * (3f * Mathf.Sqrt(t)));
+            }
+            return;
+        }
+        float angle = !hammer ? 0 : motion == Motion.Slam ? -1.15f : Mathf.Lerp(1.3f, -.7f, Mathf.Sqrt(t));
+        Vector3 axis = new Vector3(direction * Mathf.Cos(angle), Mathf.Sin(angle));
+        Vector3 side = new Vector3(-axis.y, axis.x);
+        Vector3 end = pivot + axis * (hammer ? 1.7f : motion == Motion.Dash ? 2.85f : 1.3f + 1.55f * Mathf.Sin(t * Mathf.PI));
+        shaft.positionCount = head.positionCount = 2;
+        shaft.startColor = new Color(.32f,.2f,.14f);
+        shaft.endColor = tint;
+        shaft.startWidth = shaft.endWidth = hammer ? .14f : .085f;
+        shaft.SetPosition(0, pivot - axis * .3f);
+        shaft.SetPosition(1, end);
+        head.startColor = tint;
+        head.endColor = Color.white;
+        head.startWidth = hammer ? .55f : .32f;
+        head.endWidth = hammer ? .55f : .01f;
+        head.SetPosition(0, hammer ? end - side * .45f : end);
+        head.SetPosition(1, hammer ? end + side * .45f : end + axis * .65f);
+    }
+
+    private void OnGUI()
+    {
+        if (Time.timeScale <= 0) return;
+        string hint = selected == Weapon.Spear ? "LMB Thrust    RMB Dash" :
+            selected == Weapon.Hammer ? "LMB Swing / Air slam" : "LMB Slash";
+        string slots = selected == Weapon.Sword ? "[1 Sword]" : "1 Sword";
+        if (unlocked != Weapon.Sword) slots += selected == Weapon.Spear ? "   [2 Spear]" : "   2 Spear";
+        if (unlocked == Weapon.Hammer) slots += selected == Weapon.Hammer ? "   [3 Hammer]" : "   3 Hammer";
+        GUI.Box(new Rect(Screen.width * .5f - 155, Screen.height - 57, 310, 48), slots + "\n" + hint);
+    }
+}

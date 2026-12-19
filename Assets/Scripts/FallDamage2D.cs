@@ -65,6 +65,9 @@ public sealed class FallDamage2D : MonoBehaviour
         if (enemyLife != null)
             enemyLife.TakeDamage(damage);
         else if (playerHealth != null)
-            playerHealth.TakeDamage(damage);
+        {
+            var weapon = GetComponent<SwordAttack>();
+            playerHealth.TakeDamage(weapon != null && weapon.SlamProtected ? damage * .35f : damage);
+        }
     }
 }

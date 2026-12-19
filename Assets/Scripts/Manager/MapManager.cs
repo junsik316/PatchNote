@@ -311,6 +311,8 @@ public class MapManager : MonoBehaviour
             return;
         }
 
+        var player = GetRegisteredPlayer();
+        if (player != null) player.GetComponent<SwordAttack>()?.GrantRoomWeapon();
         OpenDoors();
         if (cardManager != null)
             cardManager.ShowCardSelection(currentNode);

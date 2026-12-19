@@ -4,9 +4,9 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 
 // Starting weapon. Click to swing toward the last horizontal movement input.
-// Reward weapons will have separate components later.
+// Selection and reward attacks live in SwordAttack.Rewards.cs.
 [RequireComponent(typeof(PlayerInput), typeof(Collider2D))]
-public sealed class SwordAttack : MonoBehaviour
+public sealed partial class SwordAttack : MonoBehaviour
 {
     [Header("Sword damage")]
     [SerializeField, Min(0f)] private float baseAttackPower = 10f;
@@ -44,6 +44,7 @@ public sealed class SwordAttack : MonoBehaviour
     {
         playerInput = GetComponent<PlayerInput>();
         bodyCollider = GetComponent<Collider2D>();
+        motor = GetComponent<Playercontroller>();
         CreateSlashVisual();
     }
 
@@ -82,6 +83,7 @@ public sealed class SwordAttack : MonoBehaviour
 
     private void OnDisable()
     {
+        CancelWeaponMotion();
         UnsubscribeInput();
 
         if (slashRoutine != null)
@@ -118,6 +120,12 @@ public sealed class SwordAttack : MonoBehaviour
             Time.timeScale <= 0f || Time.time < nextAttackTime)
             return;
 
+        if (motion != Motion.None || motor == null || motor.HitLocked) return;
+        if (selected != Weapon.Sword)
+        {
+            BeginRewardAttack(false);
+            return;
+        }
         nextAttackTime = Time.time + attackCooldown;
         Swing();
     }
@@ -274,6 +282,8 @@ public sealed class SwordAttack : MonoBehaviour
 
     public void ResetForNewRun()
     {
+        CancelWeaponMotion();
+        selected = unlocked = Weapon.Sword;
         nextAttackTime = 0f;
         facing = 1f;
         hitThisSwing.Clear();
