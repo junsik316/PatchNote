@@ -16,7 +16,8 @@ public sealed class RoomV13TerrainRoom
     RoomV13TerrainRoom(RoomV13CompositionResult room,V13Motion body,V13TerrainPolicy policy)
     {
         this.room=room; this.body=body; this.policy=policy;
-        junction=new RoomV13Junction(body,policy);
+        junction=new RoomV13Junction(body,policy,Graph.Topology==RoomTopologyType.Branching ||
+            Graph.Topology==RoomTopologyType.Convergence);
     }
 
     public static RoomV13TerrainRoute Build(RoomV13CompositionResult room,V13Motion body,V13TerrainPolicy policy)
@@ -121,7 +122,29 @@ public sealed class RoomV13TerrainRoom
         }
     }
 
-    int Fan(V13PlacedArea owner,int side,List<Row> rows)
+    // Solve the splits before local growth spends the hub's movement budget.
+    // Aim at the first landing of the upper subtree in the packed row frame.
+    RoomV13Junction.Fork[] PlanFan(int id,int side,List<Row> rows,int count,Dictionary<int,double> costs)
+    {
+        var forks=new RoomV13Junction.Fork[rows.Count];
+        if(!costs.ContainsKey(id)) costs[id]=0;
+        if(rows.Count<2) return forks;
+        double cap=room.Plan.Budgets[id].MovementBudget/count;
+        for(int i=1;i<rows.Count;i++)
+        {
+            var lower=rows[i-1];var upper=rows[i];
+            var end=side>0 ? upper.First : upper.Last;
+            var pad=end.World(end.Area.Platforms[0].Pad(0));
+            double x=side*((pad.Left+pad.Right)*.5-(side>0 ? upper.Left : upper.Right));
+            double midQ=(upper.YQ+upper.Level(side,id)+lower.YQ+lower.Level(side,id))*.5;
+            double y=upper.YQ*.25+pad.Top-midQ*.25;
+            forks[i]=junction.Select(x+policy.BridgeMin+body.Pad,y,cap);
+            costs[id]+=forks[i].Cost;
+        }
+        return forks;
+    }
+
+    int Fan(V13PlacedArea owner,int side,List<Row> rows,RoomV13Junction.Fork[] forks)
     {
         var neighbors=new int[rows.Count];var levels=new int[rows.Count];
         for(int i=0;i<rows.Count;i++)
@@ -130,14 +153,12 @@ public sealed class RoomV13TerrainRoom
             neighbors[i]=(side>0 ? r.First : r.Last).Area.NodeId;
             levels[i]=r.YQ+r.Level(side,owner.Area.NodeId);
         }
-        return junction.Connect(owner,side,neighbors,levels);
+        return junction.Connect(owner,side,neighbors,levels,forks);
     }
 
-    void Arms(V13PlacedArea hub,int side,List<Row> rows)
+    void Arms(V13PlacedArea hub,int side,List<Row> rows,RoomV13Junction.Fork[] forks)
     {
-        int id=hub.Area.NodeId;
-        Pack(rows,side>0 ? id : -1,side<0 ? id : -1);
-        int dy=Fan(hub,side,rows);
+        int dy=Fan(hub,side,rows,forks);
         int boundary=side>0 ? int.MinValue : int.MaxValue;
         foreach(var row in rows)
             boundary=side>0 ? Math.Max(boundary,(int)Port(hub,row.First).Right)
@@ -169,12 +190,15 @@ public sealed class RoomV13TerrainRoom
             }
             else right.Add(Lane(ids,hub,-1));
         }
-        var costs=new Dictionary<int,double>{{root,(left.Count-1)*junction.Cost}};
-        costs[other]=(two ? 0 : costs[root])+(right.Count-1)*junction.Cost;
+        Pack(left,-1,root);Pack(right,other,-1);
+        var costs=new Dictionary<int,double>();
+        int total=left.Count+right.Count-2;
+        var lf=PlanFan(root,-1,left,two ? left.Count-1 : total,costs);
+        var rf=PlanFan(other,1,right,two ? right.Count-1 : total,costs);
         var center=Core(trunk,costs);
         Insert(center,0,0);
-        Arms(center.Areas[0],-1,left);
-        Arms(center.Areas[center.Areas.Count-1],1,right);
+        Arms(center.Areas[0],-1,left,lf);
+        Arms(center.Areas[center.Areas.Count-1],1,right,rf);
     }
 
     void Cycle()
@@ -212,12 +236,13 @@ public sealed class RoomV13TerrainRoom
         if(chord!=null) rows.Add(Lane(chord.GetRange(1,chord.Count-2),a,b));
         rows.Add(Lane(Arc(-1),a,b));
         Pack(rows,a,b);
-        double cost=junction.Cost*(rows.Count-1);
-        var costs=new Dictionary<int,double>{{a,cost},{b,cost}};
+        var costs=new Dictionary<int,double>();
+        var lf=PlanFan(a,1,rows,rows.Count-1,costs);
+        var rf=PlanFan(b,-1,rows,rows.Count-1,costs);
         var source=Core(new List<int>{a},costs);
         var dest=Core(new List<int>{b},costs);
         var l=source.Areas[0];var r=dest.Areas[0];
-        int dy=Fan(l,1,rows),rightY=Fan(r,-1,rows);
+        int dy=Fan(l,1,rows,lf),rightY=Fan(r,-1,rows,rf);
         int x0=int.MinValue,x1=int.MaxValue,span=0;
         foreach(var row in rows)
         {

@@ -5,6 +5,9 @@ public sealed class V13Link
 {
     public int From, To;
     public V13Flight Forward, Reverse;
+    // Local target displacement from the launch pad centre, in tiles.
+    public double ForkGoalX,ForkGoalY,ForkScore;
+    public bool PreferredJump;
     public double Cost => From==To || Forward==null ? 0 : Math.Max(Forward.Cost,Reverse.Cost);
     public bool Clear(IReadOnlyList<V13Box> solids) =>
         Forward==null || (Forward.Clear(solids) && Reverse.Clear(solids));

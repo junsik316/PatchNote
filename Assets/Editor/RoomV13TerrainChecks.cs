@@ -168,7 +168,8 @@ public static class RoomV13TerrainChecks
         Require(area.Spent<=area.Movement+1e-8,"M overrun");
     }
 
-    static int CheckWhole(RoomV13CompositionResult room,V13Motion body,V13TerrainPolicy policy)
+    static int CheckWhole(RoomV13CompositionResult room,V13Motion body,V13TerrainPolicy policy,
+        StringBuilder trace,int fixture,int seed,Dictionary<(RoomTopologyType,double),HashSet<(int,int)>> patterns)
     {
         var result=RoomV13TerrainRoom.Build(room,body,policy);
         var graph=room.Graph;
@@ -233,6 +234,19 @@ public static class RoomV13TerrainChecks
                 else if(q.Kind==V13PlatformKind.Junction)
                 {
                     forks++;
+                    int side=Math.Sign(link.Forward.EndX-link.Forward.StartX);
+                    int gap=p.Width-2*body.Pad,riseQ=q.YQ-p.YQ;
+                    Require(Math.Sign(link.ForkGoalX)==side && link.ForkGoalY>0 &&
+                        link.ForkScore<=0 && !double.IsInfinity(link.ForkScore),"Missing directed fork goal");
+                    Require(gap>0 && (side>0 ? p.End==q.End : p.X==q.X),"Misaligned fork shelf");
+                    int count=a.Links.FindAll(l=>l.Forward!=null && a.Platforms[l.To].Kind==V13PlatformKind.Junction).Count;
+                    var key=(graph.Topology,Math.Round(a.Movement/count,6));
+                    if(!patterns.TryGetValue(key,out var shapes)) patterns[key]=shapes=new HashSet<(int,int)>();
+                    shapes.Add((gap,riseQ));
+                    trace.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                        "{0},{1},{2},{3},{4},{5},{6},{7:R},{8:R},{9},{10},{11:R},{12:R},{13},{14:R}",
+                        graph.Topology,graph.DoorCount,fixture,seed,a.NodeId,link.To,side,link.ForkGoalX,
+                        link.ForkGoalY,gap,riseQ*.25,link.ForkScore,link.Cost,link.PreferredJump,a.Movement));
                     Require(q.YQ>p.YQ && link.Cost>0 && link.Reverse!=null,"Flat or unpaid fork");
                 }
             }
@@ -268,6 +282,8 @@ public static class RoomV13TerrainChecks
         var motion=new V13Motion();
         var policy=new V13TerrainPolicy();
         int rooms=0,forks=0,routes=0,modules=0,bridges=0,jumps=0,limited=0;
+        var patterns=new Dictionary<(RoomTopologyType,double),HashSet<(int,int)>>();
+        var trace=new StringBuilder("topology,doors,fixture,seed,node,shelf,side,goalDx,goalDy,gap,rise,score,cost,v12Band,movement\n");
         var csv=new StringBuilder("topology,doors,fixture,seed,route,node,role,platforms,ports,combat,movement,spent,remaining,limited,exitCost\n");
         var types=new[]{MapTree.NodeType.common,MapTree.NodeType.common,MapTree.NodeType.hard,
             MapTree.NodeType.elite,MapTree.NodeType.reward};
@@ -280,7 +296,7 @@ public static class RoomV13TerrainChecks
             {
                 var room=Compose(topology,doors,seed,types[f],f==0);
                 Require(room.Plan.Status==RoomV13PlanStatus.Success,"Fixture failed");
-                forks+=CheckWhole(room,motion,policy);
+                forks+=CheckWhole(room,motion,policy,trace,f,seed,patterns);
                 rooms++;
                 foreach(var route in room.Graph.Routes)
                 {
@@ -329,7 +345,15 @@ public static class RoomV13TerrainChecks
             }
         }
         Require(jumps>0 && bridges>0,"Port coverage");
+        foreach(var type in new[]{RoomTopologyType.Branching,RoomTopologyType.Ring})
+        {
+            bool varies=false;
+            foreach(var pair in patterns)
+                if(pair.Key.Item1==type && pair.Value.Count>1) varies=true;
+            Require(varies,"Fixed fork shape across goals at the same budget for "+type);
+        }
         Directory.CreateDirectory("Library/PatchNote");
+        File.WriteAllText("Library/PatchNote/v13-forks.csv",trace.ToString());
         File.WriteAllText("Library/PatchNote/v13-terrain.csv",csv.ToString());
         string summary=$"V13.9 terrain passed: {rooms} whole rooms, {forks} forks, {routes} paths, {modules} modules, "+
             $"{bridges} bridges, {jumps} port jumps, {limited} limited.";
