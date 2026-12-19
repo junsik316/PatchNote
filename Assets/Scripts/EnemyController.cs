@@ -41,8 +41,7 @@ public class EnemyController : MonoBehaviour
     protected virtual bool TickPendingAttack() => false;
     protected virtual bool TickVoluntaryAirborne() => false;
     protected virtual void OnPoiseBroken() { }
-    protected virtual bool AvoidPlatformEdges =>
-        Archetype == EnemyArchetype.Chaser || Archetype == EnemyArchetype.Skirmisher;
+    protected virtual bool AvoidPlatformEdges => true;
     public float HealthMultiplier { get; private set; } = 1f;
 
     // Poise protects an attack windup, not health. Zero uses the archetype
@@ -486,7 +485,7 @@ public class EnemyController : MonoBehaviour
         if (order.Role != FormationRole.Attacker)
             step = formation.LimitSurroundStep(this, step);
         float formationVelocity = step / Mathf.Max(0.0001f, Time.fixedDeltaTime);
-        if (Archetype == EnemyArchetype.Charger && !CanWalkSafely(formationVelocity))
+        if (!CanWalkSafely(formationVelocity))
             formationVelocity = 0f;
         rb.linearVelocity = new Vector2(formationVelocity, rb.linearVelocity.y);
         float facing = player.position.x - transform.position.x;
@@ -563,7 +562,7 @@ public class EnemyController : MonoBehaviour
         );
 
         float speed = direction * moveSpeed;
-        if (AvoidPlatformEdges && !CanWalkSafely(speed)) speed = 0f;
+        if (!CanWalkSafely(speed)) speed = 0f;
         rb.linearVelocity = new Vector2(speed, rb.linearVelocity.y);
 
         // 플레이어 방향 바라보기
@@ -593,7 +592,12 @@ public class EnemyController : MonoBehaviour
         float direction = Mathf.Sign(horizontalVelocity);
         float leadingX = b.center.x + direction * (b.extents.x +
             Mathf.Max(edgeLookAhead, Mathf.Abs(horizontalVelocity) * Time.fixedDeltaTime));
-        return HasGroundAt(leadingX, b.min.y, maxVoluntaryDrop);
+        float travel = Mathf.Abs(leadingX - b.center.x);
+        int samples = Mathf.Max(1, Mathf.CeilToInt(travel / 0.1f));
+        for (int i = 1; i <= samples; i++)
+            if (!HasGroundAt(b.center.x + direction * travel * i / samples,
+                b.min.y, maxVoluntaryDrop)) return false;
+        return true;
     }
 
     // Predict the displacement from an impulse (N*s), not a continuous force.
