@@ -4,7 +4,7 @@ using UnityEngine;
 public class IDamagable : MonoBehaviour
 {
     [SerializeField] private float health = 100f;
-    [SerializeField, Min(0f)] private float invulnerabilityDuration = 0.2f;
+    [SerializeField, Min(0f)] private float invulnerabilityDuration = 0.8f;
     private float invulnerableUntil = float.NegativeInfinity;
     private Playercontroller playerController;
     private float maxHealth;
