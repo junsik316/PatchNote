@@ -79,8 +79,76 @@ internal sealed class RoomV13ReservedTerrain
             c.Score=Math.Abs(c.Forward.EndX-c.Forward.StartX)/Math.Min(solver.Reach(t.Top-s.Top),solver.Reach(s.Top-t.Top));
         }
         route.EntryIndex=graph.EntryId;route.GrowthRootIndex=graph.GrowthRootId;
+        GrowField();
         if(!route.Clear()) throw new InvalidOperationException("Late obstruction of reserved route");
         return route;
+    }
+
+    // A separate growth stream cannot consume a route node or its budget.
+    // Only reachable surfaces enter the frontier, including prior field pads.
+    void GrowField()
+    {
+        if(policy.FieldDensity<=0) return;
+        var grid=route.Grid;
+        var rng=new SeededRandom(SeedUtility.Attempt(room.Graph.Seed,17019));
+        var frontier=new List<V13Box>();
+        var protectedSpace=new List<V13Box>();
+        void Protect(V13Flight f,V13PlacedArea owner=null)
+        {
+            if(f==null) return;
+            foreach(var b in f.Sweep) protectedSpace.Add(owner==null ? b : owner.World(b));
+        }
+        foreach(var p in route.Areas)
+        {
+            foreach(var platform in p.Area.Platforms)
+                for(int g=0;g<platform.Groups.Count;g++) frontier.Add(p.World(platform.Pad(g)));
+            foreach(var l in p.Area.Links){Protect(l.Forward,p);Protect(l.Reverse,p);}
+        }
+        foreach(var c in route.Crossings){Protect(c.Forward);Protect(c.Reverse);}
+        int cells=grid.Columns*grid.Rows;
+        int target=(int)Math.Round((cells-route.Areas.Count)*policy.SpaceUnits*policy.FieldDensity);
+        int cap=(int)Math.Ceiling(policy.SpaceUnits*policy.FieldDensity);
+        var counts=new int[cells];
+        for(int i=frontier.Count-1;i>0;i--)
+        {
+            int j=rng.Next(i+1);
+            var temp=frontier[j];frontier[j]=frontier[i];frontier[i]=temp;
+        }
+        // Spread across empty cells before trying a second shelf in each.
+        for(int level=1;level<=cap && route.Field.Count<target;level++)
+        for(int i=0;i<frontier.Count && route.Field.Count<target;i++)
+        {
+            var s=frontier[i];
+            for(int attempt=0;attempt<18;attempt++)
+            {
+                int width=rng.Next(body.Pad,body.Pad+4);
+                int dx=rng.Next(2)==0 ? -1 : 1;
+                int gap=rng.Next(4,Math.Max(5,(int)solver.Reach(0)));
+                int x=dx>0 ? (int)s.Right+gap : (int)s.Left-gap-width;
+                int q=(int)(s.Top*4)+rng.Next(-h,h+1);
+                var t=new V13Box(x,q*.25-.5,x+width,q*.25);
+                int cell=grid.Index(t.Left,t.Bottom);
+                if(cell<0 || grid.Index(t.Right-.001,t.Top)!=cell || counts[cell]>=level ||
+                    grid.Count(cell%grid.Columns,cell/grid.Columns)!=0) continue;
+                if(Math.Abs(t.Top-s.Top)<1 && gap<10) continue;
+                bool blocked=false;
+                foreach(var b in route.Solids)
+                    if(t.Left<b.Right+2 && b.Left<t.Right+2 &&
+                        Math.Max(t.Bottom-b.Top,b.Bottom-t.Top)<Math.Max(3,body.BodyHeight+body.Margin))
+                    {blocked=true;break;}
+                if(blocked || protectedSpace.Exists(b=>b.Overlaps(t))) continue;
+                route.Solids.Add(t);
+                var f=Flight(s,t,route.Solids);
+                var r=f==null ? null : Flight(t,s,route.Solids);
+                if(r==null){route.Solids.RemoveAt(route.Solids.Count-1);continue;}
+                var shelf=V13Platform.Flat(V13PlatformKind.Field,width,x,q);
+                shelf.BottomQ=-2;
+                route.Field.Add(new V13FieldShelf{Platform=shelf,Source=s,Forward=f,Reverse=r});
+                counts[cell]++;
+                frontier.Add(t);Protect(f);Protect(r);
+                break;
+            }
+        }
     }
 
     V13Flight Flight(V13Box s,V13Box t,List<V13Box> solids)

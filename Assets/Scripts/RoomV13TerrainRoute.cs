@@ -34,10 +34,18 @@ public sealed class V13Crossing
     public double Cost => Walk || Bridge!=null ? 0 : Math.Max(Forward.Cost,Reverse.Cost);
 }
 
+public sealed class V13FieldShelf
+{
+    public V13Platform Platform;
+    public V13Box Source;
+    public V13Flight Forward,Reverse;
+}
+
 // Physical room or isolated path. Crossings reference logical node IDs,
 // never positions in Areas (a hub can be reached from several directions).
 public sealed class RoomV13TerrainRoute
 {
+    public readonly List<V13FieldShelf> Field=new List<V13FieldShelf>();
     public readonly List<V13PlacedArea> Areas=new List<V13PlacedArea>();
     public readonly List<V13Crossing> Crossings=new List<V13Crossing>();
     public readonly List<V13Box> Solids=new List<V13Box>();
@@ -92,6 +100,7 @@ public sealed class RoomV13TerrainRoute
 
     public bool Clear()
     {
+        foreach(var shelf in Field) if(!shelf.Forward.Clear(Solids) || !shelf.Reverse.Clear(Solids)) return false;
         foreach(var crossing in Crossings)
             if(!crossing.Walk && crossing.Bridge==null && (!crossing.Forward.Clear(Solids) || !crossing.Reverse.Clear(Solids)))
                 return false;

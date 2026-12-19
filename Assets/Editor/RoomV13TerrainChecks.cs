@@ -243,9 +243,10 @@ public static class RoomV13TerrainChecks
     sealed class GrowthCoverage
     {
         public RoomV13TerrainRoute Last;
+        public int FieldCount,FieldRooms;
         public int Diagonals,Vertical,Extensions,Relief,StepsWithin;
         public int Compact,Total,DirectRooms,DirectEdges,Bridges,InnerPorts;
-        public readonly StringBuilder Rooms=new StringBuilder("topology,doors,fixture,seed,packed,width,height,platforms,columns,rows,pitch,occupied,outside,ramps,bridges\n");
+        public readonly StringBuilder Rooms=new StringBuilder("topology,doors,fixture,seed,packed,width,height,platforms,columns,rows,pitch,occupied,outside,ramps,bridges,field\n");
         public readonly StringBuilder Ports=new StringBuilder("topology,doors,fixture,seed,packed,from,to,kind,fromPad,toPad,goalX,goalY,score,effort,debit,fromX,fromY,toX,toY\n");
         public int Stacked,Turns,Interior,Normal,HighPorts,Flat,Steps,HighSteps;
         public readonly StringBuilder Reach=new StringBuilder("topology,doors,fixture,seed,node,parent,child,minimumCost,safeCost,forwardCost,reverseCost,launchX,launchY,landingX,landingY,horizontalDelay,secondAt,reverseDelay,reverseSecondAt,debit,window,precision,returnWindow,returnPrecision\n");
@@ -313,6 +314,27 @@ public static class RoomV13TerrainChecks
         coverage.Last=result;
         if(!result.Packed) coverage.DirectRooms++;
         var grid=result.Grid;
+        var pads=new HashSet<V13Box>();
+        foreach(var a in result.Areas)
+            foreach(var p in a.Area.Platforms)
+                for(int i=0;i<p.Groups.Count;i++) pads.Add(a.World(p.Pad(i)));
+        foreach(var shelf in result.Field)
+        {
+            var b=shelf.Platform.Pad(0);
+            int cell=grid.Index(b.Left,b.Bottom);
+            Require(cell>=0 && grid.Index(b.Right-.001,b.Top)==cell &&
+                grid.Count(cell%grid.Columns,cell/grid.Columns)==0,"Field outside free cell");
+            Require(pads.Contains(shelf.Source) && pads.Add(b) && result.Solids.Contains(b),"Disconnected field");
+            Near(shelf.Forward.EndY,b.Top,"Field landing");
+            Near(shelf.Reverse.EndY,shelf.Source.Top,"Field return");
+        }
+        coverage.FieldCount+=result.Field.Count;
+        if(result.Field.Count>0) coverage.FieldRooms++;
+        if(seed==0 && fixture==0)
+        {
+            var off=RoomV13TerrainRoom.Build(room,body,new V13TerrainPolicy{FieldDensity=0});
+            Require(off.Field.Count==0 && Signature(off)==Signature(result),"Field changed main route");
+        }
         int platforms=0,ramps=0;
         double leftEdge=double.MaxValue,rightEdge=double.MinValue,bottomEdge=double.MaxValue,topEdge=double.MinValue;
         foreach(var placed in result.Areas)
@@ -345,10 +367,10 @@ public static class RoomV13TerrainChecks
             }
         }
         coverage.Rooms.AppendLine(string.Format(CultureInfo.InvariantCulture,
-            "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12},{13},{14}",
+            "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12},{13},{14},{15}",
             room.Graph.Topology,room.Graph.DoorCount,fixture,seed,result.Packed,rightEdge-leftEdge,topEdge-bottomEdge,
             platforms,grid?.Columns,grid?.Rows,grid?.Pitch,grid?.Occupied,grid?.Outside,ramps,
-            result.Crossings.FindAll(c=>c.Bridge!=null).Count));
+            result.Crossings.FindAll(c=>c.Bridge!=null).Count,result.Field.Count));
         if(seed==0 && fixture==1)
             Require(Signature(result)==Signature(RoomV13TerrainRoom.Build(room,body,policy)),"Unstable room");
         var graph=room.Graph;
@@ -604,6 +626,7 @@ public static class RoomV13TerrainChecks
             }
         }
         Require(coverage.Steps>0 && coverage.HighSteps*2>coverage.Steps,"Too few required double jumps");
+        Require(coverage.FieldCount>0,"No optional platforms");
         Require(coverage.Relief>0 && coverage.StepsWithin>0,"Flat platform regression");
         Require(coverage.Extensions>0 && coverage.Diagonals>0 && coverage.Vertical>0 &&
             coverage.Bridges>0 && coverage.DirectRooms==rooms,"Incomplete reservation coverage");
@@ -615,7 +638,7 @@ public static class RoomV13TerrainChecks
         File.WriteAllText("Library/PatchNote/v13-terrain.csv",csv.ToString());
         string summary=$"V13.9 passed {rooms} rooms, {routes} paths, {coverage.Bridges} horizontal, "+
             $"{coverage.Diagonals} diagonal, {coverage.Vertical} vertical, {coverage.Extensions} extensions. "+
-            $"Terrain {coverage.StepsWithin} steps, {coverage.Relief} relief columns. Normal {coverage.HighSteps}/{coverage.Steps} above single apex.";
+            $"Extra {coverage.FieldCount} in {coverage.FieldRooms} rooms. Terrain {coverage.StepsWithin} steps, {coverage.Relief} relief columns. Normal {coverage.HighSteps}/{coverage.Steps} above single apex.";
 #if UNITY_EDITOR
         UnityEngine.Debug.Log(summary);
         // Keep the generated CSVs available even if Unity rejects a collider.

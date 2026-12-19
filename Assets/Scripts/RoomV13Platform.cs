@@ -7,7 +7,7 @@ public sealed class V13HeightGroup
     public int Start, Width, BaseQ, PadStart, PadWidth;
 }
 
-public enum V13PlatformKind { Center, Growth, Terminal, Port, Bridge, Junction, Ramp }
+public enum V13PlatformKind { Center, Growth, Terminal, Port, Bridge, Junction, Ramp, Field }
 
 public sealed class V13Platform
 {
@@ -66,6 +66,7 @@ public sealed class V13TerrainPolicy
     public double EasyChance=.40, BoostPerPoint=.15, DecayPerBudget=.01, HorizontalPower=3;
     public double MinJumpCost=.15, MicroChance=.4, Roughness=.5, VerticalBias=0;
     public int BridgeMin=3, BridgeMax=7;
+    public double FieldDensity=.45;
     public int SpaceUnits=6;
     public double RouteOccupancy=.64;
     public double PlatformsPerCell=.75,RoomAspect=1.3;
@@ -80,7 +81,7 @@ public sealed class V13TerrainPolicy
         if(CenterMin<1 || CenterMax<CenterMin || CenterMax>512 || MaxGroups<1 || MaxGroups>16 ||
            MaxGrowth<1 || MaxGrowth>256 || Candidates<1 || Candidates>128 ||
            BridgeMin<1 || BridgeMax<BridgeMin || BridgeMax>128 ||
-           !(SpaceUnits>=5 && SpaceUnits<=7 && RouteOccupancy>=.1 && RouteOccupancy<=1 && PlatformsPerCell>=.1 && PlatformsPerCell<=10 && RoomAspect>=.5 && RoomAspect<=3 &&
+           !(FieldDensity>=0 && FieldDensity<=1 && SpaceUnits>=5 && SpaceUnits<=7 && RouteOccupancy>=.1 && RouteOccupancy<=1 && PlatformsPerCell>=.1 && PlatformsPerCell<=10 && RoomAspect>=.5 && RoomAspect<=3 &&
              AreaSide>=12 && AreaSide<=64 && FillCells>=2 && FillCells<=9 && JumpFraction>0 && JumpFraction<=1 && DifficultyReference>0 && DifficultyReference<100000 &&
              EasyChance>=0 && EasyChance<=1 && BoostPerPoint>=0 && BoostPerPoint<=1 &&
              DecayPerBudget>=0 && DecayPerBudget<=1 && HorizontalPower>=1 && HorizontalPower<=8 &&

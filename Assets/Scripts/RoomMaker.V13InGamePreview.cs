@@ -75,6 +75,7 @@ public partial class RoomMaker
                 string owner="unassigned";
                 foreach(var a in route.Areas)
                     if(a.Area.Solids.Exists(local=>a.World(local).Equals(b))) {owner=a.Label;break;}
+                if(route.Field.Exists(p=>p.Platform.Pad(0).Equals(b))) owner="field";
                 foreach(var c in route.Crossings)
                     if(c.Bridge!=null && c.Bridge.X<=x && x<c.Bridge.End && c.Bridge.Top(x-c.Bridge.X)==b.Top)
                         owner=$"bridge {c.FromNode} to {c.ToNode}";
@@ -123,7 +124,7 @@ public partial class RoomMaker
         Texture2D texture=null;
         Sprite sprite=null;
         string note=null;
-        Tile[] tiles=new Tile[route.Areas.Count+2];
+        Tile[] tiles=new Tile[route.Areas.Count+3];
         try
         {
             grid.transform.position=tilemap.CellToWorld(Vector3Int.zero);
@@ -140,11 +141,12 @@ public partial class RoomMaker
             texture.Apply();
             sprite=Sprite.Create(texture,new Rect(0,0,16,4),new Vector2(.5f,.5f),16);
             const int bridge=0,port=1;
+            int fieldIndex=tiles.Length-1;
             for(int i=0;i<tiles.Length;i++)
             {
                 var tile=ScriptableObject.CreateInstance<Tile>();
                 tiles[i]=tile; tile.sprite=sprite; tile.color=i==bridge ? new Color(.82f,.57f,.26f) :
-                    i==port ? new Color(.34f,.74f,.61f) : V13AreaColor(route.Areas[i-2]); tile.colliderType=Tile.ColliderType.Grid;
+                    i==port ? new Color(.34f,.74f,.61f) : i==fieldIndex ? new Color(.75f,.54f,.94f) : V13AreaColor(route.Areas[i-2]); tile.colliderType=Tile.ColliderType.Grid;
             }
             void Paint(V13Platform p,int x,int yQ,int index)
             {
@@ -158,6 +160,7 @@ public partial class RoomMaker
                 var placed=route.Areas[i];
                 foreach(var p in placed.Area.Platforms) Paint(p,placed.X,placed.YQ,i+2);
             }
+            foreach(var shelf in route.Field) Paint(shelf.Platform,0,0,fieldIndex);
             foreach(var cross in route.Crossings) if(cross.Bridge!=null) Paint(cross.Bridge,0,0,bridge);
             go.AddComponent<Rigidbody2D>().bodyType=RigidbodyType2D.Static;
             var composite=go.AddComponent<CompositeCollider2D>();

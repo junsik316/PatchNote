@@ -84,6 +84,11 @@ public sealed class RoomV13TerrainPreview : EditorWindow
                 Draw(link.Reverse,origin,Color.yellow);
             }
         }
+        foreach(var shelf in shown.Field)
+        {
+            Draw(shelf.Forward,source.V13PreviewOrigin,Color.magenta);
+            Draw(shelf.Reverse,source.V13PreviewOrigin,Color.yellow);
+        }
         foreach(var c in shown.Crossings)
         {
             Draw(c.Forward,source.V13PreviewOrigin,Color.cyan);
@@ -105,7 +110,7 @@ public sealed class RoomV13TerrainPreview : EditorWindow
             bounds.Encapsulate(source.V13PreviewOrigin+new Vector3((float)box.Left,(float)box.Bottom,0));
             bounds.Encapsulate(source.V13PreviewOrigin+new Vector3((float)box.Right,(float)box.Top,0));
         }
-        EditorGUILayout.LabelField($"Placed {shown.Areas.Count} nodes · {shown.Crossings.Count} edges · entry in green");
+        EditorGUILayout.LabelField($"Placed {shown.Areas.Count} nodes · {shown.Crossings.Count} edges · {shown.Field.Count} extra platforms (purple)");
         Rect canvas=GUILayoutUtility.GetRect(1,150,GUILayout.ExpandWidth(true));
         if(Event.current.type==EventType.Repaint)
         {
@@ -117,6 +122,7 @@ public sealed class RoomV13TerrainPreview : EditorWindow
             void Block(V13Box box,Color color) =>
                 EditorGUI.DrawRect(new Rect(X(box.Left),Y(box.Top),
                     Mathf.Max(1,(float)(box.Right-box.Left)*sx),Mathf.Max(1,(float)(box.Top-box.Bottom)*sy)),color);
+            foreach(var shelf in shown.Field) Block(shelf.Platform.Pad(0),new Color(.75f,.54f,.94f));
             foreach(var c in shown.Crossings)
                 if(c.Bridge!=null) Block(c.Bridge.Pad(0),new Color(.82f,.57f,.26f));
             foreach(var a in shown.Areas)
@@ -201,7 +207,7 @@ public sealed class RoomV13TerrainPreview : EditorWindow
             using var fields=new SerializedObject(this);
             fields.Update();
             var settings=fields.FindProperty("tuning");
-            foreach(string key in new[]{"RouteOccupancy","RoomAspect","SpaceUnits","JumpFraction",
+            foreach(string key in new[]{"RouteOccupancy","FieldDensity","RoomAspect","SpaceUnits","JumpFraction",
                 "DifficultyReference","MicroChance","Roughness","VerticalBias","HorizontalPower"})
                 EditorGUILayout.PropertyField(settings.FindPropertyRelative(key));
             fields.ApplyModifiedProperties();
