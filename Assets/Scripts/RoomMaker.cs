@@ -327,6 +327,10 @@ public partial class RoomMaker : MonoBehaviour
             (node.type == MapTree.NodeType.boss ||
                 (data.platforms != null && data.platforms.Count > 0));
 
+        if (!hasUsableSnapshot && UseV13Rooms && node.type != MapTree.NodeType.boss &&
+            TryPlayV13(data, out Vector3 v13Spawn))
+            return v13Spawn;
+
         if (hasUsableSnapshot)
         {
             LoadRoomData(data);
@@ -2378,9 +2382,7 @@ public partial class RoomMaker : MonoBehaviour
 
     private void OnDestroy()
     {
-#if UNITY_EDITOR
         ClearV13Preview();
-#endif
         if(runtimeWoodBridgeTile!=null)Destroy(runtimeWoodBridgeTile);
         if(runtimeWoodBridgeSprite!=null)Destroy(runtimeWoodBridgeSprite);
         if(runtimeWoodBridgeTexture!=null)Destroy(runtimeWoodBridgeTexture);
@@ -2394,9 +2396,7 @@ public partial class RoomMaker : MonoBehaviour
 
     private void ClearPreviousRoom()
     {
-#if UNITY_EDITOR
         ClearV13Preview();
-#endif
         if (structurePreview != null) structurePreview.ClearAllTiles();
         tilemap.ClearAllTiles();
         foreach (GameObject door in spawnedDoors)
@@ -2587,23 +2587,24 @@ public partial class RoomMaker : MonoBehaviour
 
             Vector3 point = tilemap.GetCellCenterWorld(
                 new Vector3Int(p.position.x, p.position.y + 1, 0));
-            GameObject doorObject = Instantiate(doorPrefab,
-                point + Vector3.up * 0.3f, Quaternion.identity);
-            Door door = doorObject.GetComponent<Door>();
-            if (door == null)
-            {
-                Debug.LogError("RoomMaker: doorPrefab must have Door.", doorObject);
-                Destroy(doorObject);
-                continue;
-            }
-
-            door.Initialize(currentNode, p.targetNode, mapManager);
-            if (data.isCleared)
-                door.OpenDoor();
-            else
-                door.CloseDoor();
-            spawnedDoors.Add(doorObject);
+            CreateDoor(p.targetNode, point + Vector3.up * 0.3f, data.isCleared);
         }
+    }
+
+    private void CreateDoor(MapTree.Node target, Vector3 position, bool cleared)
+    {
+        GameObject doorObject = Instantiate(doorPrefab, position, Quaternion.identity);
+        Door door = doorObject.GetComponent<Door>();
+        if (door == null)
+        {
+            Debug.LogError("RoomMaker: doorPrefab must have Door.", doorObject);
+            Destroy(doorObject);
+            return;
+        }
+        door.Initialize(currentNode, target, mapManager);
+        if (cleared) door.OpenDoor();
+        else door.CloseDoor();
+        spawnedDoors.Add(doorObject);
     }
 
     // The arrival position is calculated from the platform carrying the door
@@ -2615,6 +2616,15 @@ public partial class RoomMaker : MonoBehaviour
         if (previousRoom == null || tilemap == null ||
             currentNode == null || currentNode.type == MapTree.NodeType.boss)
             return false;
+
+        if (ActiveV13Plan != null)
+        {
+            int index = currentNode.connections.IndexOf(previousRoom);
+            if (index < 0) return false;
+            position = V13SurfaceCenter(ActiveV13Plan.Doors[index]) +
+                Vector3.up * (PlayerHeight * .5f + .1f);
+            return true;
+        }
 
         foreach (Platform platform in platforms)
         {

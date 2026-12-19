@@ -1,3 +1,4 @@
+using static RoomV13PlayPlan;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -8,18 +9,6 @@ using UnityEngine;
 
 public static class RoomV13GameplayPlanChecks
 {
-    // Diagnostic fixtures only. Not production defaults.
-    internal static RoomV13RoomBudgetPolicy Policy(double c,double m,double density)=>new RoomV13RoomBudgetPolicy{
-        Distribution=new RoomV13BudgetProfile{
-            CombatConcentration=2,MovementSuppression=2,HubDegreeThreshold=3,
-            CombatReference=100,MovementReference=100,HubMovementLimit=5,
-            RestCombatLimit=5,RestMovementLimit=5,CombinedDifficultyLimit=1},
-        CombatPerArea=c,MovementPerArea=m,CombatExponent=1,MovementExponent=1,ReferenceAreaCount=10,
-        CenterDensity=density,CenterWeight=4,StructuralWeight=1,
-        NormalCombatMaxFactor=1.5,CenterCombatMaxFactor=4,RestCombatMaxFactor=.3,SpecialCombatMaxFactor=8,
-        NormalMovementFactor=1,CenterMovementFactor=.2,RestMovementFactor=.1,SpecialMovementFactor=.5,
-        CenterCountTolerance=1,MaxAttempts=8,PreferRest=true,RequireRest=false,RequireSeparatedCenters=true};
-
     [MenuItem("PatchNote/Diagnostics/Run v13 gameplay plan batch")]
     public static void Run()
     {
@@ -134,18 +123,6 @@ public static class RoomV13GameplayPlanChecks
     }
 
     // Experimental policies only; production balance is caller-owned.
-    internal static RoomV13CompositionPolicy CompositionPolicy(int fixture)
-    {
-        return new RoomV13CompositionPolicy{
-            MinBonus=fixture==2?2:fixture==3?1:0,
-            MaxBonus=fixture==2?4:fixture==3?2:0,
-            MaxBaseExtra=fixture==4?2:12,MaxAreas=24,
-            DiffuseWeight=fixture==2 ? .4:1,
-            SeparatedWeight=fixture==2?1.5:1,
-            MixedWeight=fixture==2?1.5:1,
-            EliteException=new RoomV13BudgetException{CombinedDifficultyLimit=1.5,HubMovementLimit=50}};
-    }
-
     [MenuItem("PatchNote/Diagnostics/Run v13 room composition batch")]
     public static void RunComposition()
     {
@@ -264,16 +241,6 @@ public static class RoomV13GameplayPlanChecks
     }
 
     // V13.7 experimental route lengths (Area counts, not meters).
-    internal static RoomV12RouteLengthPolicy RoutePolicy(int fixture)
-    {
-        double[] main={2,2,2.8,2,1},radial={1.6,2,2.6,2.4,1},
-            branch={1.6,2,2.6,2.4,1},connector={2,2,3,2,1},cycle={2,2,2.8,2,1};
-        // Start matches Common so start suppression can be compared directly.
-        if(fixture==0)fixture=1;
-        return new RoomV12RouteLengthPolicy{Main=main[fixture],Radial=radial[fixture],Branch=branch[fixture],
-            Connector=connector[fixture],Cycle=cycle[fixture],ChordProduct=12,MaxAreas=24,RequireArea=fixture==3};
-    }
-
     [MenuItem("PatchNote/Diagnostics/Run v13 route composition batch")]
     public static void RunRoutes()=>RunRouteBatch(false);
 

@@ -1,10 +1,52 @@
-#if UNITY_EDITOR
 using System;
 using UnityEngine;
 using UnityEngine.Tilemaps;
 
 public partial class RoomMaker
 {
+    public bool UseV13Rooms = true;
+    public RoomV13PlayPlan ActiveV13Plan { get; private set; }
+
+    public Vector3 V13Entry { get; private set; }
+
+    bool TryPlayV13(RoomData data, out Vector3 spawn)
+    {
+        spawn=Vector3.zero;
+        var node=currentNode;
+        var input=data.graphContext;
+        if(input==null || doorPrefab==null || doorPrefab.GetComponent<Door>()==null) return false;
+        try
+        {
+            int count=node.connections.Count;
+            var topology=input.AutoChooseTopology
+                ? RoomTerrainGraphGenerator.ChooseTopology(count,
+                    SeedUtility.Derive(input.ResolveRoomSeed(),SeedDomain.Topology),input.TopologyWeights)
+                : input.Topology;
+            var room=RoomV13PlayPlan.Compose(topology,count,node.roomSeed,node.type,node==mapTree.GetStartNode());
+            if(room.Plan.Status!=RoomV13PlanStatus.Success)
+                throw new InvalidOperationException(room.Plan.Status.ToString());
+            var route=RoomV13TerrainRoom.Build(room,V13BaseMotion(),new V13TerrainPolicy());
+            var plan=new RoomV13PlayPlan(room.Graph,route);
+            if(!TryShowV13Preview(node,route,out spawn,out string error))
+                throw new InvalidOperationException(error);
+            ActiveV13Plan=plan;
+            V13Entry=spawn;
+            v13Grid.name="V13 room";
+            for(int i=0;i<count;i++)
+                CreateDoor(node.connections[i],V13SurfaceCenter(plan.Doors[i])+Vector3.up*.8f,data.isCleared);
+            return true;
+        }
+        catch(Exception e)
+        {
+            Debug.LogWarning($"V13 room {node.roomSeed} failed, using standard room. {e}",this);
+            ClearPreviousRoom();
+            return false;
+        }
+    }
+
+    Vector3 V13SurfaceCenter(V13Box pad) =>
+        V13PreviewOrigin+new Vector3((float)((pad.Left+pad.Right)*.5),(float)pad.Top,0);
+
     public Vector3 V13PreviewOrigin { get; private set; }
     GameObject v13Grid;
     Tile[] v13Tiles;
@@ -51,6 +93,7 @@ public partial class RoomMaker
         if(v13Tiles!=null) foreach(var tile in v13Tiles) if(tile!=null) Destroy(tile);
         if(v13Sprite!=null) Destroy(v13Sprite);
         if(v13Texture!=null) Destroy(v13Texture);
+        ActiveV13Plan=null;
         v13Player=null;v13Route=null;V13ColliderNote=null;
         v13Tiles=null; v13Grid=null; v13Sprite=null; v13Texture=null;
     }
@@ -207,4 +250,3 @@ public partial class RoomMaker
         return true;
     }
 }
-#endif

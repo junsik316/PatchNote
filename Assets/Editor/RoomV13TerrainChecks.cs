@@ -3,21 +3,12 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using static RoomV13GameplayPlanChecks;
+using static RoomV13PlayPlan;
 
 public static class RoomV13TerrainChecks
 {
     internal static RoomV13CompositionResult Compose(RoomTopologyType topology,int doors,int seed,
-        MapTree.NodeType type,bool start)
-    {
-        var budgets=new RoomV13RoomBudgetPolicies{Start=Policy(10,8,.2),Common=Policy(10,8,.2),
-            Hard=Policy(16,10,.25),Elite=Policy(24,12,.3),Reward=Policy(2,6,0)};
-        int f=start ? 0 : type==MapTree.NodeType.hard ? 2 : type==MapTree.NodeType.elite ? 3 :
-            type==MapTree.NodeType.reward ? 4 : 1;
-        var composition=CompositionPolicy(f);
-        composition.Routes=RoutePolicy(f);
-        return RoomV13CompositionPlanner.GenerateRoutes(topology,doors,seed,type,start,budgets,composition);
-    }
+        MapTree.NodeType type,bool start) => RoomV13PlayPlan.Compose(topology,doors,seed,type,start);
 
     internal static List<int> Path(RoomV12Route route,int seam)
     {
@@ -311,6 +302,20 @@ public static class RoomV13TerrainChecks
         GrowthCoverage coverage,int fixture,int seed)
     {
         var result=RoomV13TerrainRoom.Build(room,body,policy);
+        var play=new RoomV13PlayPlan(room.Graph,result);
+        Require(play.Doors.Length==room.Graph.DoorCount,"Door count");
+        foreach(var node in room.Graph.Nodes)
+            if(node.Type==RoomV12NodeType.Door)
+            {
+                var a=result.Areas[node.Id];
+                Require(play.Doors[node.DoorIndex].Equals(a.World(a.Area.Platforms[0].Pad(0))),"Wrong destination pad");
+            }
+        var occupied=new HashSet<V13Box>(play.Doors);
+        Require(occupied.Count==play.Doors.Length,"Shared door");
+        var entry=result.Areas[result.EntryIndex];
+        occupied.Add(entry.World(entry.Area.Platforms[0].Pad(0)));
+        foreach(var b in play.Enemies) Require(occupied.Add(b),"Overlapping encounter");
+        Require(play.Enemies.Count>0,"No enemy pads");
         coverage.Last=result;
         if(!result.Packed) coverage.DirectRooms++;
         var grid=result.Grid;
@@ -518,6 +523,30 @@ public static class RoomV13TerrainChecks
     }
 
 #if UNITY_EDITOR
+    [UnityEditor.MenuItem("PatchNote/Diagnostics/Check V13.9 live room")]
+    static void CheckLiveRoom()
+    {
+        Require(UnityEngine.Application.isPlaying,"Enter Play Mode first");
+        var maker=RoomPlacementChecks.FindSource();
+        Require(maker!=null && maker.ActiveV13Plan!=null,"Enter a V13 gameplay room outside preview");
+        var manager=maker.mapManager;
+        var node=manager.currentNode;
+        bool cleared=manager.GetRoomData(node).isCleared;
+        var targets=new HashSet<MapTree.Node>();
+        foreach(var door in UnityEngine.Object.FindObjectsByType<Door>(UnityEngine.FindObjectsSortMode.None))
+        {
+            Require(door.SourceRoom==node && node.connections.Contains(door.targetRoom) &&
+                targets.Add(door.targetRoom),"Unexpected door");
+            Require(door.isOpen==cleared,"Door lock disagrees with room state");
+            Require(maker.TryGetDoorArrivalPosition(door.targetRoom,out var arrival) &&
+                UnityEngine.Vector3.Distance(door.transform.position,arrival)<1f,"Return door mismatch");
+        }
+        Require(targets.Count==node.connections.Count,"Missing door");
+        int alive=manager.enemySpawner.GetAliveEnemyCount();
+        Require(cleared ? alive==0 : alive>0,"Enemy count disagrees with clear state");
+        UnityEngine.Debug.Log($"V13 live room passed: doors={targets.Count}, alive={alive}, cleared={cleared}");
+    }
+
     [UnityEditor.MenuItem("PatchNote/Diagnostics/Check V13.9 preview collider")]
     static void CheckPreviewCollider()
     {

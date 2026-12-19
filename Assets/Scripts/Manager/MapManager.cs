@@ -280,8 +280,12 @@ public class MapManager : MonoBehaviour
             return;
         }
 
-        enemySpawner.SpawnEnemies(
-            currentNode, roomMaker.platforms, roomMaker.tilemap, player.transform);
+        if (roomMaker.ActiveV13Plan != null)
+            enemySpawner.SpawnV13Enemies(currentNode, roomMaker.ActiveV13Plan,
+                roomMaker.V13PreviewOrigin, player.transform);
+        else
+            enemySpawner.SpawnEnemies(
+                currentNode, roomMaker.platforms, roomMaker.tilemap, player.transform);
 
         int enemyCount = enemySpawner.GetAliveEnemyCount();
         if (enemyCount > 0)
@@ -432,6 +436,17 @@ public class MapManager : MonoBehaviour
         if(IsV12PreviewActive)return;
 #endif
         if (GameManager.Instance != null && GameManager.Instance.IsGameOver) return;
+        // The bottom boundary sits below a jumpable return to the route.
+        // Let ground impact damage resolve, then recover survivors at the entry.
+        if (roomMaker != null && roomMaker.ActiveV13Plan != null && !isTransitioning)
+        {
+            float floorLimit = roomMaker.tilemap.CellToWorld(Vector3Int.zero).y + 2f;
+            var player = GetRegisteredPlayer();
+            if (player != null && player.transform.position.y < floorLimit)
+                player.TeleportForRoomTransition(roomMaker.V13Entry);
+            if (isStageChecking && enemySpawner != null)
+                enemySpawner.RemoveFallenEnemies(floorLimit);
+        }
         if (Input.GetKeyDown(KeyCode.C) && isStageChecking && !isStageCleared)
         {
             if (enemySpawner != null)
