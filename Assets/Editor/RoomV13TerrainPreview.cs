@@ -202,7 +202,7 @@ public sealed class RoomV13TerrainPreview : EditorWindow
             fields.Update();
             var settings=fields.FindProperty("tuning");
             foreach(string key in new[]{"RouteOccupancy","RoomAspect","SpaceUnits","JumpFraction",
-                "DifficultyReference","MicroChance","HorizontalPower"})
+                "DifficultyReference","MicroChance","Roughness","VerticalBias","HorizontalPower"})
                 EditorGUILayout.PropertyField(settings.FindPropertyRelative(key));
             fields.ApplyModifiedProperties();
             if(GUILayout.Button(singlePath ? "Generate and play path" : "Generate and play room"))

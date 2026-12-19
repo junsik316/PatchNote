@@ -106,9 +106,9 @@ internal sealed class RoomV13ReservedTerrain
         double best=double.PositiveInfinity;
         for(int trial=0;trial<6;trial++)
         {
-            var candidate=new V13Area{NodeId=a.NodeId,Movement=a.Movement,Difficulty=a.Difficulty,Role=a.Role,Combat=a.Combat};
+            var candidate=new V13Area{Seed=a.Seed,NodeId=a.NodeId,Movement=a.Movement,Difficulty=a.Difficulty,Role=a.Role,Combat=a.Combat};
             if(!TryShape(candidate,targets,new SeededRandom(SeedUtility.Attempt(a.Seed,trial)),trial)) continue;
-            var growth=candidate.Links.Where(l=>candidate.Platforms[l.To].Kind==V13PlatformKind.Growth).ToList();
+            var growth=candidate.Links.Where(l=>l.From!=l.To && candidate.Platforms[l.To].Kind==V13PlatformKind.Growth).ToList();
             double baseline=.18+.50*a.Difficulty;
             double desired=baseline;
             double error=0;
@@ -139,7 +139,7 @@ internal sealed class RoomV13ReservedTerrain
         {
             var p=V13Platform.Flat(kind,body.Pad,x-body.Pad/2,q);p.BottomQ=-2;
             int id=a.Platforms.Count;
-            a.Platforms.Add(p);p.AddSolids(a.Solids);
+            a.Platforms.Add(p);
             if(parent>=0) a.Links.Add(new V13Link{From=parent,To=id});
         }
         Add(0,-h,-1,a.Role==RoomV13GameplayRole.Terminal ? V13PlatformKind.Terminal : V13PlatformKind.Center);
@@ -161,13 +161,8 @@ internal sealed class RoomV13ReservedTerrain
                 if(d<0){p.X-=extra;p.Groups[0].Start=p.Groups[0].PadStart=extra;}
                 Array.Resize(ref p.TopQ,old+extra);
                 int start=d>0 ? old : 0;
-                // The joining column is level. A spare exterior column may
-                // step by one quarter without shrinking the protected pad.
                 int offset=d<0 ? extra-body.Pad : 0;
                 p.Groups.Insert(d>0 ? 1 : 0,new V13HeightGroup{Start=start,PadStart=start+offset,PadWidth=body.Pad,Width=extra});
-                if(extra>body.Pad && body.MaxStep>=.25 && rng.NextDouble()<policy.MicroChance)
-                    p.TopQ[d<0 ? 0 : p.Width-1]=1;
-                a.Solids.RemoveAt(a.Solids.Count-1);p.AddSolids(a.Solids);
             }
             else
             {
@@ -197,8 +192,37 @@ internal sealed class RoomV13ReservedTerrain
             int id=slots[kv.Value];
             a.Ports.Add(new V13Port{Platform=id,Neighbor=kv.Key,Side=kv.Value.side,Surface=a.Platforms[id].Pad(0)});
         }
+        for(int i=0;i<a.Platforms.Count;i++)
+        {
+            var p=a.Platforms[i];
+            if(trial!=0 && (p.YQ>-h || i==0 && !targets.Values.Any(v=>v.level<0)) && !a.Ports.Exists(port=>port.Platform==i))
+                RoomV13Platform.Surface(p,SeedUtility.Attempt(SeedUtility.Attempt(a.Seed,trial),i),
+                    pitch/2,body,policy,a.Difficulty);
+            int first=a.Solids.Count;
+            p.AddSolids(a.Solids);
+            for(int k=first;k<a.Solids.Count;k++)
+            for(int j=0;j<first;j++)
+            {
+                var x=a.Solids[k];var y=a.Solids[j];
+                if(x.Left<y.Right && x.Right>y.Left &&
+                   Math.Max(x.Bottom-y.Top,y.Bottom-x.Top)<body.BodyHeight+body.Margin) return false;
+            }
+        }
+        for(int i=0;i<a.Platforms.Count;i++)
+        {
+            var p=a.Platforms[i];
+            for(int g=1;g<p.Groups.Count;g++)
+            {
+                var left=p.Pad(g-1);var right=p.Pad(g);
+                if(left.Top==right.Top) continue;
+                if(!solver.TryCross(left,right,a.Solids,out var f) ||
+                   !solver.TryCross(right,left,a.Solids,out var r)) return false;
+                a.Links.Add(new V13Link{From=i,To=i,Forward=f,Reverse=r});
+            }
+        }
         foreach(var link in a.Links)
         {
+            if(link.From==link.To) continue;
             var child=a.Platforms[link.To];
             var s=a.Platforms[link.From].Pad(0);var t=child.Edge(child.X<0 ? 1 : -1);
             link.Forward=Flight(s,t,a.Solids);link.Reverse=Flight(t,s,a.Solids);

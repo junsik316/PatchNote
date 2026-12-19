@@ -123,6 +123,43 @@ public static class RoomV13Platform
         return min<=max ? random.Next(min,max+1) : Math.Min(cap,(int)Math.Round(4*rise*(lo+.05)));
     }
 
+    // Shape the unprotected part of each shelf without moving a landing pad.
+    // Width, height bands and relief use a stream independent of room layout.
+    internal static void Surface(V13Platform p,int seed,int halfWidth,V13Motion body,
+        V13TerrainPolicy policy,double difficulty)
+    {
+        if(p.Kind!=V13PlatformKind.Growth && p.Kind!=V13PlatformKind.Center) return;
+        var rng=new SeededRandom(seed);
+        if(p.Groups.Count==1 && body.MaxStep>=.25 && policy.MicroChance>0)
+        {
+            int left=Math.Min(halfWidth+p.X,rng.Next(0,3));
+            int right=Math.Min(halfWidth-p.End,rng.Next(0,3));
+            var group=p.Groups[0];
+            p.X-=left;
+            group.PadStart+=left;
+            group.Width+=left+right;
+            p.TopQ=new int[group.Width];
+        }
+        if(p.Groups.Count>1)
+        {
+            var outer=p.Groups[p.X<0 ? 0 : p.Groups.Count-1];
+            double rough=Math.Clamp(policy.Roughness*(.6+.6*difficulty),0,1);
+            int step=StepQ(rng,body.SingleRise,rough);
+            outer.BaseQ=p.YQ<0 || rng.NextDouble()<.5+.25*policy.VerticalBias ? step : -step;
+            p.BottomQ=Math.Min(0,outer.BaseQ)-2;
+        }
+        foreach(var g in p.Groups)
+        for(int x=g.Start;x<g.Start+g.Width;x++)
+        {
+            p.TopQ[x]=g.BaseQ;
+            if(body.MaxStep<.25 || x>=g.PadStart && x<g.PadStart+g.PadWidth) continue;
+            if(rng.NextDouble()>=policy.MicroChance) continue;
+            int delta=rng.NextDouble()<.5 ? 1 : -1;
+            if(x>g.Start && Math.Abs(p.TopQ[x-1]-g.BaseQ-delta)>1) delta=0;
+            p.TopQ[x]+=delta;
+        }
+    }
+
     public static V13Platform Make(int seed,bool center,V13Motion body,V13TerrainPolicy policy,double roughness,bool thin=false,int side=512)
     {
         var rng=new SeededRandom(seed);

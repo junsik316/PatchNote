@@ -243,7 +243,7 @@ public static class RoomV13TerrainChecks
     sealed class GrowthCoverage
     {
         public RoomV13TerrainRoute Last;
-        public int Diagonals,Vertical,Extensions;
+        public int Diagonals,Vertical,Extensions,Relief,StepsWithin;
         public int Compact,Total,DirectRooms,DirectEdges,Bridges,InnerPorts;
         public readonly StringBuilder Rooms=new StringBuilder("topology,doors,fixture,seed,packed,width,height,platforms,columns,rows,pitch,occupied,outside,ramps,bridges\n");
         public readonly StringBuilder Ports=new StringBuilder("topology,doors,fixture,seed,packed,from,to,kind,fromPad,toPad,goalX,goalY,score,effort,debit,fromX,fromY,toX,toY\n");
@@ -252,6 +252,20 @@ public static class RoomV13TerrainChecks
         public readonly StringBuilder Areas=new StringBuilder("topology,doors,fixture,seed,node,role,left,bottom,right,top,ports,movement,spent,combat,portHeightGap,aboveSingleApex,side,coreWidth,coreHeight,aspect,reachCells,safeCells,rechecked,difficulty,filled,limited\n");
         public void Check(V13Area area,V13Motion body)
         {
+            for(int i=0;i<area.Platforms.Count;i++)
+            {
+                var p=area.Platforms[i];
+                foreach(var g in p.Groups)
+                    for(int col=g.Start;col<g.Start+g.Width;col++)
+                        if(p.TopQ[col]!=g.BaseQ) Relief++;
+                for(int g=1;g<p.Groups.Count;g++)
+                {
+                    if(p.Groups[g].BaseQ==p.Groups[g-1].BaseQ) continue;
+                    StepsWithin++;
+                    Require(area.Links.Exists(l=>l.From==i && l.To==i && l.Forward!=null &&
+                        l.Reverse!=null && l.Debit==0),"Missing free return for height group");
+                }
+            }
             bool normal=area.Role==RoomV13GameplayRole.Normal;
             if(normal)
             {
@@ -590,6 +604,7 @@ public static class RoomV13TerrainChecks
             }
         }
         Require(coverage.Steps>0 && coverage.HighSteps*2>coverage.Steps,"Too few required double jumps");
+        Require(coverage.Relief>0 && coverage.StepsWithin>0,"Flat platform regression");
         Require(coverage.Extensions>0 && coverage.Diagonals>0 && coverage.Vertical>0 &&
             coverage.Bridges>0 && coverage.DirectRooms==rooms,"Incomplete reservation coverage");
         Directory.CreateDirectory("Library/PatchNote");
@@ -600,7 +615,7 @@ public static class RoomV13TerrainChecks
         File.WriteAllText("Library/PatchNote/v13-terrain.csv",csv.ToString());
         string summary=$"V13.9 passed {rooms} rooms, {routes} paths, {coverage.Bridges} horizontal, "+
             $"{coverage.Diagonals} diagonal, {coverage.Vertical} vertical, {coverage.Extensions} extensions. "+
-            $"Normal {coverage.HighSteps}/{coverage.Steps} above single apex.";
+            $"Terrain {coverage.StepsWithin} steps, {coverage.Relief} relief columns. Normal {coverage.HighSteps}/{coverage.Steps} above single apex.";
 #if UNITY_EDITOR
         UnityEngine.Debug.Log(summary);
         // Keep the generated CSVs available even if Unity rejects a collider.
