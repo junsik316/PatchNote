@@ -125,8 +125,9 @@ public class Playercontroller : MonoBehaviour
         speed = physicsEffects.MoveSpeed * (isRunning ? runMultiplier : 1f);
         float targetX = Mathf.Clamp(moveVector.x, -1f, 1f) * speed;
 
-        if (maxStepHeight > 0f && isOnGround)
-            TryStepOverShortLedge(targetX);
+        bool stepped = maxStepHeight > 0f && isOnGround && TryStepOverShortLedge(targetX);
+        if (!stepped && HasWallInMoveDirection(targetX))
+            targetX = 0f;
 
         rb.linearVelocity = new Vector2(targetX, rb.linearVelocity.y);
     }
@@ -243,11 +244,32 @@ public class Playercontroller : MonoBehaviour
 
     // Short ledges only. Requires an actual side hit, a nearby upward-facing
     // ledge surface and unoccupied space at the raised destination.
-    private void TryStepOverShortLedge(float targetX)
+    private bool HasWallInMoveDirection(float targetX)
+    {
+        if (Mathf.Abs(targetX) < .05f) return false;
+        float dir = Mathf.Sign(targetX);
+        int contacts = playerCollider.GetContacts(groundContacts);
+        for (int i = 0; i < contacts; i++)
+            if (IsGroundCollider(groundContacts[i].otherCollider) &&
+                groundContacts[i].normal.x * dir < -.6f &&
+                Mathf.Abs(groundContacts[i].normal.y) < minGroundNormalY)
+                return true;
+
+        int count = playerCollider.Cast(Vector2.right * dir, groundFilter,
+            groundHits, Mathf.Abs(targetX) * Time.fixedDeltaTime + stepSkin);
+        for (int i = 0; i < count; i++)
+            if (IsGroundCollider(groundHits[i].collider) &&
+                groundHits[i].normal.x * dir < -.6f &&
+                Mathf.Abs(groundHits[i].normal.y) < minGroundNormalY)
+                return true;
+        return false;
+    }
+
+    private bool TryStepOverShortLedge(float targetX)
     {
         if (Mathf.Abs(targetX) < 0.05f ||
             Mathf.Abs(rb.linearVelocity.y) > 0.15f)
-            return;
+            return false;
 
         float dir = Mathf.Sign(targetX);
         float forward = Mathf.Abs(targetX) * Time.fixedDeltaTime + stepSkin;
@@ -266,7 +288,7 @@ public class Playercontroller : MonoBehaviour
         }
 
         if (!wallAhead)
-            return;
+            return false;
 
         Bounds box = playerCollider.bounds;
         float feetY = box.min.y;
@@ -293,7 +315,7 @@ public class Playercontroller : MonoBehaviour
         }
 
         if (float.IsPositiveInfinity(rise))
-            return;
+            return false;
 
         Vector2 delta = new Vector2(
             dir * Mathf.Min(forward, 0.15f), rise + stepSkin);
@@ -309,10 +331,11 @@ public class Playercontroller : MonoBehaviour
             Collider2D collider = overlapHits[i];
             if (collider != null && collider != playerCollider &&
                 !collider.transform.IsChildOf(transform))
-                return;
+                return false;
         }
 
         rb.MovePosition(rb.position + delta);
+        return true;
     }
 
     public void SetNearbyDoor(Door door)
