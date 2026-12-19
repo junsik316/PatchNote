@@ -557,9 +557,9 @@ public class EnemyController : MonoBehaviour
 
     protected virtual void ChasePlayer()
     {
-        float direction = Mathf.Sign(
-            player.position.x - transform.position.x
-        );
+        float dx = player.position.x - transform.position.x;
+        if (Mathf.Abs(dx) < .05f) { StopMoving(); return; }
+        float direction = Mathf.Sign(dx);
 
         float speed = direction * moveSpeed;
         if (!CanWalkSafely(speed)) speed = 0f;
@@ -734,6 +734,9 @@ public class EnemyController : MonoBehaviour
 
         if (distance > attackRange)
             return;
+
+        foreach (RaycastHit2D hit in Physics2D.LinecastAll(bodyCollider.bounds.center, player.position))
+            if (IsGround(hit.collider)) return;
 
         Debug.Log($"{gameObject.name} 공격!");
 
