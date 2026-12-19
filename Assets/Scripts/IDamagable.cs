@@ -5,6 +5,10 @@ public class IDamagable : MonoBehaviour
 {
     [SerializeField] private float health = 100f;
     [SerializeField, Min(0f)] private float invulnerabilityDuration = 0.8f;
+    [SerializeField, Min(0f)] private float recoveryDelay = 5f;
+    [SerializeField, Min(0.01f)] private float recoveryInterval = 1f;
+    [SerializeField, Range(0f, 1f)] private float recoveryFraction = 0.05f;
+    private float nextRecoveryAt = float.PositiveInfinity;
     private float invulnerableUntil = float.NegativeInfinity;
     private Playercontroller playerController;
     private float maxHealth;
@@ -21,6 +25,13 @@ public class IDamagable : MonoBehaviour
         health = maxHealth;
     }
 
+    private void Update()
+    {
+        if (dead || health >= MaxHealth || Time.time < nextRecoveryAt) return;
+        Heal(MaxHealth * recoveryFraction);
+        nextRecoveryAt = Time.time + Mathf.Max(0.01f, recoveryInterval);
+    }
+
     // Existing callers (e.g. landing damage) remain source-compatible.
     public void TakeDamage(float damage) => TryTakeDamage(damage);
 
@@ -32,6 +43,7 @@ public class IDamagable : MonoBehaviour
             damage <= 0f) return false;
         float applied = Mathf.Min(health, damage);
         health = Mathf.Max(0f, health - applied);
+        nextRecoveryAt = Time.time + recoveryDelay;
         invulnerableUntil = Time.time + Mathf.Max(0f, invulnerabilityDuration);
         if (playerController != null && sourcePosition.HasValue)
             playerController.ReceiveDamageKnockback(sourcePosition.Value,
@@ -51,6 +63,7 @@ public class IDamagable : MonoBehaviour
     public void ResetForNewRun()
     {
         dead = false;
+        nextRecoveryAt = float.PositiveInfinity;
         health = MaxHealth;
         invulnerableUntil = float.NegativeInfinity;
     }
