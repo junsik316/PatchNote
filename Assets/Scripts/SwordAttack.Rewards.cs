@@ -24,13 +24,13 @@ public sealed partial class SwordAttack
     [SerializeField, Min(0)] private int spearDashKillContinues;
     private int dashContinuesRemaining;
     private float dashChargeTime;
-    [SerializeField, Range(0f, 1f)] private float spearFullChargeBonus = .9f;
     private readonly List<(Collider2D player, Collider2D enemy)> slamIgnored = new();
     public bool AllowsMotionJump => motion == Motion.Dash;
     private float visualStart, visualDuration;
     private bool shock;
     private Weapon visualWeapon;
-    private LineRenderer shaft, head, dashAura;
+    private LineRenderer shaft, head, dashAura, dashWindUpper, dashWindLower;
+    private float dashFullChargeAt = float.NegativeInfinity;
 
     public bool SlamProtected => motion == Motion.Slam || landedAt == Time.fixedTime;
 
@@ -141,6 +141,7 @@ public sealed partial class SwordAttack
             dashAcceleration = (maxSpeed - dashSpeed) / Mathf.Max(.01f, spearDashAccelerationTime);
             dashContinuesRemaining = spearDashKillContinues;
             dashChargeTime = 0f;
+            dashFullChargeAt = float.NegativeInfinity;
             dashStartX = bodyCollider.bounds.center.x;
         }
         else if (hammer && !motor.isOnGround)
@@ -170,7 +171,10 @@ public sealed partial class SwordAttack
             CancelWeaponMotion();
             return false;
         }
+        float previousCharge = dashChargeTime;
         dashChargeTime += Time.fixedDeltaTime;
+        if (previousCharge < spearDashAccelerationTime && dashChargeTime >= spearDashAccelerationTime)
+            dashFullChargeAt = Time.time;
         Strike(false);
         if (motion != Motion.Dash) return true;
         dashSpeed = Mathf.MoveTowards(dashSpeed, motor.RunSpeed * spearDashSpeedMultiplier,
@@ -240,13 +244,30 @@ public sealed partial class SwordAttack
         landedAt = -1f;
         visualDuration = 0;
         if (shaft != null) shaft.enabled = head.enabled = false;
-        if (dashAura != null) dashAura.enabled = false;
+        HideDashWind();
     }
 
     public static float DashDamageFactor(float maxHealth, float distance)
     {
         float bonus = Mathf.Clamp(30f / Mathf.Max(1f, maxHealth), 0f, 1.5f);
         return (1f + bonus) * Mathf.Lerp(1f, 1.4f, Mathf.Clamp01(distance / 4f));
+    }
+
+    private float DashChargeDamageMultiplier()
+    {
+        float charge = Mathf.Clamp01(dashChargeTime / Mathf.Max(.01f, spearDashAccelerationTime));
+        var effects = GetComponent<PlayerPhysicsEffects>();
+        float speedRatio = effects != null
+            ? effects.MoveSpeed / Mathf.Max(.01f, effects.baseMoveSpeed) : 1f;
+        return (Mathf.Lerp(.3f, 1.2f, charge) + (charge >= 1f ? .3f : 0f))
+            * Mathf.Max(0f, speedRatio);
+    }
+
+    private void HideDashWind()
+    {
+        if (dashAura != null) dashAura.enabled = false;
+        if (dashWindUpper != null) dashWindUpper.enabled = false;
+        if (dashWindLower != null) dashWindLower.enabled = false;
     }
 
     private void Strike(bool slam)
@@ -270,9 +291,7 @@ public sealed partial class SwordAttack
                 IsBlockedByTerrain(origin, target.bounds.center)) continue;
             hitThisSwing.Add(enemy);
             float factor = slam ? 1.25f : hammer ? .65f : dash ?
-                (.8f + spearFullChargeBonus * DashDamageFactor(enemy.MaxHealth,
-                    Mathf.Abs(origin.x - dashStartX)) * Mathf.Clamp01(dashChargeTime /
-                    Mathf.Max(.01f, spearDashAccelerationTime))) : .8f;
+                (DashDamageFactor(enemy.MaxHealth, Mathf.Abs(origin.x - dashStartX)) * DashChargeDamageMultiplier()) : .8f;
             float push = slam ? Mathf.Sign(target.bounds.center.x - origin.x) : direction;
             enemy.TakeDamage(Mathf.Max(0, power) * factor);
             if (dash)
@@ -353,20 +372,46 @@ public sealed partial class SwordAttack
         Vector3 end = pivot + axis * (hammer ? 1.7f : motion == Motion.Dash ? 2.85f : 1.3f + 1.55f * Mathf.Sin(t * Mathf.PI));
         if (motion == Motion.Dash)
         {
-            if (dashAura == null) dashAura = MakeLine("SpearChargeAura");
+            if (dashAura == null)
+            {
+                dashAura = MakeLine("SpearChargeAura");
+                dashWindUpper = MakeLine("SpearWindUpper");
+                dashWindLower = MakeLine("SpearWindLower");
+            }
             float charge = Mathf.Clamp01(dashChargeTime / Mathf.Max(.01f, spearDashAccelerationTime));
+            float flash = Mathf.Clamp01(1f - (Time.time - dashFullChargeAt) / .18f);
             Color glow = Color.Lerp(new Color(1f,.55f,.05f,.65f), new Color(1f,.05f,.02f,.9f), charge);
+            glow = Color.Lerp(glow, new Color(1f,.85f,.55f,1f), flash);
+            float width = .24f + .22f * charge;
+            Vector3 tip = end + axis * (.85f + .15f * charge);
+            Vector3 tail = pivot - axis * (.25f + 1.35f * charge);
             dashAura.enabled = true;
             dashAura.loop = true;
-            dashAura.positionCount = 32;
+            dashAura.positionCount = 6;
             dashAura.startColor = dashAura.endColor = glow;
-            dashAura.widthMultiplier = Mathf.Lerp(.07f,.18f,charge);
+            dashAura.widthMultiplier = Mathf.Lerp(.055f,.13f,charge);
             dashAura.sortingOrder = shaft.sortingOrder - 1;
-            Vector3 middle = (pivot + end) * .5f;
-            for (int i = 0; i < 32; i++)
+            dashAura.SetPosition(0, tip);
+            dashAura.SetPosition(1, end - axis * .35f + side * width);
+            dashAura.SetPosition(2, pivot + side * width * .8f);
+            dashAura.SetPosition(3, tail);
+            dashAura.SetPosition(4, pivot - side * width * .8f);
+            dashAura.SetPosition(5, end - axis * .35f - side * width);
+            for (int i = 0; i < 2; i++)
             {
-                float phase = i * Mathf.PI * 2f / 32f;
-                dashAura.SetPosition(i, middle + axis * (Mathf.Cos(phase) * 1.85f) + side * (Mathf.Sin(phase) * (.24f + .15f * charge)));
+                var wind = i == 0 ? dashWindUpper : dashWindLower;
+                float sign = i == 0 ? 1f : -1f;
+                wind.enabled = true;
+                wind.loop = false;
+                wind.positionCount = 3;
+                wind.sortingOrder = shaft.sortingOrder - 1;
+                wind.startColor = new Color(glow.r, glow.g, glow.b, 0f);
+                wind.endColor = glow;
+                wind.startWidth = .015f;
+                wind.endWidth = .035f + .045f * charge;
+                wind.SetPosition(0, tail - axis * (.2f + .4f * charge) + side * sign * width);
+                wind.SetPosition(1, pivot + axis * .7f + side * sign * width * 1.55f);
+                wind.SetPosition(2, tip - axis * .25f + side * sign * width * .3f);
             }
         }
         shaft.positionCount = head.positionCount = 2;
