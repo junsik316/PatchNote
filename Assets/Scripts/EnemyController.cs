@@ -459,7 +459,7 @@ public class EnemyController : MonoBehaviour
         {
             // Preserve an existing prefab's windup/recovery logic.
             if (TickPendingAttack()) return;
-            if (order.CanAttack && Vector2.Distance(transform.position, player.position) <= attackRange)
+            if (order.CanAttack && CanStartAttack(Vector2.Distance(transform.position, player.position)))
             {
                 SetState(EnemyState.Attack);
                 StopMoving();
@@ -530,6 +530,8 @@ public class EnemyController : MonoBehaviour
             collider.CompareTag("Ground");
     }
 
+    protected virtual bool CanStartAttack(float distance) => distance <= attackRange;
+
     private void UpdateState(float distance)
     {
         // 추적 중이 아닐 때는 감지 범위로 판단
@@ -549,7 +551,7 @@ public class EnemyController : MonoBehaviour
         }
 
         // 공격 범위 안에 들어오면 공격
-        if (distance <= attackRange)
+        if (CanStartAttack(distance))
             CurrentState = EnemyState.Attack;
         else
             CurrentState = EnemyState.Chase;
