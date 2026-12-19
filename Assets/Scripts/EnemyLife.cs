@@ -11,6 +11,28 @@ public class EnemyLife : MonoBehaviour
     private float currentHealth;
     private float effectiveMaxHealth;
     private bool isDead;
+    private int bleedStacks;
+    private float nextBleed, bleedUntil;
+
+    public void ApplyBleed()
+    {
+        if (isDead) return;
+        if (Time.time > bleedUntil) bleedStacks = 0;
+        if (bleedStacks == 0) nextBleed = Time.time + 1f;
+        bleedStacks = Mathf.Min(2, bleedStacks + 1);
+        bleedUntil = Time.time + 4f;
+    }
+
+    private void Update()
+    {
+        if (isDead || bleedStacks == 0) return;
+        while (!isDead && nextBleed <= bleedUntil && nextBleed <= Time.time)
+        {
+            nextBleed += 1f;
+            TakeDamage(2f * bleedStacks);
+        }
+        if (Time.time >= bleedUntil) bleedStacks = 0;
+    }
     private EnemyStatusBars statusBars;
 
     public float CurrentHealth => currentHealth;
@@ -39,6 +61,7 @@ public class EnemyLife : MonoBehaviour
         spawner = owner;
         enemy = controller;
         isDead = false;
+        bleedStacks = 0;
         effectiveMaxHealth = Mathf.Max(1f,
             Mathf.Max(1f, maxHealth) * Mathf.Max(0.1f, healthMultiplier));
         currentHealth = effectiveMaxHealth;

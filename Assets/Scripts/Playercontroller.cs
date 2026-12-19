@@ -16,6 +16,8 @@ public class Playercontroller : MonoBehaviour
     private float pendingJumpAt = float.NegativeInfinity;
     private float lastGroundedAt = float.NegativeInfinity;
     private float ignoreGroundUntil;
+    private SwordAttack weapons;
+    public bool HitLocked => Time.time < hitControlUntil;
     private float hitControlUntil;
 
     [Header("Damage knockback")]
@@ -41,6 +43,8 @@ public class Playercontroller : MonoBehaviour
     [SerializeField, Min(0f)] private float coyoteTime = 0.09f;
     [SerializeField, Min(0f)] private float jumpBufferTime = 0.10f;
 
+    public float MaxStepHeight => maxStepHeight;
+
     [Header("Short ledge assist")]
     [SerializeField, Range(0f, 0.5f)] private float maxStepHeight = 0.35f;
     [SerializeField, Min(0.005f)] private float stepSkin = 0.025f;
@@ -57,6 +61,7 @@ public class Playercontroller : MonoBehaviour
 
     private void Awake()
     {
+        weapons = GetComponent<SwordAttack>();
         rb = GetComponent<Rigidbody2D>();
         physicsEffects = GetComponent<PlayerPhysicsEffects>();
         playerCollider = GetComponent<Collider2D>();
@@ -99,6 +104,12 @@ public class Playercontroller : MonoBehaviour
 
         // Keep the physics-driven hit reaction instead of overwriting X velocity.
         if (Time.time < hitControlUntil) return;
+
+        if (weapons != null && weapons.isActiveAndEnabled && weapons.TickWeaponMotion(rb))
+        {
+            pendingJump = false;
+            return;
+        }
 
         if (pendingJump)
         {
@@ -346,6 +357,7 @@ public class Playercontroller : MonoBehaviour
         float controlMultiplier = 1f)
     {
         if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic) return;
+        weapons?.CancelWeaponMotion();
         float offset = rb.position.x - sourcePosition.x;
         float direction = Mathf.Abs(offset) > 0.01f ? Mathf.Sign(offset) :
             (Mathf.Abs(moveVector.x) > 0.05f ? -Mathf.Sign(moveVector.x) : 1f);
@@ -365,6 +377,7 @@ public class Playercontroller : MonoBehaviour
 
     public void TeleportForRoomTransition(Vector3 destination)
     {
+        weapons?.CancelWeaponMotion();
         nearbyDoor = null;
         RefreshDoorPreview();
         moveVector = Vector2.zero;

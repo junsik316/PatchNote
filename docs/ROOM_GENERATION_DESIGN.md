@@ -1,30 +1,7 @@
 # PatchNote — 절차적 방 생성·스테이지 전환 기술 설계
 
-> 갱신: 2026-12-12 (GraphPlacementVersion 7). **콘텐츠 의도**는 [GAME_DESIGN.md](GAME_DESIGN.md), **이동 수치 계약**은 [PLAYER_MOVEMENT_SPEC.md](PLAYER_MOVEMENT_SPEC.md), **코드/검증 완료 여부**는 [REFACTOR_ROADMAP.md](REFACTOR_ROADMAP.md)를 따른다.  
+> 갱신: 2026-12-02. **콘텐츠 의도**는 [GAME_DESIGN.md](GAME_DESIGN.md), **이동 수치 계약**은 [PLAYER_MOVEMENT_SPEC.md](PLAYER_MOVEMENT_SPEC.md), **코드/검증 완료 여부**는 [REFACTOR_ROADMAP.md](REFACTOR_ROADMAP.md)를 따른다.
 > 아래에는 **현재 `master`에 존재하는 알고리즘**과 **앞으로 적용할 설계**를 구분해 기록한다.
-
-## 현행 설계 읽는 순서 (2026-12-12)
-
-기본 활성화 경로는 시드 기반 그래프 생성 v7이다. §1 및 §5의 기본 능력/필수 경로 계약은 유지하고, 실제 생성 순서와 버전별 설계는 아래 현행 개요 및 §16~24를 따른다. §3~4, §6~8, §11~15에는 이전 레거시 구현 및 당시의 목표 설계가 포함되어 있으며 최신 그래프 구현을 설명하는 것으로 읽지 않는다. 검증 실측과 카드 변경 계약은 §25를 따른다.
-
-```mermaid
-flowchart TD
-    A[월드 및 방 시드/기본 이동 프로필] --> B[논리 그래프/난이도 예산/기존 적 슬롯]
-    B --> C[발판 높이 프로필 및 구간별 너비]
-    C --> D[힘 기반 앵커 배치]
-    D --> E[표면 진입 힌트/경로별 점프 공간 예약]
-    E --> F[물리 경로 탐색/왕복 점프/보호 영역 인덱스]
-    F --> G{필수 경로 실현}
-    G -->|실패| H[다음 시도 또는 SafeFallback]
-    G -->|성공| I[동적 바닥 및 복귀 연결]
-    I --> J[좌표 정규화/최종 검증]
-    J --> K[건축물 및 보조 발판]
-    K --> L[RoomData 저장]
-    I -->|실패| H
-    J -->|실패| H
-```
-
-그래프 난이도는 지형 예산이다. 현재 적 총수/종류는 기존 spawnRules, 적 슬롯 할당은 집결지/난이도 우선 정책을 유지한다. CombatArea, 별도 전투 예산, 다층 진형, 카드 기반 런타임 이동 그래프는 후속 설계이며 구현 완료 상태가 아니다.
 
 ## 1. 기술 목표와 불변 조건
 
@@ -47,9 +24,9 @@ flowchart TD
 | `PlayerPhysicsEffects` | 기본 이동·점프·중력·점프 횟수 프로필 제공 기준 |
 | `Playercontroller` | 실제 달리기·점프 입력과 이동, 착지 상태 |
 
-## 3. 방 크기: 초기 분포 설계 (역사적 설계, 그래프 모드는 §14 및 §21 우선)
+## 3. 방 크기: 고정 종류별 범위 → 분포 경향 (설계 확정, 코드 미반영)
 
-**2026-12-02 당시 구현:** `ChooseRoomSize`는 당시 방 종류별 가로·세로 범위에서 각각 값을 뽑는다(보스 100~140×45~70, 보상 55~80×90~120, 엘리트 90~120×70~100, 그 외 65~90×65~100).
+**현재 `master`:** `ChooseRoomSize`는 여전히 방 종류별 가로·세로 범위에서 각각 값을 뽑는다(보스 100~140×45~70, 보상 55~80×90~120, 엘리트 90~120×70~100, 그 외 65~90×65~100).
 
 **목표:** 방 종류는 고유한 크기 범위를 갖지 않는다. 모든 방이 **공통된 전체 허용 영역**을 공유하고, **면적**과 **종횡비(가로/세로)**의 확률분포 모양만 방 종류별로 다르게 한다.
 
@@ -71,7 +48,7 @@ flowchart TD
 
 플랫폼의 추가 개수는 방의 총면적이 아니라 **필수 경로·문·적 구역과 주변 여유 공간을 제외한 실제 사용 가능 공간**을 기준으로 제한한다. 큰 방이라고 발판 밀도도 함께 높일 필요는 없다.
 
-## 4. 레이아웃 선택 (초기 레거시 설계)
+## 4. 레이아웃 선택
 
 | 방 | 계단 | 지그재그 | 갈림길 |
 |---|---:|---:|---:|
@@ -80,7 +57,7 @@ flowchart TD
 | Elite | 10 | 20 | 70 |
 | Reward | 65 | 35 | 0 |
 
-이 표는 초기 레거시 가중치이며 현재 기본 그래프 모드의 연결 유형 가중치가 아니다.
+이 표는 현재 코드의 초기 가중치이며 추후 변경 가능하다.
 
 - 계단형: 고도를 완만하게 올리며 진행 방향이 이어진다.
 - 지그재그형: 좌우 방향을 번갈아 바꿔 상승한다.
@@ -96,14 +73,14 @@ flowchart TD
 - 실제 수평 이동은 달리기 속도를 기준으로 평가할 수 있고, 점프 도중 두 번째 점프를 사용하는 시점을 여러 개 시험한다.
 - 점프 임펄스로부터 계산한 초기 상승 속도는 `impulse / Rigidbody2D.mass`, 중력 가속도 크기는 `abs(Physics2D.gravity.y * gravityScale)`를 따른다.
 - 한 번 점프로 충분한 연결도 허용하고, 두 번의 점프가 필요한 연결도 허용한다. 모든 필수 연결을 도달 거리 최댓값에 가깝게 강제하지 않는다.
-- 레거시 `MainRouteJumpRatio` 기본값 0.70은 선호 거리 기준이다. 그래프 모드는 실제 표면 도달 구간, 앵커 힌트 및 물리 검증을 사용한다.
+- 현재 `MainRouteJumpRatio` 기본값 0.70은 메인 경로가 선호하는 거리의 기준이지 도달 보장을 대신하는 값이 아니다.
 - 실제 궤적은 발판 상판과 착지 가능 폭, 몸체·머리 충돌, 다른 플랫폼과의 간섭을 통과해야 한다.
 - 이미 확정된 점프 궤적(`protectedJumps`)을 새 플랫폼이 가로막지 않도록 한다.
 - 현재 점프 판정은 이산 시점과 후보 점프 타이밍을 이용한 근사치다. **Unity의 실제 Rigidbody2D 충돌·입력 타이밍과 100% 동일하다고 가정하지 않는다.**
 
 카드로 최대 점프 횟수가 늘어나도 필수 경로 검증을 3회·4회 점프로 바꾸지 않는다. 히든 경로 등 카드를 요구하는 콘텐츠는 향후 별도의 선택 경로 규칙에서 검증한다.
 
-## 6. 추가 플랫폼 분포: 적게, 멀리, 충돌 없이 (초기 설계; 현행 §18)
+## 6. 추가 플랫폼 분포: 적게, 멀리, 충돌 없이
 
 메인 경로를 먼저 만든 뒤 추가 플랫폼만 아래 기준을 적용한다.
 
@@ -127,7 +104,7 @@ S = 0.60 * J + 0.25 * E + 0.15 * N
 
 추가 플랫폼 목표 수는 남은 유효 면적과 메인 경로 길이로 제한한다. 후보가 없는 경우 무리하게 채우지 않는다. 적/문/진행에 필요한 필수 공간까지 줄이는 방식으로 목표 개수를 맞추지 않는다.
 
-## 7. 도트 지형 모양: 안쪽으로 노이즈 깎기 (초기 설계; 현행 §18)
+## 7. 도트 지형 모양: 안쪽으로 노이즈 깎기
 
 - 직사각형 발판의 **윗면은 평평하게 보호**하고 일정한 상단 층을 유지한다.
 - 측면과 아랫면의 타일만 고주파 Perlin Noise로 **기존 사각형 내부 방향**으로 깎는다. 외부로 돌출시켜 검증된 점프 공간을 침범하지 않는다.
@@ -135,7 +112,7 @@ S = 0.60 * J + 0.25 * E + 0.15 * N
 - 발판별 `noiseSeed`를 보관해 방 재진입 시 같은 실루엣을 복원한다. 타일 형태가 검증한 착지/연결 지형을 깨뜨리지 않아야 한다.
 - 셀룰러 오토마타를 추가하는 것은 가능한 후속 실험일 뿐, 필수 구현 조건은 아니다.
 
-## 8. 초기 생성 파이프라인과 실패 정책 (현행은 문서 상단 및 §21~24)
+## 8. 생성 파이프라인과 실패 정책
 
 ```mermaid
 flowchart TD
@@ -166,7 +143,7 @@ flowchart TD
 - 다음 스테이지에서는 구 맵 그래프·방 상태·지도를 폐기하고 새 맵을 생성한다. 플레이어 및 카드 보유 상태를 유지한다.
 - 보너스 경로·히든 스테이지는 **콘텐츠 구상만 존재**하며 일반 방 생성에 자동 포함하지 않는다.
 
-## 10. 초기 검증 기록 (2026-12-02; 최신 실측 §25)
+## 10. 검증 기준 및 현재 상태
 
 | 항목 | 2026-12-02 확인 상태 |
 |---|---|
@@ -283,272 +260,3 @@ flowchart TD
 - mainRouteIds를 발판에 저장해 경로 공유 여부를 복원한다. LogRoomGeneration 기본 true: 선택된 layout, 실제 기록된 공유 여부(topology), 문 거리, 경로별 발판 수, 전투/구조물 발판과 적 유형을 출력한다. 이전 저장 데이터는 UnknownLegacy로 표시하며 대체 경로의 전체 연결 기록은 아직 미완성이다.
 - 기존 6종 적 전용 프리팹을 모두 준비한다. Guardian/Charger/Boss는 기존 수치 프로필과 색상에 기반한 임시 프리팹이며 고유 AI는 아직 없다. 테스트 스폰은 일반 10, Hard 5, Elite 6, Boss 1의 총수를 유지하며 유형을 혼합한다. 원거리형은 미정의 상태다.
 - Unity 컴파일 및 플레이 테스트 미실시. 경로 분기/전투 경유는 후보가 존재할 때 적용하며 모든 시드에서 보장하지 않는다.
-
-
-## 16. 방 내부 발판 그래프 1차 (2026-12-12)
-- 기존 MapTree(방 단위 월드 그래프)와 별개로 RoomTerrainGraphGenerator를 독립 C# 모듈로 추가한다. 노드 하나는 발판 하나의 명세이고 무방향 간선은 필수 왕복 이동 요구사항이다. 중간 발판도 노드로 포함하며 좌표/실제 타일은 아직 생성하지 않는다.
-- Separate: 중앙 문 허용(임시 50% 중심 문 방사형, 나머지는 문 간 독립 경로 체인). Convergence: 중앙 문 없는 집결 노드, Branching: 문 하나에서 긴 공통 구간을 거쳐 분기, Ring: 모든 문을 순환 연결(두 문이면 서로 다른 두 경로), ChordedRing: 비인접 노드 사이 추가 경로 하나(세 문이면 중간 노드 사용).
-- 문과 시작 노드는 평지 난이도 1, 일반 노드는 목표 난이도 ±1(1~5), 분기점 최대 2. 평지·언덕·계단·골짜기·불규칙 유형의 선택 가중치는 난이도별 임시값. 간선별 중간 노드 수 기본 1~3, 분기 공통 구간은 2~4. 유형 선택 가중치 주입 가능.
-- 그래프 자체 검증: 문 인덱스/수, 연결성, 중복 간선, 경로 기록, 독립 순환 수, 집결/분기 역할. 실제 점프/충돌/문 거리 검증은 아니다.
-- 기존 RoomMaker, RoomData, 씬, 적 배치 및 진형에는 연결하지 않는다. 다음 단계에서 유형별 문 배치식과 실제 표면 기반 도달 영역을 구현하고, 그래프를 물리 지형으로 실현한다. 중간 노드 수는 실제 거리에 따라 조절할 수 있어야 한다.
-- Unity 컴파일 및 시드별 실행 검증 미실시. 기존 door 0 실패 복구와는 별도 변경이며 기존 로딩 오류를 고치지 않는다.
-
-
-### 16.1 방 그래프 시드 및 재현성 (2026-12-12)
-- RoomGraphGenerationContext: WorldSeed/RoomId 또는 명시적 RoomSeed, 자동/수동 topology, 문 수, 목표 난이도, 중간 노드 수 범위, topology 가중치 사본, GenerationVersion=2를 저장한다. 실제 방 좌표, 플레이어 물리, 적 구성은 아직 그래프 입력이 아니므로 후속 Context 확장 대상이다.
-- SeedUtility의 고정 32비트 혼합과 SeededRandom으로 Unity/System.Random 전역 상태에 의존하지 않는다. Topology 선택, 그래프 구조, 노드 난이도/유형 선택, 노드 지형 시드를 분리한다. 난이도 변경은 동일 설정에서 노드/간선 구조와 시드를 바꾸지 않지만 노드 속성을 바꿀 수 있다.
-- Layout/Terrain/Route/Encounter/Reward 하위 시드와 노드별 TerrainSeed, 간선별 RouteSeed를 그래프에 저장한다. 간선 시드는 무방향 A/B 순서에 독립적이다. Attempt(parent, index)는 재시도용 파생 함수이며 아직 물리 재시도 로직을 구현하지 않는다. ID가 동일한 동안만 노드 시드 안정성이 유지된다.
-- 기존 Generate(topology,doorCount,difficulty,seed,...) 호출은 유지하며 seed를 명시적 방 시드로 해석한다. PRNG/시드 분리 변경으로 v1 그래프의 생성 결과를 그대로 재현하지는 않는다. 지원하지 않는 생성기 버전은 오류로 처리한다.
-- Unity Editor 메뉴 PatchNote > Diagnostics > Run room graph seed checks: 지원 유형별 문 0~7개/시드 -32~31, 동일 Context 재현, 난이도에 따른 구조 보존, seed 및 snapshot 검사. 테스트 코드는 추가했으나 Unity/C# 실행 환경이 없어 실행하지 못했다.
-- 기존 MapTree/MapManager/RoomData/RoomMaker에는 아직 연결하지 않는다. 안정적인 RoomId 부여 및 WorldSeed의 게임 전체 저장은 후속 작업이며 기존 door 0 로딩 오류와 별개다.
-
-
-### 16.2 월드 그래프 시드와 난이도 예산 (2026-12-12)
-- MapManager: 런 시작/재시작 시 useFixedWorldSeed에 따라 고정 또는 새 시드를 사용한다. 런 시작 Inspector 설정을 MapGenerationContext(version 1)로 복사하여 스테이지별 seed를 파생한다. MapTree의 곁가지 위치/길이, 방 종류, 추가 연결은 독립 SeededRandom 스트림. 방 ID는 생성 순서, 방 시드는 stage seed와 방 ID 기반이다. RoomData에 방 ID/시드/새 논리 그래프 입력을 저장한다. 기존 물리 RoomMaker는 아직 소비하지 않는다.
-- 그래프 v3: 목표 난이도와 절대 예산 독립 입력. Lv1 비용 0, Lv.n 비용 n-1. 문/시작 Lv1, 분기 최대 Lv2, 전 노드 MaxNodeDifficulty 제한. 구조 생성 후 시드 기반 우선순위로 난이도 증가분을 선택, 총 예산 이하로 배분하고 수용량 초과분은 미사용. 동일 시드/목표에서 예산 증가 시 구조/시드는 유지되고 각 노드 레벨은 감소하지 않는다. 지형 유형은 배정 레벨별 가중치로 후선택. -1은 내부 노드 수와 목표 난이도에 따른 자동 예산.
-- Inspector 초기 가안: common Lv2/12점, hard Lv3/20점, elite Lv4/28점, reward Lv1/6점. 시작방 Lv1/0점 및 평지, 보스 별도. 실제 지형 이동 비용/전투 예산과 구분하며 향후 물리 검증에서 재배분 필요.
-- 기존 Editor 진단에 1,920 그래프 조합의 예산 검사 및 96 월드-스테이지 조합 재현·방 방문 순서 독립성 검사 추가. Unity 컴파일/실행 미실시. v2 그래프 재현 호환성 없음. 전체 런 디스크 저장 및 실제 타일/적 재현은 후속.
-
-
-### 16.3 발판 역할별 지형 및 난이도 프로필
-- Room graph v4, world context v2. TerrainRoleProfile은 Role, PreferredMinDifficulty, MaxDifficulty, DifficultyBias, UseDifficultyWeights 및 Flat/Hill/Terrace/Valley/Uneven 가중치를 갖는다. 0 가중치는 금지. Normal은 기존 난이도별 가중치에 프로필 배수를 적용, 다른 기본 역할은 난이도와 독립적인 가중치 사용.
-- Hub: 선호 Lv3~5, 편향 +2, 평지70/언덕15/계단5/골짜기10/불규칙0. Branch: Lv1~2, -1, 65/20/15/0/0. Ring: Lv1~3, -1, 40/25/25/5/5. Shortcut: 선호 Lv2~5, +1, 10/20/35/15/20. Normal Lv1~5. Start/Door 평지 Lv1 고정. 순환 및 대각선 내부 노드에 Ring/Shortcut 역할 부여; 기존 경유/문 노드 역할은 유지한다.
-- 예산은 최우선 하드 제약. 선호 하한까지의 증가분을 모든 선택적 증가분보다 우선하고, 충분하지 않으면 PreferredDifficultyShortfall에 부족분을 기록한다. 자동 예산은 최소 선호 증가분을 확보하며 명시적 예산은 늘리지 않는다. 전역 MaxNodeDifficulty=1은 모든 지형을 평지 Lv1로 강제한다(시작방). 하한은 전역 상한으로 제한한다.
-- MapTree Inspector의 RoleProfiles에서 수정 가능. MapGenerationContext 및 RoomGraphGenerationContext가 가중치 배열까지 깊은 복사하여 시드 재현 입력으로 저장한다. 기본 수치 가안. 실제 지형 면적이나 평지 고난도 전투 구성은 아직 미구현이다.
-- Editor 진단에 역할 가중치/상한/예산 우선순위/부족분/커스텀 프로필 및 512개 집결지 시드 분포 검사 추가. Unity 컴파일/실행 미실시.
-
-
-### 17. 논리 그래프의 실제 지형 실현 (실험 모드)
-- RoomTerrainGeometry: 노드의 TerrainSeed/attempt, 유형, 난이도로 평지·언덕·계단·골짜기·불규칙의 열별 윗면 프로필을 생성한다. 고정된 노드 ID와 프로필을 플랫폼 스냅샷에 복사하고 타일 렌더링/충돌 검사에서 같은 데이터를 사용한다. 집결지 최고 평탄 구간 최소 18타일(가안). 난이도는 단차에 반영하고 재시도는 형태를 유지하면서 완화 가능하다.
-- RoomGraphPlatformPlacer: 유형별 소프트 목표 좌표(방사형/집결/부채꼴/폐곡선/대각선), 표면별 상호 도달 거리 기반 후보, 시드 노이즈/목표 거리 가중 샘플링, 이미 배치된 모든 그래프 이웃 왕복 검사 및 제한 백트래킹. 최소 문 간격은 별도 하드 제약(기본 18). 좌표는 확정 앵커가 아니라 선호 위치이며 순환/대각선의 실제 공간 형태까지 엄격히 보장하지 않는다.
-- RoomMaker.GraphTerrain.cs: GraphTerrain 모드(Inspector UseGraphTerrainGeneration, 기본 true; 끄면 기존 생성기). 내부 표면 사이 왕복 점프, 각 필수 간선 왕복 점프, 기존 보호 점프 충돌, 바닥 연결, 문 타깃/간격, 컴팩션 이후 검증. 3회/1800후보 기본 예산; 실패 시 모든 문/적 슬롯을 보존하는 연속 평탄 바닥 SafeFallback(요청 그래프를 실현한 것으로 표시하지 않음). 기존 door 연결 예외도 안전 바닥으로 복구. 간선 분할/그래프 수정, 수직 분산의 하드 기준, 장시간 생성 성능 테스트는 후속.
-- 적 규칙의 총수와 유형은 기존 것을 사용하고 그래프의 비문 노드에 집결지/난이도 우선으로 슬롯 배정한다. 기존 진형은 높이가 일정한 표면만 지원하므로 최고 평탄 구간으로 제한한다. 실제 지형별 적 유형 선택/다층 진형/구조물은 후속이다. 시작방은 적 슬롯 제외, 보스는 별도 전투장 및 시드 기반 크기. 물리 생성 설정/플레이어 이동 프로필까지의 완전한 시드 재현은 아직 미완성.
-- Unity 컴파일/Play Mode 검증 미실시. 실험 브랜치에서 모든 방 유형과 여러 시드, 문 출입/복귀, 안전 방 발생률 및 성능을 확인해야 한다.
-
-
-### 18. 빈 공간 기반 건축물/보조 발판과 하단 노이즈
-- GraphPlacementVersion 2. 필수 그래프 실현/컴팩션/검증 후 실제 방 외접 공간에서 추가 배치. 건축물 우선, 보조 발판 후속. 6x6 셀 빈 면적 추정, 최근접 간격, 주변 밀도, 표면별 왕복 도달 범위 중첩 및 저주파 시드 노이즈를 가중 표본추출에 사용. 건축물/보조/공간 노이즈/하단 노이즈 시드 영역 분리. 기존 6종 방별 가중치 유지. 독립 예약 영역과 일반 기반 발판, 두 블록 스택의 임시 템플릿. 파괴 가능은 분류 및 선택적 타일 외형만 구현, 실제 파괴/이벤트/CombatArea는 미구현. 보조 발판은 자연 지형과 왕복 연결, 서로 다른 메인 노드 연결 우선. 필수 점프 시작/끝 포함 샘플 검사 및 기존 자연 발판의 걷기 공간 보호. 추가 배치 실패는 생략. 기존 시작/보스/안전 대체방은 추가 생성하지 않는다.
-- 자연 지형의 surfaceOffsets는 그대로 유지하며 bottomTrim에 열별 하단 제거 깊이를 저장한다. 메인/보조/건축물 기반 발판에 동일한 CarveUnderside 적용, 독립 시드 value noise와 가장자리 감쇠 사용. 문/시작 패드 및 건축물 블록은 제외. 최소 상단 층과 모든 열이 공유하는 연결층 유지. 충돌과 렌더링은 동일 HasProfileTile 사용, 저장 복사 시 배열 복제. 하단을 깎을 공간이 있도록 자연 지형의 초기 두께를 4~6 기반으로 늘리고 재시도에서 완화하므로 실현 성공률은 재측정 필요. 기존 레거시 발판에는 기존 NoiseCarved 로직 유지.
-- 설정 기본값: 구조물 상한 3, 보조 상한 12, 구조물 면적 기준 480, 노이즈 가중치 .30, 예약 여유 2, 추가 순환 목표 2. 실제 배치 수는 보장되지 않음. 기존 적 사전 배정은 유지. 상세 템플릿/일반 발판 장애물/전투 영역/모듈 건축물/윗면 노이즈 후속. Unity 실행 및 컴파일 미검증.
-
-
-### 19. 실제 방 배치 진단 (Editor)
-- 게임 씬을 열고 Edit Mode에서 PatchNote > Diagnostics > Run room placement checks (100) / (1000) 실행. RoomMaker가 여러 개라면 대상 오브젝트 선택. 씬 설정을 복제한 비활성 임시 객체에서 실제 GenerateFreshRoomData를 호출하고 렌더링/문/적 인스턴스/실제 방 캐시 수정 생략. 월드 시드 0부터 순차, 스테이지 1~3 순환, 보스 제외·시작방 포함, 지정 방 수까지 측정. 취소 가능. 현재 Inspector 값/플레이어 프리팹/적 슬롯 설정 사용.
-- GraphTerrain 정상, SafeFallback 실패, 예외/기타 결과 별도 실패. 총 실패율=(fallback+error)/실행 방 수. 연결 유형·문 수·방 유형·난이도별 통계, 성공 시도, 평균 생성 시간·추가 지형 개수, 실패 원인 및 world/stage/room/roomSeed 로그. 선택 콘텐츠 미배치는 별도 메인 실패로 보지 않음. 기존 논리 그래프 검사 유지. Unity 실행 검증은 아직 하지 않음.
-
-
-### 20. 문 우선 고정 배치 (GraphPlacementVersion 3)
-- 기존 논리 그래프 및 난이도/시드 유지. Separate 체인/중심 방사, Convergence 방사, Branching 부채꼴/트렁크, Ring/ChordedRing 타원(2문은 두 별도 곡선)을 기준으로 문과 집결/분기점을 먼저 배치한다. 실제 발판 폭, 경로 길이, 안전 점프 범위, 문 최소 간격을 사용. 최저 문/시작점은 바닥 패드. 앵커 고정 후 경로 생성, chord는 ring 이후 연결.
-- 각 경로 양끝에서 번갈아 성장, 실제 표면 기반 높이별 왕복 도달 구간을 교차 검사, 남은 체인의 낙관적 도달 범위로 불가능 후보 제거, 빈 공간/목표 위치/시드 노이즈 순위. 실제 왕복 점프 및 보호 궤적 검사는 기존 RoomMaker 콜백이 담당. 경로 단위 롤백과 제한 예산, 실패 시 물리 연결용 얇은 영구 발판 추가(경로별 최대 GraphMaxRouteBridges=8); 논리 노드/난이도/간선은 그대로 유지. 전체 실패 시 다음 배치 시드, 최후 SafeFallback.
-- 실제 경로의 논리 노드 순서와 각 물리 발판 연결을 검증, MarkRoute에 연결 발판 포함. 보조 발판 통계에서 메인 연결 발판 제외. 기존 하단 노이즈 및 추가 지형 생성 단계 유지. 배치식, 예산 분할과 다리 개수는 초기값, Unity 컴파일/실행 및 기존 100시드 성공률 미검증.
-
-
-### 21. 경로별 힘 기반 앵커 제약과 동적 바닥 (GraphPlacementVersion 4)
-- 노드별 폭/높이 프로필 및 경로 수로 선호 길이, 낙관적 수평/수직 도달 상한을 계산. 유형별 초기 좌표를 soft prior로 사용하며 인력·척력·수직 제약을 반복 보정(GraphAnchorRelaxIterations 기본 64). 초기 문 위치 확정 전에 적용. 최종 점프 검증은 여전히 필수.
-- Chord 내부는 기존 Shortcut 역할 및 난이도/지형 프로필 유지. chord 끝이 ring 내부 노드면 해당 노드를 앵커로 승격하고 ring 경로를 그 위치에서 분할해 물리 배치한다. 논리 그래프 변경 없음. chord를 먼저 실현하고 검증된 고정 발판/점프를 보호, 외곽 ring은 바깥 방향 힌트로 나중에 연결. 원래 route 순서대로 물리 체인 저장. 경로별 bridge 상한 공유. 별도 넓은 복도 예약은 아직 없으며, 실제 선행 생성된 지형/보호 궤적이 점유 제약 역할. 두 고정 앵커 간 직접 연결도 검사.
-- 탐색 공간 중심에 전체 앵커를 띄워 배치하고, 가장 낮은 문에 바닥을 강제하지 않는다. 필수 경로 확정 후 최저 발판 경계 아래에 플레이어 머리 여유를 확보한 바닥 설정. 실제 연속 바닥 위 가상 샘플 pad와 자연 지형 사이 왕복 점프 검사. 직접 연결 실패 시 안전한 얇은 복귀 ledge 하나를 시도. 모두 실패하면 해당 방 배치를 재시도. 전체 지형/보호 점프 높이를 함께 이동시켜 바닥 0으로 정규화. 복귀 발판 플래그를 저장하고 선택 콘텐츠 통계에서 제외. 기존 가공/건축물/보조 발판 유지.
-- 후보 생성은 실제 표면의 높이별 착지 가능 X 구간을 합집합/교집합으로 계산하고 이미 점유된 사각형의 범위를 빼며, 남은 구간에서 목표/경계/시드 표본만 선정. 실제 충돌 검사 유지. 경로별 남은 검사 예산을 길이와 종류(Chord/Ring 우선)로 가중 배분. Unity 실행/성공률/성능은 아직 검증하지 않음.
-
-
-### 22. 높이 구간별 너비 계획 (GraphPlacementVersion 5)
-- 기존 spawnRules와 AllocateGraphEncounters의 적 수/종류/슬롯 할당을 변경하지 않는다. 실제 프리팹 프로필 또는 규칙 archetype을 읽어 전투 구간의 너비를 계산한다. 전투 예산 및 CombatArea/진형/원거리 지원은 후속 작업.
-- 현재 스폰/진형은 최고 높이의 가장 넓은 연속 평지를 사용하므로 예정된 적의 공간 요구를 해당 구간에 집중한다. Chaser/Guardian 6, Skirmisher/Armored 8, Charger 16, Boss 20 타일의 공유 이동 공간은 초기 설계값이며, 기존 4*count+4 하한 및 몸체/간격/여백 요구도 보존한다. 실제 프리팹 충돌체의 정확한 공간 검증은 아직 없음.
-- Hub 주 전투 구간은 최소 18+3*max(0,Difficulty-3). degree>=3이면 연결 차수당 GraphConnectionEntryWidth(기본 6) 및 GraphConnectionEdgeMargin(기본 6) 기반의 수용량을 각 높이 구간에 분산하며, 전투 및 연결 요구의 max를 취한다. 중앙 Door/Branch도 적용. 방향별 실제 진입 슬롯은 아직 강제하지 않는다. 기존 지형 유형 가중치 및 난이도 배분 유지.
-- 실제 너비를 확정한 후 힘 기반 앵커 최적화, 내부/외부 왕복 점프 및 충돌 검사를 동일하게 적용. 하단 노이즈/저장 프로필 유지. 기존 seed checks에 너비/재현성/중앙 문 수용량 검사 추가. Unity에서 미실행.
-- 후속 CombatArea는 실제 연결된 표면을 묶고, 적 배치와 진형을 지역 단위로 조정하며, 게임 내 원거리 적의 다른 발판 지원 행동 등 협동을 별도 구현한다.
-
-
-### 23. 경로별 점프 공간 예약 및 진단 (GraphPlacementVersion 6)
-- 앵커 좌표 확정 후 각 경로 구간의 접근 방향에 가까운 실제 표면의 서기 가능 위치를 선택한다. 경로 힌트에 반영하되 실제 착지점을 강제하지 않는다. ChordedRing 외곽 힌트는 바깥 방향으로 조금 더 벌린다.
-- 각 논리 간선의 예상 점프를 작은 타일 사각형들의 합으로 근사한다. 다른 미완성 job의 예약 영역과 고체 발판 경계가 겹치면 첫 두 변형에서는 후보를 제외하고 이후 변형에서는 점수 페널티를 적용한다. 공중 공간끼리 중첩 가능. 구간 연결 성공 후 예약을 해제하고 기존 protectedJumps의 실제 검증 궤적을 보호한다. 예약은 실제 물리 궤적의 보증이 아니다. GraphReserveJumpSpaces / GraphReservationPenalty로 비교 가능.
-- 테스트는 모든 시도의 예약 합집합, 서로 다른 job 간 중첩, 계획 경계 면적 대비 비율, 해제된 근사 예약 면적, 후보 표본 거부/페널티, 구간에서 제거된 정수 좌표 수, 실제 검사 실패를 별도로 집계한다. 좌표 수와 후보 표본 수는 단위가 다르다. 단계별 평균/중앙값/P95/P99/최대 시간(모든 시도 포함).
-- 선택적 스냅샷: 앵커/발판 경계, 예약 사각형, 진입점, 실제 점프 중심 샘플, 최대 96개 거부 후보. 최종 실패 job에서 가장 깊게 배치된 상태를 롤백 전에 복사. 실패 후 실제 방 데이터에 저장하지 않는다. 에디터 진단 창에서 조회. 형상은 경계 상자 기반이며 전체 타일 렌더링이 아님.
-
-
-### 24. 충돌 검사 최적화 (GraphPlacementVersion 7)
-- GraphOptimizeCollision(default true) toggles the exact tile-range intersection optimization and the mandatory-route search indices. Protected arcs are sampled at the original times; each arc contributes its unique occupied tiles to a reference-counted sparse grid. Commit/rollback adds/removes actual solid tiles and trims protected arc contributions. Uncommitted endpoints are tested separately. Index is discarded before floor translation, compaction and supplementary generation; legacy paths retain the reference scan.
-- Surface jump result memoization keys the exact committed geometry prefix (monotonic state identity, restored on LIFO rollback), endpoint object identities and positions, and both surface bounds. Physics and room bounds are fixed during the attempt. Bounded 32768 entries per attempt. No hash-only equivalence, no cached results across attempts or mutable supplementary geometry. Original jump mode/order and sampling resolution unchanged.
-- Profile tile intersections visit only overlapping columns and use their contiguous solid intervals; other shapes visit only intersecting tiles. Diagnostic timing separately reports protected collision and jump feasibility as subsets of commit validation; counts cache hits/misses and indexed arcs. Unity A/B verification required.
-
-
-## 25. 카드에 의해 변하는 물리와 생성/런타임 검증 경계 (2026-12-12)
-
-### 25.1 기존 기획에서 확정된 조건
-
-[GAME_DESIGN.md](GAME_DESIGN.md) §1, §3, §6, §8 및 후속 생태적 구조물 기획을 기준으로 한다.
-
-- 카드를 얻지 않아도 기본 달리기·2단 점프로 필수 진행이 가능해야 한다. 카드 조합은 이동 속도·점프력·중력·마찰·탄성, 추가 점프 등의 규칙을 바꾸며 넉백/낙하/전투에도 영향을 줄 수 있다. 적용 대상은 플레이어·적·세계로 확장하는 방향이며 대상별 정책과 극단적/음수 중력 허용 범위는 미정이다.
-- 기본 상태의 필수 경로 보장은 **모든 카드 조합 상태에서의 통과 보장과 다르다**. 능력 감소 및 세계 물리 변경 중의 진행 불능 방지, 카드 해제/기본값 복귀 조건은 별도 기획 결정이 필요하다.
-- 카드로 추가 접근 가능한 지름길·숨은 보상 공간은 선택형 콘텐츠다. 현재 일반 방에 자동 배치하지 않는다.
-- 파괴/투척 사물 및 물리 구조물은 카드와 상호작용할 수 있으나 필수 이동 경로를 파괴하지 않는다는 기존 원칙을 유지한다. 지형의 파괴/이동/재질 변경과 런타임 이동 그래프 갱신은 아직 구현되지 않았다.
-
-### 25.2 현재 구현과 향후 물리 프로필 계약
-
-| 범위 | 현재 v7 | 후속 기술 설계 (미구현) |
-|---|---|---|
-| 기본 생성 프로필 | RoomMaker.CacheBaseMovementProfile: 프리팹의 기본 이동값·달리기 배수·질량·중력·BoxCollider2D 크기, 1~2회 기본 점프, 설정값 fallback | 카드로 변하지 않는 기준 입력의 명시적 스냅샷 및 버전 저장 |
-| 현재 플레이어 물리 | PlayerPhysicsEffects가 CardManager를 통해 이동/점프/중력/마찰/탄성 적용; 추가 점프 API 존재, 특수 카드 평가 연동 미구현 | 실제 적용된 유효 물리값의 읽기 전용 프로필 및 변경 알림 |
-| 적/세계 | 대상 카드 평가 계약 존재, World 물리의 실제 적용 범위 미확정 | 주체별 물리 프로필 및 환경 버전 분리 |
-| 정적 충돌 | 생성 중 타일 기반 검사, 보호 궤적 및 희소 인덱스 | 런타임 변형/이동 사물 및 실제 콜라이더 반영은 별도 설계 |
-| 접근성 | 생성 시 기본 프로필의 필수 경로 검증 | 현재 프로필의 선택 경로/적 이동 가능성 및 변경 영향 재검증 |
-
-현재 v7 캐시는 하나의 필수 경로 배치 시도 안에서만 존재하며 그 동안 물리값/방 경계가 고정된다는 전제에 의존한다. 바닥 보정·좌표 압축·보조 지형 생성 전에 폐기한다. 카드 변경용 런타임 캐시로 재사용하지 않는다. 현재 프로필이나 카드 목록을 필수 경로의 난수 입력에 넣지 않는다. 단, 세계 카드가 전역 Physics2D.gravity를 직접 변경하도록 구현할 경우 현재 CacheBaseMovementProfile의 전역 중력 참조를 그대로 사용하면 기본 프로필이 오염될 수 있으므로, 카드 적용 전 환경 기준값을 별도 소유·보존해야 한다.
-
-### 25.3 후속 최적화 설계: 물리 계산과 충돌 상태 분리
-
-| 데이터 | 필요한 유효성 조건 | 변경 시 처리 |
-|---|---|---|
-| 비행 시간/도달 범위 | 실제 점프 속도(힘/질량), 유효 중력 방향·크기, 점프 모델/횟수/타이밍, 고저차, 해당 계산의 이동 속도·안전계수·거리 제한 | 관련 물리값이 달라질 때만 별도 템플릿 사용 |
-| 수직 샘플/플레이어 몸체 영역 | 위 조건, 시작 절대 높이, 몸체 크기·여백, 샘플링 방식(정확한 연산 순서 포함) | 관련 프로필 변경 시 재생성 |
-| 고체 타일 인덱스 | 지형의 실제 위치/형상/고체 상태 | 타일 변경/이동·파괴 시 영향 부분 갱신 |
-| 점프 성공/실패 및 보호 궤적 | 물리 프로필, 양 끝 표면, 실제 충돌 환경, 경계 | 물리 또는 관련 지형 변경 시 무효화 |
-| 런타임 접근성/CombatArea | 주체의 이동 프로필, 최신 지형/통행 및 전투 조건 | 영향 구간 갱신; 전역 중력 변경 등은 필요시 전체 재검증 |
-
-후속 구현은 불변 프로필의 값 동등성 또는 프로필 ID+revision을 사용하고, 실제 유효값이 바뀔 때 revision을 갱신한다. 카드 조합이 바뀌어도 물리 결과가 같으면 동일 템플릿을 사용할 수 있다. 몸체/마찰/탄성 등 현재 점프 근사에 직접 사용되지 않는 값이 향후 실제 판정 모델에 포함되면 키 계약도 확장한다. 0/음수 중력 등 현재 양의 중력 근사 범위 밖의 물리는 기존 템플릿을 재사용하지 않는다. 기본 필수 경로용 보호 영역과 런타임 현재 능력의 접근성 캐시를 구분한다. 재방문에서는 RoomData 지형을 복원하며 카드 변경만으로 방을 재생성하지 않는다.
-
-v7.1 후보: 정확히 중복되는 출발/착지 샘플 제거(원래 후보 순서 보존), 비행 시간/수직 샘플 템플릿, 기존 결과 캐시를 독립 옵션으로 비교 후 기본 비활성화 검토. 부동소수점의 연산 순서 변경으로 타일 경계 판정이 달라질 수 있으므로 기존 절대 시작 높이를 포함하거나 기존 계산식을 그대로 실행한다. v7.2 후보: 바닥/보조 지형의 임시 삽입·롤백과 좌표 이동을 고려한 인덱스 확장. v8 후보: 실패 구간과 인접 경로 재배치, ChordedRing/Convergence 개선. 이후 실제 연결 표면 기반 CombatArea, 전투 예산/적 유형·진형 및 발판 간 지원 행동을 설계한다. 이 버전 이름과 우선순위는 제안이며 확정 일정이 아니다.
-
-### 25.4 사용자 제공 Unity Edit Mode 실측 (2026-12-12)
-
-| 1000개 방, 동일 시드 순서 | v4 | v5 | v6 | v7 |
-|---|---:|---:|---:|---:|
-| 정상 | 929 | 914 | 935 | 935 |
-| SafeFallback | 71 | 86 | 65 | 65 |
-| 예외 | 0 | 0 | 0 | 0 |
-| 평균 ms | 1760.7 | 827.6 | 844.56 | 443.11 |
-| P95 ms | 미측정 | 미측정 | 3857.29 | 1949.91 |
-| P99 ms | 미측정 | 미측정 | 9881.82 | 3625.68 |
-| 최대 ms | 미측정 | 미측정 | 27611.62 | 10644.90 |
-
-v7: 첫 시도 888, 둘째 40, 셋째 7. Branching 108/115, ChordedRing 20/47, Convergence 156/178, Ring 291/291, Separate 360/369. v6와 시도/후보 탈락 집계 동일. 평균 commit validation 277.85ms(보호 충돌 3.53ms, 점프 가능성 273.65ms는 하위 측정), supplementary 129.39ms, floor 25.66ms. 결과 캐시 2197/910856(0.24%), indexed arcs 113862. 서로 다른 실행의 시간은 환경 영향을 받으므로 직접 비교도 병행한다.
-
-100개 방: v6 정상 97, 평균 662.62ms; v7 정상 97, 평균 414.05ms. CollisionParity 100개: 불일치 0, reference 730.02ms, optimized 450.23ms(동일 시드의 저장 결과 비교). 현재 master v7은 Edit Mode 테스트를 통과했으나 모든 시드, 실제 Rigidbody2D 이동, 카드 적용/해제 및 세계 물리 변경까지 검증했다는 의미는 아니다.
-
-### 25.5 후속 회귀 조건
-
-- 최적화 on/off 동일 시드의 RoomData 및 생성 결과 비교; 동일한 물리 입력에서 검사 샘플/결과 일치.
-- 카드 적용/해제 후 기본 생성 프로필과 기존 RoomData의 지형이 유지되는지 확인.
-- 현재 프로필의 중력·이동 속도·점프력·점프 횟수 등 변경 전/후/복귀에서 오래된 템플릿이나 접근성 결과를 재사용하지 않는지 확인(런타임 시스템 구현 후).
-- 지형 변경 시 인덱스 및 영향 경로 갱신, 임시 지형 롤백, 필수 경로 보존, 실제 플레이어/적 이동 및 전투 물리 확인(관련 기능 구현 후).
-
-
-### 26. v7.1 물리 계산 최적화 (2026-12-12, 코드 반영 및 Edit Mode 검증)
-
-- 논리 그래프/배치 정책/물리 판정 샘플 해상도는 변경하지 않는다. GraphPlacementVersion=7 유지, GraphCollisionOptimizationRevision=2로 실행 로그에서 구분한다. GraphOptimizeCollision=false는 전체 참조 경로, true+GraphOptimizeJumpMotion=false+GraphCacheJumpResults=true는 v7 방식(단, 고정 endpoint membership 조회는 루프 밖으로 이동), 기본 true/true/false는 v7.1 방식이다.
-- 기존 전체 점프 성공/실패 결과 캐시는 독립 옵션으로 분리(기본 false). v7 1000방 적중률 0.24%에 따른 실험이며 이 옵션 자체의 성능 개선은 미측정이다.
-- 동일한 출발/착지 float 좌표만 첫 등장 순서를 유지하여 제거한다. 비행 시간과 안전 도달 범위는 실제 계산에 사용된 물리 입력을 키로 재사용한다. 수직 샘플 템플릿은 절대 시작 높이·비행 시간·2차 점프 시점·점프 속도·중력·몸체 높이·충돌 여유를 키로 한다. PlayerRectAt의 원래 연산과 Rect 높이를 보존하며 실제 검사된 시점만 지연 계산한다. 수평 좌표 및 실제 지형 충돌은 매번 계산한다. 템플릿은 시도당 최대 2048개, 시도 종료/예외에서 폐기. 바닥/최종 검증/보조 지형도 물리 계산만 공유하고 지형 인덱스는 기존 범위 유지. 카드 변경 런타임과 공유하지 않는다.
-- 진단에는 비행 시간/도달 범위/수직 템플릿 조회, 제거된 중복 좌표 수, 검사한 궤적 수, 생성/사용된 수직 샘플 수를 추가한다. 수직 템플릿 적중은 모드별 조회 기준이며 sample 재사용 비율은 (used-built)/used로 별도 평가 가능하다. Compare collision implementations (100)은 참조 vs v7.1, Compare v7 and motion optimization (100)은 기존 v7 설정 vs v7.1 기본 설정으로 동일 저장 지형을 비교한다. 사용자 Edit Mode 검증 결과는 §27 참조. 실제 플레이 물리는 미검증. 세계 물리 기준값 분리와 런타임 물리 프로필은 §25 후속 계약으로 유지한다.
-
-
-## 27. 최종 목표 및 v7.1 기준선 (2026-12-12)
-
-기존 Run room placement checks (1000)에서 정상 1000/1000, fallback=0, error=0을 최종 목표로 확정한다. SafeFallback을 정상으로 집계하지 않고, 시드/필수 연결/문/적 슬롯 및 기본 물리 검증을 보존한다. 생성 시간은 보조 지표. 이 테스트의 100%는 모든 시드/카드 조합이나 실제 플레이 보장이 아니다.
-
-v7.1 사용자 실측: 정상 935/1000, fallback 65, error 0, 평균 268.87ms, 중앙값 116.18ms, P95 1139.88ms, P99 2110.80ms, 최대 5743.65ms. 점프 가능성 155.50ms, supplementary 86.45ms, floor 13.99ms. v7 vs v7.1 100방 parity 0 불일치, 442.25→289.83ms. motion cache 84.01%, 수직 샘플 재사용 약 97.10%. 실패 65 중 ChordedRing 27, Convergence 22, Separate 9, Branching 7. Ring 291/291. 최종 목표 미달성.
-
-### 28. v7.2 추가 지형 공간 슬라이싱 (코드 반영, Unity 검증 대기)
-
-- GraphSliceSupplementary 기본 true, GraphSliceCellSize 기본 12(4~32). 고정 좌표 컴팩션 후 별도 희소 균일 격자를 구축하여 발판의 확장 점유 사각형 전체와 구조물 예약 영역을 등록. 중심점으로만 분류하지 않는다. 음수 셀도 floor division, 경계는 반개구간, 쿼리 결과는 중복 제거 및 등록 순 정렬.
-- 빈 면적 6x6 격자의 기존 정의 유지, 해당 셀과 겹치는 점유 영역만 검색. 후보 평가의 거리/밀도 범위는 max(18,DensityMinEdgeDistance)+1, 기존 가중치의 포화 범위에 근거한다. 부모 검색은 후보 전체 Bounds에서 좌우 per-jump designer cap*maxJumpCount+1, 상하 MaximumSafeRise()+1만큼 확장한 보수적 범위. 실제 표면별 왕복 도달 검사는 유지. 가중치용 도달 부모 수는 3에서 포화하므로 조기 종료 가능. 실제 부모 목록은 기존 거리 및 발판 순 정렬 후 최대 8개 유지. 자연 발판 보행 보호 역시 해당 후보와 겹칠 수 있는 확장 점유 영역만 조회 후 정확한 검사.
-- 전체 필드에서의 랜덤 샘플 및 부모 랜덤 선택, 난수 순서, 점수와 후보 상한은 변경하지 않는다. 확정 지형 표면 프로필은 이 단계 내에만 캐싱한다. 확정 추가 발판과 예약은 즉시 등록. 기존 고체/보호 점프 인덱스를 컴팩션 뒤 새로 구축하여 보조 발판과 건축물 충돌에도 사용한다. 건축물 임시 host/blocks는 고체 인덱스에만 임시 등록하고 finally에서 역순 제거, 성공 후 확정 등록. 기존 결과 캐시는 이 단계에서 사용하지 않는다. 종료 시 모든 인덱스 폐기. 바닥 복귀 단계와 런타임 카드/동적 구조물은 후속.
-- Compare supplementary slicing (100)으로 동일 시드 v7.1 설정 대비 저장 결과 및 평균 시간 비교. 기존 두 비교 메뉴는 v7.1 설정을 유지. slices queries 및 returned/full은 쿼리에서 반환된 실제 겹치는 엔트리 수/전체 등록 엔트리 수의 합계이며 정확 검사 횟수나 시간 절감률은 아니다. 1000방 재측정 필요. GraphPlacementVersion 7 유지, 최적화 revision 3.
-
-
-### 29. v8 경로 체크포인트와 실패 분석 (코드 반영, Unity 검증 대기)
-
-v7.2 사용자 실측: 100방 parity 0 불일치, 201.03→160.06ms. 1000방 935 정상/65 fallback/0 error, 평균 184.89ms, 중앙값 64.19ms, P95 872.19ms, P99 1684.77ms, 최대 4570.06ms, supplementary 33.89ms. 공간 질의 3105936, 반환 16792901/전체 52811503(31.80%). 기존 성공/실패 및 후보 탈락 집계 동일. 실측 성능은 기준선이며 100% 정상 생성 목표가 우선이다.
-
-- GraphPlacementVersion 8. GraphRouteRecovery 기본 true, GraphRouteRecoveryPasses=3, GraphRouteRecoveryChecks=600. 초기 배치의 후보/예산은 유지. 실패한 job에서 직전 1개, 다음 복구에서는 직전 2개, 이후 직전 3개까지 포함한 suffix를 순서대로 롤백하고 재탐색한다. 앵커는 유지하며 복구 pass의 힌트 굴곡과 시드 후보 순서를 바꾼다. pass당 추가 검사 예산을 허용하고 최대 횟수는 제한한다. 기존 성공 시도는 그대로, 이전 실패 후 복구 성공한 방은 이후 시도 대신 새 결과를 저장할 수 있다.
-- 체크포인트: 배치 리스트 길이, 보호 점프 개수, 원래 route의 물리 발판 목록 길이, 사용한 연결 발판 수. 역순 rollback으로 solid/protected index와 기존 marks를 복원하고 직접 앵커 연결의 보호 궤적도 별도 trim. resolved 예약 해제 상태, route prefix, bridge budget 복원. 기존 하드 검증 유지. 현재는 순차 suffix rollback이며 충돌 소유자 추적, 실제 제약 기반 전방 검사, 앵커 이동, 바닥/최종 검증 실패에 대한 부분 복구는 후속.
-- 실패 job마다 pass/순서/논리 노드/양 끝 위치/검사 예산/샘플/도달 및 충돌 위치 제거/예약·보호·점프·경계·여유 탈락/빈 후보 목록/직접 도달 실패/탐색 중단/남은 bridge 수를 기록한다. 이들은 관측 카운터이지 원인 확정 또는 특정 방해 발판 식별은 아니다. 복구 경로와 floor/final 실패도 기록. 회복된 search는 최종 방 성공과 구분한다.
-- Editor 메뉴 Capture v7.2 failure baseline (1000)은 복구를 끄고 기준 실패를 Library/PatchNote.RoomPlacementBaselineFailures.json에 저장. 기존 1000/100 실행은 최신 실패 파일에 저장. 완료한 테스트만 파일을 갱신. Replay v7.2 failure baseline / Replay latest failed rooms는 world/stage/room/seed를 확인하고 현재 Inspector 설정으로 재생성, 결과와 분석 및 SceneView 스냅샷 제공. 설정 변경 시 비교가 달라질 수 있으며 전체 1000회 회귀는 필수. 기존 collision parity 메뉴는 복구를 끄고 동일 조건 비교. Unity 컴파일/실행 미검증.
-
-후속 개발 순서(사용자 확정): 지형 무결성(1000/1000 정상) → 적 배치 → CombatArea → 원거리 적 → 플레이어 대치 시 진형 이벤트 → 공포 시스템 → 건축물 → 플레이어 무기 → 무기별 카드 → 공격 판정/지형 충돌 등 조작감 개선. 진행을 막는 버그는 필요한 시점에 수정한다.
-
-
-### 30. v8.1 지름길형 루프의 보호 궤적 소유자 기반 복구 (코드 반영, Unity 검증 대기)
-
-v8 사용자 실측(결과 캐시 OFF 기준): 1000방 정상 980, fallback 20, error 0, 평균 236.77ms, 중앙값 62.58ms, P95 1130.28ms, P99 3091.56ms, 최대 4858.83ms. v7.2 실패 65개 재현에서 45개 복구. ChordedRing 38/47, Convergence 172/178, Separate 366/369, Branching 113/115, Ring 291/291. 복구 435회, 검사 243987회, 최종 실패방 복구 검사 109569회. 점프 결과 캐시 ON 실측은 평균 257.58ms, 동일 집계이며 직접 A/B는 아님. 목표 1000/1000 유지.
-
-- GraphPlacementVersion 9(개발명 v8.1). GraphProtectedOwnerRecovery 기본 true, GraphProtectedOwnerPasses=2, GraphProtectedOwnerChecks=1200. 현재 ChordedRing의 필수 경로 검색에만 활성화(고체 인덱스 및 경로 복구 활성 필요). 다른 연결 유형과 보조 지형/바닥/런타임은 기존 경로. 결과 캐시는 기본 false 유지.
-- 보호 궤적 생성 시 실제 Job ID를 기록(앵커 내부 궤적은 -1). 직접 앵커 연결 및 발판 확정 시 append. 기존 타일 점유 reference count와 별도로 타일별 arc owner 리스트를 lazy SyncProtectedIndex에서 구축하고 역순 TrimProtectedIndex 및 미색인 arc owner suffix 제거로 정확히 복원. 동일 타일·경로의 중복 소유를 보존한다. 좌표 이동 전 폐기.
-- 실제 보호 타일 충돌이 발생한 후보에서 모든 충돌 소유자를 수집하고 후보당 소유자별 1표. 현재 job/고정 앵커/이미 resolved된 이전 job을 구분. 이전 job 중 최다 표(동률이면 가장 이른 배치 순서)를 선택. 로그는 실제 소유 Job/Route/Kind/Order와 표 수. 이것은 관측된 제약 충돌 빈도이며 전역적 실패 원인의 증명은 아니다.
-- 기존 v8 순차 복구를 그대로 실행한 후에도 실패할 때만 추가 소유자 복구를 수행. 해당 소유자의 체크포인트부터 실패 구간까지 suffix를 역순으로 롤백하고 새로운 결정적 후보/경로 변형으로 재탐색. 최대 2회/회당 추가 1200 검사, 이전 resolved 소유자가 없으면 추가 복구 종료. 기본 v8 총 예산 3600+2400=6000 상한/배치 시도(설정에 따름). 독립 경로만 선택 삭제하거나 보호 궤적을 무시/교체하지 않는다. 최종 그래프/물리 검증 유지. 기존 v8 성공 경로를 바꾸지 않는 것이 설계 의도이며 실측 회귀 확인 필요.
-- 진단 owner tracked rejects/owner votes/owner rollbacks/owner checks/owner recovered searches 및 실패 구간별 protected owners와 선택한 blockerJob. owner votes는 다중 소유 때문에 reject보다 클 수 있다. recovered searches는 방 성공이 아닌 경로 탐색 단계 성공. Capture v8 failure baseline (1000)은 v8 복구 ON, 소유자 복구 OFF, 결과 캐시 OFF로 별도 Library 파일에 저장. Replay v8 failure baseline 또는 기존 v8 최신 실패 파일을 Replay latest failed rooms로 검사하고 이후 1000방 회귀 테스트. Unity 실행 미검증.
-
-
-### 31. v8.2 연결 가능성 보호와 후기 복구 (코드 반영, Unity 검증 대기)
-
-사용자 v8.1 실패 재생: v8 기준 20개 중 2 정상, 18 fallback, 0 error/skipped. 전체 1000회 결과 미확인. 1117887714는 두 번째 시도의 owner pass에서 성공; -777409318은 앵커 내부와 Chord 보호 궤적이 반복 충돌하고 전체 검사 예산이 남아도 job/variant 제한으로 실패; -511433259 Convergence는 Hub 접근 집중 가설(실제 소유자 진단 필요).
-
-- GraphPlacementVersion 10(개발명 v8.2). v8.1의 모든 원래 시도(최종 floor/graph 검증 포함)를 먼저 완료한다. 모두 실패한 방만 GraphFlexibleRecovery의 추가 시도(기본 2회, 최대 3회)에 진입. 각 시도는 새 앵커/지형 시드, 원래 필수 그래프 및 기본 물리 기준 유지. 추가 시도에서는 모든 topology에 소유자 추적 적용 가능. 일반 성공 방의 지형 및 점프 선택 순서는 유지하는 설계. 결과 캐시 비활성 기본 유지, 후기 복구에서는 강제 비활성.
-- 연결은 방향별로 보호한다. 기존 valid arc 슬롯에 정확한 내부 surface pair 또는 외부 from/to 플랫폼을 바인딩. 후보가 막는 기존 arc를 실제 body tile로 식별. 후보를 고체 index에 임시 등록하고 각 영향받은 연결을 현재 전체 고체 지형에서 재검증. 최대 4개(설정 1~8)의 검증된 대안 저장, 모드당 1개로 다양화, 재사용 전 항상 실제 충돌 검사. 대안이 모두 막히면 기존 solver로 제한된 추가 탐색(기본 384회/추가 시도, 후보가 아닌 방향 연결 탐색 호출 수). 위치 교집합 자체를 하드 보호하지 않고 현재 살아 있는 유효 witness만 보호한다. 연속적인 모든 궤적의 합/교집합이나 사전 비트마스크 전수 계산은 구현하지 않는다.
-- 후보 자신의 내부/양방향 연결과 기존의 영향받는 모든 방향이 통과했을 때만 arc 교체 확정. 기존 점프 목록은 지우지 않고 슬롯 교체, 변경 최저 슬롯 이후 보호 인덱스 suffix 무효화/지연 재구축. 각 commit의 이전 arc 기록, LIFO undo에서 arc 슬롯 복원. 후보가 거절되면 활성 arc/index 불변(임시 solid 제거). 앵커 내부도 동일한 교체 대상. 보호 궤적의 소유 Job은 변경 없음. 대안 캐시의 현재 기하 재검증 필수. floor 이동 전 후기 인덱스 폐기, 기존 최종 검증 및 보조 지형의 단일 witness 보호 유지.
-- 후기 복구에서 높은 점프 우선(GraphPreferHighArcs): 원래 apex 근처 2단 점프 시점의 모드를 우선, 낮은 점프까지 탐색. 저장 대안의 실제 peak를 비교. 기존 검증을 약화하지 않는다. 높은 궤적을 보호하는 것과 높은 점프를 강제하는 것은 다름. 노드 난이도에 따라 기본 이동 활용률의 soft score(.40~.75, Door/Hub/Start .35) 추가; 목표는 플레이 테스트용 가설, 하드 난이도 요구사항 아님. Chord를 더 어려운 지름길로 만드는 정량 균형은 후속.
-- 후기에는 구간이 기존 분배 예산의 최대 50%를 추가 차용하되 전체 검사 상한 유지, 최대 variant 8개. 두 번째 후기 시도부터 앵커 중심 기준 1.14배 확장 후 기존 spacing/물리 검증. 이는 새 배치이지 개별 앵커 이동 트랜잭션은 아니다. Hub별 독립 진입 포트 할당 및 충돌 전방 검사 후속.
-- 진단 flex attempts/rooms/conflicts/searches/alternative hits/accepted/replacements/restores/limit rejects. 누적 확정·복원 카운터는 최종 남은 궤적 수가 아님. Capture/Replay v8.1 failure baseline 메뉴로 별도 기준 저장; 기존 v7.2/v8 baseline 및 collision parity에서는 새 기능 비활성. 기존 v8 실패 20개 replay 및 전체 1000 회귀 필요. 1000/1000 정상 목표 유지. Unity 컴파일/실행 미검증.
-
-
-### 32. v8.3 빈 공간 기반 앵커 사전 최적화 (코드 반영, Unity 검증 대기)
-
-v8.2 사용자 replay: v8.1 실패 18개 중 10 정상, 8 fallback, 0 error/skipped. 전체 1000회 결과는 아직 미확인(기존 성공 유지 시 992/1000 예상). 남은 실패: Convergence 5, Branching 1, Separate 1, ChordedRing 1. 성공 ChordedRing 3개 중 2개가 확장 단계에서 성공했지만 시드/형상도 달라 앵커 확장 단독 효과는 미확정. 3개 모두 일부 보호 궤적 교체가 최종적으로 남았다.
-
-- GraphPlacementVersion 11(개발명 v8.3). GraphAnchorSpaceRecovery=true, GraphAnchorSpaceAttempts=2, GraphAnchorSpacePasses=2. 기존 v8.2의 기본/후기 시도와 최종 검증을 모두 그대로 실행한 뒤 실패한 방에만 추가 시도. 후기 시드 및 형상을 재사용(기본 attempt index 3,4), 기존 높은 궤적/복수 대안/복구 예산 설정 유지. 별도 저장 attempt 번호는 실제 시도 순번. 새 모드는 기존 후기 복구가 켜져 있을 때만 작동.
-- AnchorHints/BuildJobs/Relax/기존 겹침 보정 이후, 아직 어떠한 발판도 commit되지 않은 시점에 평가. 경로의 양 끝에서 실제 다음 논리 발판의 너비/두께/표면을 이용해 목표점과 5x5 격자 후보를 검사. 방 경계, 양방향 reach envelope, 다른 앵커와의 head/body clearance 적용. 중간 노드 하나를 공유하면 양쪽 reach를 동시에 검사, 직접 연결은 reach가 되면 무발판으로 평가하고 안 되면 임시 bridge 1개를 시험. 이는 실제 점프 궤적 검사 전의 근사치이며, 여러 bridge가 필요한 경로는 과소평가될 수 있음.
-- 후보가 적은 경로 진입 수요부터 정렬하고 비중첩 여유 footprint를 탐욕 할당. 배정률을 크게 우선(4배), 남은 후보 수의 최저/평균(.4/.3), 목표 접근 방향과 거리, 경로 길이와 원래 앵커 이동 거리를 soft score로 반영. 공간을 무조건 확장하거나 논리 그래프를 수정하지 않음. 전역 점수가 개선되는 위치만 채택(초기 invalid 배치의 유효 위치 우선). 연결 차수 높은 앵커부터 최대 2회 기본 coordinate search, 8방향 후보, step=rise*.6/.3, 고정된 tie 순서. 새 움직임은 검사 점수 기반이며 실제 물리 성공 보장 아님.
-- 선택한 진입 발판 좌표는 PathHints에 .65 가중치의 soft hint로 반영. 예약 영역과 실제 경로 탐색이 동일한 힌트를 사용. 독립적인 surface port 강제나 전 경로 footprint의 전수 검사 아님. 기존 검증, 보호 궤적 교체/undo, 최종 floor/graph 검증 그대로 유지. 아직 commit된 앵커를 움직이지 않으며 실패 후 국소 이동 트랜잭션은 다음 단계.
-- 진단 anchor space attempts/rooms/evaluations/probes/moves/assigned before-after-total/mean score 및 노드별 이동 로그. score/assigned는 휴리스틱이지 물리 성공 지표 아님. Capture/Replay v8.2 failure baseline 메뉴 추가. 이전 baseline 및 collision parity에는 새 모드 비활성. 동일 Inspector 설정에서 v8.2 8개 replay 및 전체 1000 회귀로 검증. Unity 컴파일/실행 미검증.
-
-
-### v8.4 물리 노드 분할과 목재 연결 교량
-- v8.3 실측 995/1000, 평균 374.79ms, P99 8390.14ms, 최대 21146.68ms. 기존 시도 전부 실패한 뒤 차수 5 이상 중심 노드에 최대 2회 분할 복구. 논리 그래프와 기존 적 슬롯 유지. Root/Deck/Wing 물리 그룹, 좌우 방향 및 공간 후보 비교, 동일 높이 연속 보행 검증, 외부 경로 양방향 점프 검증. WoodBridge 전용 블록 및 기본 16px 런타임 목재 타일, Inspector GraphWoodBridgeTile 선택적 교체. 저장/복원 그룹 유지. Unity 실행 검증 대기.
-
-
-### v8.5 적응형 교량과 조기 분할 (구현, Unity 검증 대기)
-- v8.4 재생 0/5 복구, error=0. 공유된 콘솔 로그는 6번째 시도 도중 잘려 분할 자체의 실패 지점은 미확인. v8.4의 9회 연속 시도 대신 v8.3 첫 시도 실패 후 차수 5 이상 중심 노드만 bounded split rescue. GraphSplitEarly=true, GraphSplitPlacementChecks=1200, GraphSplitRecoveryPasses=1, GraphSplitRecoveryChecks=300, owner guided rollback disabled for split only. Existing flexible arc limit remains. Split attempts default 2, unchanged original v8.3 sequence follows if unsuccessful (same original seed/shape/check settings). GraphSplitEarly=false for order comparison, not historical v8.4 geometry.
-- Flat contiguous walking deck, staggered three-level jump bridge (rise/fall), segmented coplanar jump bridge; two orientations and 15 translations per geometry (120 max). Gaps allow approach from below. Balanced root/wing assignment uses relative anisotropic x/y distances, root retains original logical/encounter identity; width uses assigned external degree, wing reduced margin. All original route mappings preserved. No new logical node or encounter budget. Existing permanent WoodBridge tile retained.
-- Split-only forward evaluation uses up to five actual second logical platform positions per first entrance candidate, checks bounds, clearance, bidirectional reach and possible opposite reach for 3-edge segments. Soft cost, not proof of physical feasibility or joint second-landing allocation. No mandatory route change. Chosen geometry must pass complete anchor commits, internal bidirectional jumps protected before external jobs, or exact seam walking for flat form, and final independent validation. All mandatory links protected for supplementary generation.
-- Per-attempt console logs, final failure phase, selected form, forward probes, internal link checks and actual checks/budget. Replay v8.3 with v8.5 early/late split menus reuse saved v8.3 failures, report elapsed time (snapshot capture enabled; not directly comparable to 1000 benchmark). Full test reports normal/fallback total timings and topology x door counts/timings. No performance or recovery result claimed without Unity validation.
-
-
-### v8.6 Joint split layout and bounded physical preview (Unity validation pending)
-- v8.5 early split replay: 0/5 recovered, no exceptions. Three provided first-split logs reached external route search with full approximate entrance assignment (31/31 total) but failed on routes incident to Root. Do not infer that all Wing routes were completed. The sampled staggered internal links had passed; flat final walking validation was not reached. Replay times include snapshots.
-- Keep the v8.5 early insertion and bounded split placement budget; preserve all non-split v8.3 attempt seeds and settings. Try four geometries (flat, staggered rise/fall, segmented), two orientations and up to three root/wing splits around the balanced ratio, minimum two external routes per component. For each candidate, move attached outer anchors relative to their newly assigned hub, perform up to 24 relaxation iterations with the bridge compound fixed, and correct rounding overlap. Alternate non-flat spacing/height by split seed stage. Root/wing widths remain fixed for a trial; a density cost discourages disproportionate allocations. This is a bounded candidate search, not a global optimal assignment or independent continuous movement of each bridge piece.
-- Evaluate at most 24 layouts, no additional split-only coordinate descent. Forward lookahead tests only the four cheapest first-platform candidates per long entrance. For the four highest approximate scoring layouts, temporarily index all anchors and selected first landing platforms together, check actual bidirectional jumps or exact walking seams, restore temporary geometry and the index in finally. Internal links must pass preview; external verified links affect ranking, but failed external previews do not forbid subsequent alternative routes. No preview arc is committed. Actual route commits, protected arcs and final validation remain authoritative.
-- Single-job logical routes are reordered by scarcity and failed preview links (chord priority retained); multi-segment route order remains unchanged for route assembly. Split budget weights reflect preview pressure, with unused budget available to later jobs; rollback uses a prior protected owner if present within the existing recovery pass cap. Non-split ordering and budget are unchanged.
-- Added per-attempt anchor/commit/preview timings and relaxation, preview-layout/link counters. Replay v8.3 with v8.6 joint layout, or no snapshots for cleaner timing. Legacy v8.5-named replay menus use the current code; they are not frozen historical algorithms. Test replay and 1000-room regression before drawing success/time conclusions.
-
-
-#### v8.6 diagnostics cleanup
-Historical v7.2/v8/v8.1/v8.2 capture/replay menus and old v7 collision/motion/slice parity helpers are retired from the current editor. Historical results and earlier code remain in Git; existing Library JSON files are not deleted. The old v8.5/v8.6-specific replay labels are consolidated: Replay v8.3 failures (early split), (late split), and (no snapshots) always exercise the current implementation against the v8.3 saved failure file. Retain Capture v8.3 failure baseline (1000), current 100/1000 placement checks, Replay latest failed rooms (with and without snapshots), and reservation snapshot inspection. The graph seed-check editor is unchanged. Production collision/recovery settings and algorithms are not removed by this cleanup.
-
-
-### v8.7 Joint main-route entrances (implementation, Unity verification pending)
-- v8.6 full regression: 997/1000 normal, 3 fallback, 0 error; mean 329.31ms, median 62.77ms, P95 1202.61ms, P99 4961.58ms, max 18451.13ms. Split 9 successful rooms / 27 attempts; 3 remaining failures all common difficulty 2, Branching seven doors (1) and Convergence six doors (2).
-- GraphJointEntranceRecovery=true enables the new strategy on split/flexible/anchor-space recovery attempts, including ordinary Main and Trunk routes. GraphJointEntrancesOnInitialAttempts=false preserves ordinary initial attempt behavior by default; enabling it is experimental. Capture v8.3 baseline disables joint entrance and split recovery. Turning joint recovery off permits comparison to v8.6 using the same inspector settings.
-- Reuse the selected anchor-space allocation (or one coarse evaluation on ordinary flexible rescue). Temporarily index selected logical entrance platforms together and verify actual bidirectional links; for three-edge segments also test the shared middle edge. Save exact verified positions and at most 256 directed jump witnesses keyed by platform identity and absolute positions, per attempt only. Failed witnesses are never accepted without the usual solver. Generated bridge proxies and non-Main/Trunk routes are not seeded. A shared intermediate of a two-edge route requires both links to pass. Selected positions are soft reservations against other unresolved routes, not permanent obstacles.
-- Per-route guided trial commits verified entrance(s) first, via ordinary acceptance and protected-arc bookkeeping, then grows the unresolved middle section. If adjacent, the second commit validates both its neighbors. Cached arcs must pass the current solid collision test; failed trials rollback all platforms and protected arcs before regular variants. Guided trial uses at most min(96, one quarter local allowance) checks; ordinary variants use remaining allowance. A single additional variant can borrow at most 96 checks from unused global budget, reserving 64 per unprocessed job. The global cap and route bridge limit remain unchanged. No global hard precommit across all jobs or unlimited retries. Existing final validation remains authoritative; changed recovery search may affect earlier successful seeds, so full regression is required.
-- Report entrancePreview, entranceSeeds, entranceRoutes, entranceRollbacks, entranceChecks, entranceBorrow, entranceArcs and entrancePreviewMs per attempt and aggregate. Retain existing diagnostics menus. Replay latest failed rooms (no snapshots) against the v8.6 three-failure JSON; replay v8.3 failures (no snapshots) against original five; run 1000-room regression. No new empirical success or timing claim until tested in Unity.
-
-
-### v9.0 — route-space-first main terrain (experimental; Unity verification pending)
-- v7: computational optimization; v8: stability/recovery; v9: redesign the primary layout. v8.7 full 1000: 996 normal, 4 fallback, 0 error, mean 319.73ms; regressions 1636854471 and -2090797577; recovered 1739573189. v8.6 was 997 normal. Do not add another chained recovery layer to v8.
-- New independent primary Search.RunRouteSpaces in RoomGraphPlatformPlacer.RouteSpaces.cs: topology hints are provisional, broad per-segment RouteSpace corridors precede intermediate placement. All logical platforms, including doors and hubs, are movable. Optimize solid clearance, door spacing, bidirectional reach envelopes, route alignment and foreign solids intruding into corridor interiors. Air corridor overlaps are allowed. Reflow corridor centerlines as nodes move. No graph rewrite.
-- Up to 3 deterministic forms, 6 coarse sweeps per form, and one 4-sweep local repair guided by failed exact edges. Preview every logical edge against all proposed solids simultaneously; only fully passing layouts proceed to existing Commit and protected arc bookkeeping. Cached positive witnesses are rechecked, not assumed valid. Floor and final validation unchanged.
-- GraphRouteSpacePlanning=true by default, first attempt on all rooms. If it fails, reset and run the existing v8.6 sequence with unchanged seed indexes and budgets; joint entrance recovery disabled in legacy safety net unless GraphRouteSpaceLegacyJointFallback=true. To compare v8.6 directly, disable GraphRouteSpacePlanning and GraphJointEntranceRecovery. v8.7 mode: disable v9, enable joint. v8.3 baseline capture disables both new modes. Diagnostic attempt ordinal includes v9 primary, not a seed change.
-- v9.0 uses existing logical platforms without new connector insertion or initial hub splitting. Exact validation can reject coarse layouts. These are explicit next-stage limitations, not claimed solved. New corridor design cost and previews add overhead; measure primary success separately from legacy success. No Unity compile/runtime results claimed.
-
-
-### v9.1 step 1 — constrained-first route-space sweep (Unity verification pending)
-- In the v9 primary coarse sweep, count locally feasible positions on the existing 3x3 candidate grid at the start of each pass, using bounds, bidirectional reach envelope and both clearance directions. Visit fewer feasible positions first, then higher degree, then original alternating node order. Zero feasible positions are prioritized for repair, not rejected. Restore each probe position before evaluating the next node.
-- Existing scoring, sweep limits, exact previews, commit/floor validation and legacy fallback remain unchanged. Extra coarse checks may increase runtime; candidate counts are heuristic, not proof of global feasibility. Shared hub platforms and logical-to-physical remapping are not included in this increment. Unity compilation and 1000-room regression remain pending.
-
-
-### v9.1 shared hub primary (GraphPlacementVersion 17; Unity verification pending)
-- Route-space primary now scores preferred route length and endpoint approach directions. For Convergence hubs of degree >=3, GraphSharedHubPlanning=true adds one bounded primary trial before the uncontracted v9 primary; GraphSharedHubMaxNeighbours=3 (2–3). Select the narrowest eligible degree-two Normal neighbours, stable ID ties. No door/start/junction/ring/shortcut contraction. Original graph and difficulty remain stored. A private compact quotient graph removes internal edges and consecutive duplicate route members for placement only. No additional legacy retries; original legacy seed indexes remain unchanged.
-- Shared flat plateau width is at least the sum of member widths and combined encounter requirement; thickness is the maximum member thickness. All enemy rule slots and sum of difficulty increments (Difficulty-1) are retained. Original individual terrain relief is not preserved in the merged plateau; this is an experimental simplification. Stored additional node IDs and aggregate difficulty cost deep-copy on save/load. Final validation verifies membership, adjacency, difficulty, encounter multisets, internal surfaces, remaining bidirectional edges and route order. The uncontracted primary and legacy fallback are retained if the shared trial fails. Log shared member count and physical/logical counts in attempt details. Unity compilation, seed reproducibility and performance not yet verified.
-
-## V13.8 그래프 설계 마감 및 V13.9 인계 (2026-12-17)
-최신 논리 그래프/게임성 계획 계약, 실제 Unity 진단 CSV 재집계, 이전 버전의 설계 변경 이유, 영역 설계 재개 절차는 [V13_GRAPH_DESIGN_RECORD.md](V13_GRAPH_DESIGN_RECORD.md)를 기준으로 한다. 기존 방 생성 및 물리 미리보기/런타임의 동작은 아직 V13.8로 교체되지 않았다. 아래 이력의 '미검증' 문구는 작성 당시 상태이며, 최신 논리 진단 결과는 마감 문서에서 확인한다.
-
-V13.9는 Area 공간 요구/입출력 계약부터 설계한다. V12 물리 preview의 terrain budget과 V13.8 CombatBudget/MovementBudget은 별개이며 자동 환산 금지. 기존 물리 생성 이력은 삭제하지 않는다.

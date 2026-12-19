@@ -45,7 +45,7 @@ public sealed class EnemyFormation
     private long nextEvent;
     private bool active;
     private float lastPresent, lastTick = float.NegativeInfinity, promoteAfter;
-    private Member attacker;
+    public const int MaxAttackers = 2;
     private const float InitialExtra = 2.5f;
     private const float MinExtra = 0.2f;
     private const float PlayerHalf = 0.45f;
@@ -155,9 +155,8 @@ public sealed class EnemyFormation
         if (!silent)
             Publish(m, died ? FormationEventType.EnemyDied : FormationEventType.MemberLeft,
                 enemy.transform.position);
-        if (attacker == m)
+        if (m.Role == FormationRole.Attacker)
         {
-            attacker = null;
             promoteAfter = Time.time + grace;
         }
         members.Remove(m);
@@ -182,7 +181,8 @@ public sealed class EnemyFormation
     private static bool Interrupted(Member m)
     {
         var s = m.Enemy.CurrentState;
-        return s == EnemyController.EnemyState.Stagger ||
+        return s == EnemyController.EnemyState.Stunned ||
+            s == EnemyController.EnemyState.Stagger ||
             s == EnemyController.EnemyState.Airborne ||
             s == EnemyController.EnemyState.Recover;
     }
@@ -204,9 +204,8 @@ public sealed class EnemyFormation
         {
             Member m = members[i];
             if (m.Enemy != null && m.Enemy.isActiveAndEnabled) continue;
-            if (attacker == m)
+            if (m.Role == FormationRole.Attacker)
             {
-                attacker = null;
                 promoteAfter = Time.time + grace;
             }
             members.RemoveAt(i);
@@ -239,31 +238,46 @@ public sealed class EnemyFormation
             {
                 Publish(caller, FormationEventType.PlayerLost, player.position);
                 active = false;
-                attacker = null;
                 foreach (Member m in members)
                 { m.Role = FormationRole.Unassigned; m.HasSlot = false; m.Side = 0; }
             }
             return;
         }
 
-        // Ownership is stable through attacks, cooldowns and hit reactions.
-        // Only leaving/dying or ending the encounter releases it.
-        if (attacker == null && Time.time >= promoteAfter)
+        // Keep both reservations through windup, voluntary flight and recovery.
+        // Losing a member opens a vacancy only after the existing grace period.
+        int taken = 0;
+        bool hasArmor = false, hasSkirmisher = false;
+        foreach (Member m in members)
+        {
+            if (m.Role != FormationRole.Attacker) continue;
+            taken++;
+            hasArmor |= m.Enemy.Archetype == EnemyArchetype.Armored;
+            hasSkirmisher |= m.Enemy.Archetype == EnemyArchetype.Skirmisher;
+        }
+        while (taken < MaxAttackers && Time.time >= promoteAfter)
         {
             Member best = null;
+            int bestRank = int.MaxValue;
             float bestDistance = float.PositiveInfinity;
             foreach (Member m in members)
             {
-                if (m.Enemy == null || !m.Alerted || Interrupted(m) ||
+                if (m.Role == FormationRole.Attacker || !m.Alerted || Interrupted(m) ||
                     !OnHomePlatform(m.Enemy) || Time.time < m.HoldUntil) continue;
+                var type = m.Enemy.Archetype;
+                int rank = !hasArmor && type == EnemyArchetype.Armored ? 0 :
+                    !hasSkirmisher && type == EnemyArchetype.Skirmisher ? 1 : 2;
                 float d = Vector2.Distance(m.Enemy.transform.position, player.position);
-                if (d < bestDistance) { bestDistance = d; best = m; }
+                if (rank > bestRank || (rank == bestRank && d >= bestDistance)) continue;
+                best = m;
+                bestRank = rank;
+                bestDistance = d;
             }
-            if (best != null)
-            {
-                attacker = best;
-                SetRole(best, FormationRole.Attacker);
-            }
+            if (best == null) break;
+            SetRole(best, FormationRole.Attacker);
+            taken++;
+            hasArmor |= best.Enemy.Archetype == EnemyArchetype.Armored;
+            hasSkirmisher |= best.Enemy.Archetype == EnemyArchetype.Skirmisher;
         }
 
         float px = player.position.x;
@@ -295,44 +309,59 @@ public sealed class EnemyFormation
         }
     }
 
+    private static int SlotRank(Member m)
+    {
+        if (m.Role != FormationRole.Attacker) return 3;
+        if (m.Enemy.Archetype == EnemyArchetype.Armored) return 0;
+        if (m.Enemy.Archetype == EnemyArchetype.Skirmisher) return 2;
+        return 1;
+    }
+
     private void AssignSide(int side, float px)
     {
         sideMembers.Clear();
         foreach (Member m in members)
             if (m.Enemy != null && m.Alerted && m.Side == side)
                 sideMembers.Add(m);
-        // Preserve near-to-far ordering except the owner reserves the inner slot.
+        // Reserve the innermost position for armor on either side.
         sideMembers.Sort((a, b) =>
         {
-            if (a == attacker && b != attacker) return -1;
-            if (b == attacker && a != attacker) return 1;
+            int rank = SlotRank(a).CompareTo(SlotRank(b));
+            if (rank != 0) return rank;
             int cmp = Mathf.Abs(a.Enemy.transform.position.x - px)
                 .CompareTo(Mathf.Abs(b.Enemy.transform.position.x - px));
             return cmp != 0 ? cmp : a.Enemy.GetInstanceID().CompareTo(b.Enemy.GetInstanceID());
         });
 
+        // Fit as many bodies as possible before spending spare room on spacing.
+        // Keep physical order so surrounders never need to walk through each other.
+        float available = (side < 0 ? px - left : right - px) - EdgeMargin;
         float occupied = PlayerHalf + gap;
+        float required = occupied;
+        int count = 0;
         foreach (Member m in sideMembers)
         {
+            float width = 2f * m.Enemy.FormationBody.extents.x;
+            if (required + width > available) break;
+            required += width + gap;
+            count++;
+        }
+        float spare = available - (required - gap);
+        for (int i = 0; i < count; i++)
+        {
+            Member m = sideMembers[i];
             float half = m.Enemy.FormationBody.extents.x;
             float min = occupied + half;
-            float wanted = m == attacker
-                ? Mathf.Max(min, m.Enemy.attackRange * 0.8f)
-                : Mathf.Max(min, PlayerHalf + half + gap +
-                    Mathf.Max(1.1f, m.Enemy.attackRange) + InitialExtra - m.Pressure);
-            // Reserve a slot even while its owner is interrupted; do not fill it.
-            float x = px + side * wanted;
-            float lo = left + half + EdgeMargin, hi = right - half - EdgeMargin;
-            if (lo > hi || x < lo || x > hi)
-            {
-                // If pressure can safely increase, use the closest valid space
-                // only after it naturally fits. Never clamp multiple slots to one edge.
-                m.HasSlot = false;
-                continue;
-            }
+            float preferred = m.Role == FormationRole.Attacker
+                ? m.Enemy.attackRange * 0.8f
+                : PlayerHalf + half + gap + Mathf.Max(1.1f, m.Enemy.attackRange)
+                    + InitialExtra - m.Pressure;
+            float extra = Mathf.Clamp(preferred - min, 0f, Mathf.Max(0f, spare));
+            float distance = min + extra;
             m.HasSlot = true;
-            m.X = x;
-            occupied = wanted + half + gap;
+            m.X = px + side * distance;
+            occupied = distance + half + gap;
+            spare -= extra;
         }
     }
 
@@ -342,13 +371,13 @@ public sealed class EnemyFormation
         if (m == null || player == null) return default(Order);
         UpdateGroup(m, player);
         bool present = active && m.Alerted && PlayerNearPlatform(player);
-        bool allowed = present && m == attacker && Time.time >= m.HoldUntil;
+        bool allowed = present && m.Role == FormationRole.Attacker && Time.time >= m.HoldUntil;
         return new Order
         {
             Active = present, Role = m.Role,
             CanAttack = allowed,
             HasSlot = present && m.HasSlot && Time.time >= m.HoldUntil,
-            X = m.X, Speed = m == attacker ? 1f : 0.55f * TypeFactor(enemy.Archetype)
+            X = m.X, Speed = m.Role == FormationRole.Attacker ? 1f : 0.55f * TypeFactor(enemy.Archetype)
         };
     }
 

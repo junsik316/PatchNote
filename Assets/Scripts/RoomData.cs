@@ -5,15 +5,6 @@ using UnityEngine;
 public class RoomData
 {
     public MapTree.Node node;
-    public int roomId = -1;
-    public int roomSeed;
-    public RoomGraphGenerationContext graphContext;
-    public RoomTerrainGraph terrainGraph; // logical plan; layoutType tells whether realized
-    // Optional v11 hierarchy. Null for older layouts and failed attempts.
-    public RoomSpatialHierarchy spatialHierarchy;
-    public int graphPlacementAttempt = -1;
-    public int graphPlacementVersion;
-    public string graphPlacementFailure;
 
     // 방 생성 여부
     public bool isGenerated = false;

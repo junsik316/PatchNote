@@ -26,21 +26,6 @@ public class MapManager : MonoBehaviour
     [Header("현재 스테이지")]
     [Min(1)] public int stageNumber = 1;
 
-    [Header("World seed")]
-    public bool useFixedWorldSeed;
-    public int worldSeed;
-    public int ActiveWorldSeed { get; private set; }
-    private MapGenerationContext runMapSettings;
-
-    private void BeginRunSeed()
-    {
-        ActiveWorldSeed = useFixedWorldSeed ? worldSeed : SeedUtility.NewWorldSeed();
-        worldSeed = ActiveWorldSeed;
-        runMapSettings = mapTree != null ?
-            mapTree.CaptureGenerationContext(ActiveWorldSeed, stageNumber) : null;
-        Debug.Log($"[WorldGen] WorldSeed={ActiveWorldSeed}");
-    }
-
     [Header("플레이어 관리")]
     public GameObject playerPrefab;
 
@@ -61,7 +46,6 @@ public class MapManager : MonoBehaviour
             cardManager = CardManager.Instance;
         if (GameManager.Instance != null)
             GameManager.Instance.mapManager = this;
-        BeginRunSeed();
         InitializeMap(false);
     }
 
@@ -85,12 +69,7 @@ public class MapManager : MonoBehaviour
         }
 
         roomDataDictionary.Clear();
-        if (runMapSettings == null)
-            runMapSettings = mapTree.CaptureGenerationContext(ActiveWorldSeed, stageNumber);
-        var stageSettings = runMapSettings.Snapshot();
-        stageSettings.StageNumber = stageNumber;
-        mapTree.GenerateMap(stageSettings);
-        Debug.Log($"[WorldGen] Stage={stageNumber} StageSeed={stageSettings.StageSeed}");
+        mapTree.GenerateMap();
         mapNodes = mapTree.GetRooms();
         currentNode = mapTree.GetStartNode();
         PrepareRoomState();
@@ -133,9 +112,6 @@ public class MapManager : MonoBehaviour
     public bool RestartRun()
     {
         if (!CanRestartRun) return false;
-#if UNITY_EDITOR
-        IsV12PreviewActive=false;V12PreviewResult=null;v12OriginalRoom=null;
-#endif
         Playercontroller player = GetRegisteredPlayer();
         isTransitioning = true;
         isStageChecking = false;
@@ -143,7 +119,6 @@ public class MapManager : MonoBehaviour
         {
             if (enemySpawner != null) enemySpawner.ClearEnemies();
             stageNumber = 1;
-            BeginRunSeed();
             isStageCleared = false;
             player.GetComponentInChildren<IDamagable>().ResetForNewRun();
             SwordAttack sword = player.GetComponent<SwordAttack>();
@@ -185,9 +160,6 @@ public class MapManager : MonoBehaviour
     // Only an open, nearby door belonging to this room can request travel.
     public bool TryTravelThroughDoor(Door door, Playercontroller player)
     {
-#if UNITY_EDITOR
-        if(IsV12PreviewActive)return false;
-#endif
         if (isTransitioning || Time.unscaledTime < nextDoorTravelTime ||
             Time.timeScale <= 0f || door == null || player == null ||
             !door.isOpen || !door.IsPlayerInRange(player) ||
@@ -212,9 +184,6 @@ public class MapManager : MonoBehaviour
     // requires the current room to be cleared and the rooms to be adjacent.
     public void SetCurrentRoom(MapTree.Node node)
     {
-#if UNITY_EDITOR
-        if(IsV12PreviewActive)return;
-#endif
         Playercontroller player = GetRegisteredPlayer();
         if (node == null || player == null || currentNode == null ||
             !isStageCleared || currentNode.connections == null ||
@@ -305,10 +274,7 @@ public class MapManager : MonoBehaviour
     {
         if (!roomDataDictionary.TryGetValue(node, out RoomData data))
         {
-            data = new RoomData { node = node, roomId = node.roomId, roomSeed = node.roomSeed };
-            if (node.type != MapTree.NodeType.boss && mapTree != null &&
-                mapTree.LastGenerationContext != null && node.roomId >= 0)
-                data.graphContext = mapTree.CreateRoomGraphContext(node);
+            data = new RoomData { node = node };
             roomDataDictionary.Add(node, data);
         }
         return data;
@@ -345,6 +311,8 @@ public class MapManager : MonoBehaviour
             return;
         }
 
+        var player = GetRegisteredPlayer();
+        if (player != null) player.GetComponent<SwordAttack>()?.GrantRoomWeapon();
         OpenDoors();
         if (cardManager != null)
             cardManager.ShowCardSelection(currentNode);
@@ -355,58 +323,8 @@ public class MapManager : MonoBehaviour
         roomMaker.SetAllDoorsOpen(true);
     }
 
-#if UNITY_EDITOR
-    public bool IsV12PreviewActive { get; private set; }
-    public RoomMaker.V12PhysicalResult V12PreviewResult { get; private set; }
-    public Vector2Int V12PreviewOffset { get; private set; }
-    private MapTree.Node v12OriginalRoom;
-
-    public bool ShowV12Preview(MapTree.Node node,bool fields,out string failure,RoomTopologyType? topologyOverride=null)
-    {
-        failure=null;
-        var player=GetRegisteredPlayer();
-        if(!Application.isPlaying||player==null||roomMaker==null||node==null||
-            !mapNodes.Contains(node)||isTransitioning)
-        {failure="Enter Play Mode and wait for the room to initialize.";return false;}
-        isTransitioning=true;
-        try
-        {
-            if(!roomMaker.TryShowV12Preview(node,fields,out var result,out var spawn,out var offset,out failure,topologyOverride))return false;
-            if(!IsV12PreviewActive)v12OriginalRoom=currentNode;
-            IsV12PreviewActive=true;V12PreviewResult=result;V12PreviewOffset=offset;
-            isStageChecking=false;
-            if(enemySpawner!=null)enemySpawner.ClearEnemies();
-            currentNode=node;
-            player.TeleportForRoomTransition(spawn);Physics2D.SyncTransforms();
-            return true;
-        }
-        finally{isTransitioning=false;}
-    }
-
-    public void ExitV12Preview()
-    {
-        if(!IsV12PreviewActive||isTransitioning)return;
-        var player=GetRegisteredPlayer();
-        if(player==null||v12OriginalRoom==null)return;
-        isTransitioning=true;
-        try
-        {
-            currentNode=v12OriginalRoom;
-            IsV12PreviewActive=false;V12PreviewResult=null;v12OriginalRoom=null;
-            PrepareRoomState();
-            player.TeleportForRoomTransition(roomMaker.GenerateRoom(currentNode));
-            Physics2D.SyncTransforms();SpawnCurrentRoomEnemies();
-            nextDoorTravelTime=Time.unscaledTime+doorTravelCooldown;
-        }
-        finally{isTransitioning=false;}
-    }
-#endif
-
     private void Update()
     {
-#if UNITY_EDITOR
-        if(IsV12PreviewActive)return;
-#endif
         if (GameManager.Instance != null && GameManager.Instance.IsGameOver) return;
         if (Input.GetKeyDown(KeyCode.C) && isStageChecking && !isStageCleared)
         {

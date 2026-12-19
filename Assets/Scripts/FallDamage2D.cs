@@ -11,6 +11,8 @@ public sealed class FallDamage2D : MonoBehaviour
     [SerializeField, Range(0.5f, 0.95f)] private float minLandingNormalY = 0.65f;
     [SerializeField, Min(0f)] private float repeatedLandingCooldown = 0.2f;
 
+    public float SafeLandingSpeed => safeLandingSpeed;
+
     private Rigidbody2D rb;
     private EnemyLife enemyLife;
     private IDamagable playerHealth;
@@ -63,6 +65,9 @@ public sealed class FallDamage2D : MonoBehaviour
         if (enemyLife != null)
             enemyLife.TakeDamage(damage);
         else if (playerHealth != null)
-            playerHealth.TakeDamage(damage);
+        {
+            var weapon = GetComponent<SwordAttack>();
+            playerHealth.TakeDamage(weapon != null && weapon.SlamProtected ? damage * .35f : damage);
+        }
     }
 }
