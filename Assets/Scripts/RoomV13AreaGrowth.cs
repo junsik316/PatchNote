@@ -6,6 +6,7 @@ public sealed class V13Link
     public int From, To;
     public V13Flight Forward, Reverse;
     // Local target displacement from the launch pad centre, in tiles.
+    public double MinimumCost,SafeCost;
     public double ForkGoalX,ForkGoalY,ForkScore;
     public bool PreferredJump;
     public double Cost => From==To || Forward==null ? 0 : Math.Max(Forward.Cost,Reverse.Cost);
@@ -28,6 +29,18 @@ public sealed class V13Area
     public bool GrowthLimited;
     // Keep both port banks separated even after adding recovery jumps.
     internal int ClimbSide,LowQ,HighQ;
+    public int Side,ReachCells,SafeCells,Rechecked;
+    public V13Box CoreBounds()
+    {
+        int left=int.MaxValue,right=int.MinValue,lo=int.MaxValue,hi=int.MinValue;
+        foreach(var p in Platforms)
+        {
+            if(p.Kind!=V13PlatformKind.Center && p.Kind!=V13PlatformKind.Growth && p.Kind!=V13PlatformKind.Terminal) continue;
+            left=Math.Min(left,p.X);right=Math.Max(right,p.End);
+            lo=Math.Min(lo,p.YQ+p.BottomQ);hi=Math.Max(hi,p.HighestQ);
+        }
+        return new V13Box(left,lo*.25,right,hi*.25);
+    }
 
     // Conservative local test: even the most generous single jump cannot
     // cross an empty height interval between the lowest and highest ports.
@@ -70,11 +83,6 @@ public sealed class RoomV13AreaGrowth
         solver=new RoomV13Jump(body,policy.HorizontalPower);
     }
 
-    sealed class Front
-    {
-        public int Side, Index;
-    }
-
     public V13Area Generate(RoomV13CompositionResult room,int id,int previous=-1,int next=-1,bool reserveExit=false)
         => Generate(room,id,previous,next,reserveExit,false,0);
 
@@ -108,8 +116,7 @@ public sealed class RoomV13AreaGrowth
         area.Spent=junctionCost;
         area.Roughness=Math.Min(1,policy.Roughness*(.6+.6*area.Movement/(area.Movement+8)+.05*node.Degree));
         int seed=SeedUtility.Derive(node.Seed,SeedDomain.Terrain);
-        var left=new Front{Side=-1};
-        var right=new Front{Side=1};
+        area.Side=(int)Math.Ceiling(Math.Max(3*body.Pad,Math.Min(40,10+4*Math.Sqrt(area.Remaining))));
         if(node.Type==RoomV12NodeType.Area)
         {
             AddCenter(area,seed);
@@ -119,11 +126,12 @@ public sealed class RoomV13AreaGrowth
             double reserve=Math.Min(area.Remaining,Math.Min(5,area.Movement*policy.PortBudgetFraction));
             if(reserveExit && next>=0 && reserve>=policy.MinJumpCost)
                 area.ReservedForExit=reserve;
-            int start=TryClimb(area,field,left,right,SeedUtility.Derive(seed,0)) ? 2 : 1;
-            for(int i=start;i<=policy.MaxGrowth && area.Remaining-area.ReservedForExit>=policy.MinJumpCost;i++)
-            {
-                if(!Extend(area,field,left,right,SeedUtility.Derive(seed,i))) break;
-            }
+            var map=new RoomV13ReachMap(area,body,solver,area.Side);
+            map.Publish(0);
+            for(int i=1;i<=policy.MaxGrowth && area.Remaining-area.ReservedForExit>=policy.MinJumpCost;i++)
+                if(!Extend(area,map,field,SeedUtility.Derive(seed,i))) break;
+            area.ReachCells=map.Cells.Count;area.Rechecked=map.Rechecked;
+            foreach(var cell in map.Cells.Values) if(cell.Exists(o=>o.Safe)) area.SafeCells++;
             area.GrowthLimited=area.Remaining-area.ReservedForExit>=policy.MinJumpCost;
             AssignCombat(area);
         }
@@ -133,13 +141,13 @@ public sealed class RoomV13AreaGrowth
             Append(area,V13Platform.Flat(V13PlatformKind.Terminal,width,-width/2),null);
         }
 
-        // Reserve dedicated ports only once core growth is final. Assign the active
+        // Bind ports to edge pads once core growth is final. Assign the active
         // route last so its outgoing pads are the outermost on each side.
         foreach(int neighbor in neighbors)
             if(!deferOtherPorts && neighbor!=previous && neighbor!=next)
-                AddPort(area,area.Ports.Count%2==0 ? left : right,neighbor);
-        if(previous>=0) AddPort(area,left,previous);
-        if(next>=0) AddPort(area,right,next);
+                AddPort(area,area.Ports.Count%2==0 ? -1 : 1,neighbor);
+        if(previous>=0) AddPort(area,-1,previous);
+        if(next>=0) AddPort(area,1,next);
         return area;
     }
 
@@ -158,8 +166,10 @@ public sealed class RoomV13AreaGrowth
     {
         for(int attempt=0;attempt<12;attempt++)
         {
-            var p=RoomV13Platform.Make(SeedUtility.Attempt(seed,attempt),true,body,policy,area.Roughness);
+            var p=RoomV13Platform.Make(SeedUtility.Attempt(seed,attempt),true,body,policy,area.Roughness,false,area.Side);
             p.X=-p.Width/2;
+            p.YQ=-(p.HighestQ+p.LowestQ)/2;
+            if(attempt<6 && p.Groups.Count>1 && p.HighestQ-p.LowestQ<3*body.SingleRise) continue;
             var solids=new List<V13Box>();
             p.AddSolids(solids);
             var links=InternalLinks(p,0,solids);
@@ -198,185 +208,117 @@ public sealed class RoomV13AreaGrowth
         return links;
     }
 
-    // Make a high step part of the through route. Rank viable placements
-    // using the same terrain score as ordinary growth. Tight budgets retain
-    // the normal sampler; no free jump and no changes to the player's physics.
-    bool TryClimb(V13Area area,RoomV13GrowthQuality field,Front left,Front right,int key)
+    sealed class Choice
     {
-        if(body.Jumps<2 || area.Role!=RoomV13GameplayRole.Normal) return false;
-        double available=area.Remaining-area.ReservedForExit;
-        int minQ=(int)Math.Ceiling(4*(body.PhysicalSingleRise+.25));
-        int maxQ=Math.Min((int)(4*body.Rise),solver.MaxRiseQ(Math.Min(available,5)));
-        if(maxQ<minQ) return false;
-        var rng=new SeededRandom(key);
-        var center=area.Platforms[0];
-        int side=rng.Next(2)==0 ? -1 : 1;
-        double target=solver.Cost(2*body.Half+2,rng.Next(minQ,maxQ+1)*.25);
-        int lower=center.HighestQ;
-        // A takeoff from an interior peak allows the new shelf to overhang
-        // the center. Choose the closest peak to each exit independently.
-        V13Box Peak(int dir)
-        {
-            var pad=center.Edge(dir);
-            for(int k=0;k<center.Groups.Count;k++)
-            {
-                var candidate=center.Pad(dir<0 ? k : center.Groups.Count-1-k);
-                if(candidate.Top>pad.Top) pad=candidate;
-            }
-            return pad;
-        }
-        var west=Peak(-1);var east=Peak(1);
-        var best=double.NegativeInfinity;
-        V13Platform selected=null;
-        List<V13Link> accepted=null;
-        for(int i=0;i<policy.Candidates;i++)
-        {
-            int dir=i%2==0 ? side : -side;
-            var from=i<2 ? center.Edge(dir) : dir>0 ? east : west;
-            int riseQ=i<2 ? maxQ : rng.Next(minQ,maxQ+1);
-            if(4*from.Top+riseQ<lower+minQ) continue;
-            var p=RoomV13Platform.Make(SeedUtility.Attempt(key,i),false,body,policy,area.Roughness,true);
-            int inset=dir>0 ? center.End-(int)from.Right : (int)from.Left-center.X;
-            int gap=Math.Max(rng.Next(3,body.Pad+6),inset-p.Width+1);
-            if(gap>solver.Reach(.25*riseQ)) continue;
-            p.X=dir>0 ? (int)from.Right+gap : (int)from.Left-gap-p.Width;
-            if(dir>0 ? p.End<=center.End : p.X>=center.X) continue;
-            p.YQ=(int)(4*from.Top)+riseQ-(int)(4*p.Edge(-dir).Top);
-            if(p.LowestQ<lower+minQ) continue;
-            var to=p.Edge(-dir);
-            var fresh=new List<V13Box>();
-            p.AddSolids(fresh);
-            if(!Fits(area,fresh)) continue;
-            var solids=new List<V13Box>(area.Solids);
-            solids.AddRange(fresh);
-            var link=Connect(0,1,from,to,solids);
-            if(link==null || link.Cost>available || link.Forward.SecondAt<0) continue;
-            double safe=Math.Min(solver.Reach(riseQ*.25),solver.Reach(-riseQ*.25));
-            double score=field.Score(0,p,from,to,link.Cost,target,Math.PI/2,safe,area.Solids,fresh);
-            if(score<=best) continue;
-            var links=InternalLinks(p,1,solids);
-            if(links==null) continue;
-            links.Add(link);best=score;selected=p;accepted=links;
-        }
-        if(selected==null) return false;
-        Append(area,selected,accepted);
-        area.Spent+=accepted[accepted.Count-1].Cost;
-        area.ClimbSide=selected.End>center.End ? 1 : -1;
-        area.LowQ=lower;area.HighQ=lower+minQ;
-        (area.ClimbSide>0 ? right : left).Index=1;
-        field.Record(selected,0,policy.NextChance(field.Easy(0),accepted[accepted.Count-1].Cost,area.Movement));
-        return true;
+        public V13ReachOption Route;
+        public double Score;
+        public int Order;
     }
 
-    // Port anchors follow the envelope, independently of the growth tree.
-    bool Extend(V13Area area,RoomV13GrowthQuality field,Front left,Front right,int key)
+    // Rank cells across the entire area. The cheapest safe incoming route
+    // supplies the parent, never a random parent chosen before the search.
+    bool Extend(V13Area area,RoomV13ReachMap map,RoomV13GrowthQuality field,int key)
     {
-        var rng=new SeededRandom(key);
-        double available=area.Remaining-area.ReservedForExit;
         int index=area.Platforms.Count;
-        double angle=rng.NextDouble()*2*Math.PI;
-        double heading=Math.Atan2(Math.Sin(angle)+policy.VerticalBias,Math.Cos(angle));
-        int side=Math.Cos(heading)>0 ? 1 : -1,up=Math.Sin(heading)>0 ? 1 : -1;
+        double available=area.Remaining-area.ReservedForExit;
+        double easy=field.Easy(index-1);
+        double target=policy.SampleCost(new SeededRandom(key),easy,available);
+        bool high=index==1 && body.Jumps>1 && area.Role==RoomV13GameplayRole.Normal &&
+            available>=3.3 && body.Rise>body.PhysicalSingleRise;
+        if(high) target=Math.Min(available,Math.Max(target,3.7));
         double best=double.NegativeInfinity;
         V13Platform selected=null;
         List<V13Link> accepted=null;
-        int source=-1;
-        // Use a common quantile so scoring multiple parents cannot keep
-        // rerolling the budget until it finds a more expensive jump.
-        int costSeed=SeedUtility.Attempt(key,policy.Candidates);
-        bool small=available<=2*policy.MinJumpCost;
-        var targets=new double[index];
-        for(int i=0;i<policy.Candidates;i++)
+        var choices=new List<Choice>();
+        var rng=new SeededRandom(key);
+        var footprint=area.CoreBounds();
+        double width=footprint.Right-footprint.Left,height=footprint.Top-footprint.Bottom;
+        double heading=(height<width ? Math.PI*.5 : 0)+(rng.NextDouble()<.5-.4*policy.VerticalBias ? Math.PI : 0);
+        int order=0;
+        foreach(var pair in map.Cells)
         {
-            // Keep two affordable exits, then also try interior landing pads,
-            // both faces of earlier platforms, and turns back over the tree.
-            int dir=((i+i/4)%2==0) ? side : -side;
-            // At the minimum charge the feasible gaps become discrete.
-            // Sweep exposed pads on both sides before retrying interior pads.
-            bool sweep=small && i<10;
-            bool retry=selected==null && i>=policy.Candidates-2;
-            int parent=i<2 || sweep || retry ? (dir>0 ? right.Index : left.Index) :
-                i%4==2 ? index-1 : i%4==3 ? 0 : rng.Next(index);
-            var origin=area.Platforms[parent];
-            if(targets[parent]==0) targets[parent]=policy.SampleCost(new SeededRandom(costSeed),field.Easy(parent),available);
-            double target=targets[parent];
-            double aim=small || retry ? Math.Min(5,available) : target;
-            int maxQ=solver.MaxRiseQ(aim);
-            bool vertical=i>=2 && i%4!=0 && !small && !retry;
-            int dyQ=i<2 || retry ? 0 : small ? (i%2==0 ? 1 : -1)*Math.Min(maxQ,i/2) :
-                vertical ? (i%3==0 ? -up : up)*Math.Max(0,maxQ-rng.Next(2)) : rng.Next(-maxQ,maxQ+1);
-            // Explore diagonals on the exposed sides too. Retain two flat
-            // recovery candidates for the last few tenths of a point.
-            if(i<2 && !small && !retry && maxQ>=2 && (available>.5 || i==0))
+            V13ReachOption route=null;
+            foreach(var o in pair.Value)
+                if(o.Safe && (route==null || o.SafeCost<route.SafeCost)) route=o;
+            if(route==null || route.SafeCost>available || route.SafeCost<policy.MinJumpCost) continue;
+            var b=route.Landing;
+            if(area.HighQ!=0 && b.Top*4>area.LowQ && b.Top*4<area.HighQ) continue;
+            double w=Math.Max(footprint.Right,b.Right)-Math.Min(footprint.Left,b.Left);
+            double h=Math.Max(footprint.Top,b.Top)-Math.Min(footprint.Bottom,b.Bottom);
+            double costError=route.SafeCost-target;
+            double score=-11*Math.Abs(Math.Log(w/h))-costError*costError
+                +field.Fill(b,area.Side)+rng.NextDouble()*.15;
+            if(high && b.Top-footprint.Top>body.PhysicalSingleRise) score+=6;
+            choices.Add(new Choice{Route=route,Score=score,Order=order++});
+        }
+        choices.Sort((a,b)=>a.Score==b.Score ? a.Order.CompareTo(b.Order) : b.Score.CompareTo(a.Score));
+        int tested=0;
+        foreach(var choice in choices)
+        {
+            var o=choice.Route;
+            var b=o.Landing;
+            int dir=b.Left>=o.Launch.Right ? 1 : -1;
+            // Always include the protected interval itself. Also test a
+            // seeded profile extending away from the incoming flight.
+            for(int variant=0;variant<2;variant++)
             {
-                int sign=area.ClimbSide==0 ? (i==0 ? up : -up) : dir*area.ClimbSide;
-                dyQ=sign*rng.Next(Math.Max(1,maxQ/2),maxQ+1);
+                var p=variant==0 ? V13Platform.Flat(V13PlatformKind.Growth,body.Pad) :
+                    RoomV13Platform.Make(SeedUtility.Attempt(key,choice.Order),false,body,policy,area.Roughness,true);
+                if(variant==0) p.BottomQ=-2;
+                var pad=p.Edge(-dir);
+                p.X=(int)(dir>0 ? b.Left-pad.Left : b.Right-pad.Right);
+                p.YQ=(int)(4*(b.Top-pad.Top));
+                int half=area.Side/2;
+                if(p.X< -half || p.End>area.Side-half || p.HighestQ>2*area.Side || p.LowestQ< -2*area.Side) continue;
+                if(area.HighQ!=0)
+                {
+                    bool upper=p.LowestQ>=area.HighQ;
+                    if(!upper && p.HighestQ>area.LowQ) continue;
+                    if(p.End>footprint.Right && upper!=(area.ClimbSide>0)) continue;
+                    if(p.X<footprint.Left && upper!=(area.ClimbSide<0)) continue;
+                }
+                var fresh=new List<V13Box>();
+                p.AddSolids(fresh);
+                if(fresh.Exists(box=>!map.Fits(box))) continue;
+                var solids=new List<V13Box>(area.Solids);solids.AddRange(fresh);
+                var link=map.Confirm(o,index,solids);
+                if(link==null || link.Cost>available) continue;
+                double dy=b.Top-o.Launch.Top;
+                double safe=Math.Min(solver.Reach(dy),solver.Reach(-dy));
+                double score=choice.Score+field.Score(o.Source,p,o.Launch,b,link.Cost,target,heading,safe,area.Solids,fresh);
+                if(score<=best) continue;
+                var links=InternalLinks(p,index,solids);
+                if(links==null) continue;
+                links.Add(link);best=score;selected=p;accepted=links;
             }
-            int gap=vertical ? rng.Next(1,body.Pad+1) : solver.SuggestGap(aim,dyQ,small || retry || i<2);
-            if(gap==0) continue;
-            var p=RoomV13Platform.Make(SeedUtility.Attempt(key,i),false,body,policy,area.Roughness,vertical);
-            var from=vertical && dyQ>0 ? origin.Pad(rng.Next(origin.Groups.Count)) : origin.Edge(dir);
-            var landing=vertical && dyQ<0 ? p.Pad(rng.Next(p.Groups.Count)) : p.Edge(-dir);
-            p.X=(int)(dir>0 ? from.Right+gap-landing.Left : from.Left-gap-landing.Right);
-            p.YQ=(int)(4*(from.Top-landing.Top))+dyQ;
-            if(area.ClimbSide!=0)
-            {
-                bool high=p.LowestQ>=area.HighQ;
-                if(!high && p.HighestQ>area.LowQ) continue;
-                // Do not let a low shelf take over the high exit (or vice versa).
-                if(p.End>area.Platforms[right.Index].End && high!=(area.ClimbSide>0)) continue;
-                if(p.X<area.Platforms[left.Index].X && high!=(area.ClimbSide<0)) continue;
-            }
-            var to=landing.Offset(p.X,p.YQ*.25);
-            var fresh=new List<V13Box>();
-            p.AddSolids(fresh);
-            if(!Fits(area,fresh)) continue;
-            var solids=new List<V13Box>(area.Solids);
-            solids.AddRange(fresh);
-            var link=Connect(parent,index,from,to,solids);
-            if(link==null || link.Cost>available || link.Cost<policy.MinJumpCost) continue;
-            double safe=Math.Min(solver.Reach(dyQ*.25),solver.Reach(-dyQ*.25));
-            double score=field.Score(parent,p,from,to,link.Cost,target,heading,safe,area.Solids,fresh);
-            if(score<=best) continue;
-            var links=InternalLinks(p,index,solids);
-            if(links==null) continue;
-            links.Add(link);
-            best=score; selected=p; accepted=links;source=parent;
+            if(++tested>=policy.Candidates && selected!=null) break;
         }
         if(selected==null) return false;
-        double cost=accepted[accepted.Count-1].Cost;
+        var step=accepted[accepted.Count-1];
+        if(high && selected.LowestQ*.25-footprint.Top>body.PhysicalSingleRise &&
+            (selected.End>=footprint.Right || selected.X<=footprint.Left))
+        {
+            area.LowQ=(int)(4*footprint.Top);area.HighQ=selected.LowestQ;
+            area.ClimbSide=selected.End>=footprint.Right ? 1 : -1;
+        }
         Append(area,selected,accepted);
-        area.Spent+=cost;
-        field.Record(selected,source,policy.NextChance(field.Easy(source),cost,area.Movement));
-        if(selected.X<area.Platforms[left.Index].X) left.Index=index;
-        if(selected.End>area.Platforms[right.Index].End) right.Index=index;
+        area.Spent+=step.Cost;
+        field.Record(selected,step.From,policy.NextChance(easy,step.Cost,area.Movement));
+        map.Publish(index);
         return true;
     }
 
-    bool Fits(V13Area area,List<V13Box> fresh)
+    // Reuse the outer landing surfaces rather than adding width for ports.
+    static void AddPort(V13Area area,int side,int neighbor)
     {
-        foreach(var b in fresh)
-            foreach(var a in area.Solids)
-                if(a.Left<b.Right && b.Left<a.Right &&
-                   Math.Max(b.Bottom-a.Top,a.Bottom-b.Top)<body.BodyHeight+body.Margin)
-                    return false;
-        return !area.Links.Exists(link=>!link.Clear(fresh));
-    }
-
-    void AddPort(V13Area area,Front front,int neighbor)
-    {
-        int side=front.Side;
-        var edge=area.Platforms[front.Index].Edge(side);
-        int x=side>0 ? (int)edge.Right : (int)edge.Left-body.Pad;
-        var port=V13Platform.Flat(V13PlatformKind.Port,body.Pad,x,(int)(4*edge.Top));
-        var fresh=new List<V13Box>();
-        port.AddSolids(fresh);
-        if(area.Links.Exists(link=>!link.Clear(fresh)))
-            throw new InvalidOperationException("Port blocks a reserved jump.");
-        int index=area.Platforms.Count;
-        area.Links.Add(new V13Link{From=front.Index,To=index});
-        Append(area,port,null);
-        area.Ports.Add(new V13Port{Platform=index,Neighbor=neighbor,Side=side,Surface=port.Edge(side)});
-        front.Index=index;
+        int best=0;
+        for(int i=1;i<area.Platforms.Count;i++)
+        {
+            var a=area.Platforms[i];var b=area.Platforms[best];
+            int advance=side>0 ? a.End-b.End : b.X-a.X;
+            if(advance>0 || (advance==0 && (area.ClimbSide==side ? a.HighestQ>b.HighestQ : a.LowestQ<b.LowestQ)))
+                best=i;
+        }
+        area.Ports.Add(new V13Port{Platform=best,Neighbor=neighbor,Side=side,Surface=area.Platforms[best].Edge(side)});
     }
 }

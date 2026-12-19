@@ -35,6 +35,33 @@ public static class RoomV13TerrainChecks
     static void Near(double actual,double expected,string message)
         => Require(Math.Abs(actual-expected)<1e-7,message+" "+actual+" != "+expected);
 
+    static void ReachChecks()
+    {
+        var body=new V13Motion();
+        var area=new V13Area();
+        var map=new RoomV13ReachMap(area,body,new RoomV13Jump(body),32);
+        void Add(int x,int q)
+        {
+            var p=V13Platform.Flat(V13PlatformKind.Growth,4,x,q);
+            p.BottomQ=-2;
+            area.Platforms.Add(p);
+            p.AddSolids(area.Solids);
+            map.Publish(area.Platforms.Count-1);
+        }
+        Add(-10,0);
+        Add(6,0);
+        var options=map.Cells[(-2,0)];
+        Require(options.Exists(o=>o.Source==0 && o.Safe) && options.Exists(o=>o.Source==1 && o.Safe),
+            "Lost overlapping approaches");
+        double cost=options.Find(o=>o.Source==1).SafeCost;
+        Require(options.Exists(o=>o.Safe && o.MinimumCost<o.SafeCost),"Safety cost missing");
+        Add(-10,8);
+        Require(map.Rechecked>0 && !options.Exists(o=>o.Source==0),"Launch under ceiling");
+        Near(options.Find(o=>o.Source==1).SafeCost,cost,"Unrelated approach changed");
+        Add(-2,0);
+        Require(!map.Cells.ContainsKey((-2,0)),"Occupied landing");
+    }
+
     static void Boundaries()
     {
         var body=new V13Motion();
@@ -93,7 +120,7 @@ public static class RoomV13TerrainChecks
         var budget=room.Plan.Budgets[id];
         budget.MovementBudget=0;
         var zero=new RoomV13AreaGrowth(body,policy).Generate(room,id);
-        Require(zero.Spent==0 && zero.Platforms.Count==1+zero.Ports.Count,"Zero budget");
+        Require(zero.Spent==0 && zero.Platforms.Count==1 && zero.Ports.TrueForAll(p=>p.Platform==0),"Zero budget");
         budget.MovementBudget=100;
         var limited=new RoomV13AreaGrowth(body,new V13TerrainPolicy{MaxGrowth=1}).Generate(room,id);
         Require(limited.GrowthLimited && limited.Spent<=5,"Iteration limit");
@@ -101,7 +128,7 @@ public static class RoomV13TerrainChecks
         var flat=RoomV13Platform.Make(-13,true,small,policy,.5);
         foreach(var g in flat.Groups)
             for(int k=0;k<g.Width;k++) Require(flat.TopQ[g.Start+k]==g.BaseQ,"Disabled step assist");
-        var withBumps=RoomV13Platform.Make(-13,true,body,new V13TerrainPolicy{MicroChance=1},.5);
+        var withBumps=RoomV13Platform.Make(-13,true,body,new V13TerrainPolicy{MicroChance=1,CenterMin=40,CenterMax=60},.5);
         Require(withBumps.Groups.Exists(g=>
         {
             for(int x=g.Start;x<g.Start+g.Width;x++)
@@ -129,7 +156,7 @@ public static class RoomV13TerrainChecks
         int growth=0,paid=0;
         foreach(var p in area.Platforms)
         {
-            if(p.Kind==V13PlatformKind.Center) Require(p.Width>=40 && p.Width<=60,"Center width");
+            if(p.Kind==V13PlatformKind.Center) Require(p.Width>=body.Pad && p.Width<=area.Side,"Center width");
             if(p.Kind==V13PlatformKind.Growth) growth++;
             combat+=p.CombatShare;
             if(p.Kind==V13PlatformKind.Ramp)
@@ -162,7 +189,12 @@ public static class RoomV13TerrainChecks
             if(link.From==link.To) Require(link.Cost==0,"Internal movement charge");
             if(link.Cost>0)
             {
-                if(area.Platforms[link.To].Kind==V13PlatformKind.Growth) paid++;
+                if(area.Platforms[link.To].Kind==V13PlatformKind.Growth)
+                {
+                    paid++;
+                    Near(link.SafeCost,link.Cost,"Safe movement debit");
+                    Require(link.MinimumCost<=link.SafeCost+1e-8,"Minimum exceeds safe cost");
+                }
                 Require(link.Cost<=5 && link.Reverse!=null && link.Forward!=null,"Bidirectional cap");
                 Near(link.Cost,Math.Max(link.Forward.Cost,link.Reverse.Cost),"Directional cost");
             }
@@ -188,8 +220,10 @@ public static class RoomV13TerrainChecks
 
     sealed class GrowthCoverage
     {
+        public int Compact,Total;
         public int Stacked,Turns,Interior,Normal,HighPorts,Flat,Steps,HighSteps;
-        public readonly StringBuilder Areas=new StringBuilder("topology,doors,fixture,seed,node,role,left,bottom,right,top,ports,movement,spent,combat,portHeightGap,aboveSingleApex\n");
+        public readonly StringBuilder Reach=new StringBuilder("topology,doors,fixture,seed,node,parent,child,minimumCost,safeCost,forwardCost,reverseCost,launchX,launchY,landingX,landingY,horizontalDelay,secondAt,reverseDelay,reverseSecondAt\n");
+        public readonly StringBuilder Areas=new StringBuilder("topology,doors,fixture,seed,node,role,left,bottom,right,top,ports,movement,spent,combat,portHeightGap,aboveSingleApex,side,coreWidth,coreHeight,aspect,reachCells,safeCells,rechecked\n");
         public void Check(V13Area area,V13Motion body)
         {
             bool normal=area.Role==RoomV13GameplayRole.Normal;
@@ -290,11 +324,21 @@ public static class RoomV13TerrainChecks
             }
             var pad=placed.World(a.Platforms[0].Pad(0));
             Require(result.NearestArea((pad.Left+pad.Right)*.5,pad.Top)==placed,"Wrong preview area");
+            var core=a.CoreBounds();
+            double w=core.Right-core.Left,h=core.Top-core.Bottom;
+            double aspect=Math.Max(w/h,h/w);
+            if(!placed.Terminal)
+            {
+                Require(w<=a.Side && a.SafeCells<=a.ReachCells,"Invalid area bounds or map");
+                coverage.Total++;
+                if(aspect<=1.5) coverage.Compact++;
+            }
             coverage.Areas.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11:R},{12:R},{13:R},{14},{15}",
+                "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11:R},{12:R},{13:R},{14},{15},{16},{17},{18},{19:R},{20},{21},{22}",
                 graph.Topology,graph.DoorCount,fixture,seed,a.NodeId,a.Role,bounds.Left,bounds.Bottom,
                 bounds.Right,bounds.Top,a.Ports.Count,a.Movement,a.Spent,a.Combat,
-                a.PortHeightGap(),a.PortHeightGap()>body.PhysicalSingleRise));
+                a.PortHeightGap(),a.PortHeightGap()>body.PhysicalSingleRise,
+                a.Side,w,h,aspect,a.ReachCells,a.SafeCells,a.Rechecked));
             var reachable=new HashSet<int>{0};
             foreach(var link in a.Links)
             {
@@ -304,6 +348,18 @@ public static class RoomV13TerrainChecks
                 Require(reachable.Contains(link.From),"Disconnected local link");
                 reachable.Add(link.To);
                 var p=a.Platforms[link.From];var q=a.Platforms[link.To];
+                if(q.Kind==V13PlatformKind.Growth)
+                {
+                    var forward=link.Forward;
+                    var reverse=link.Reverse;
+                    Require(forward.LandingSpeed<=body.SafeLandingSpeed && reverse.LandingSpeed<=body.SafeLandingSpeed,
+                        "Unsafe impact");
+                    coverage.Reach.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                        "{0},{1},{2},{3},{4},{5},{6},{7:R},{8:R},{9:R},{10:R},{11:R},{12:R},{13:R},{14:R},{15:R},{16:R},{17:R},{18:R}",
+                        graph.Topology,graph.DoorCount,fixture,seed,a.NodeId,link.From,link.To,
+                        link.MinimumCost,link.SafeCost,forward.Cost,reverse.Cost,forward.StartX,forward.StartY,
+                        forward.EndX,forward.EndY,forward.HorizontalDelay,forward.SecondAt,reverse.HorizontalDelay,reverse.SecondAt));
+                }
                 if(link.Forward==null)
                 {
                     if(q.End==p.X){var tmp=p;p=q;q=tmp;}
@@ -393,6 +449,7 @@ public static class RoomV13TerrainChecks
     public static void Run()
     {
         Boundaries();
+        ReachChecks();
 
         var motion=new V13Motion();
         var policy=new V13TerrainPolicy();
@@ -460,6 +517,7 @@ public static class RoomV13TerrainChecks
                 }
             }
         }
+        Require(coverage.Compact*10>=7*coverage.Total,"Area cores elongated");
         Require(coverage.Normal>0 && coverage.HighPorts*2>coverage.Normal,
             "Too few normal areas require a second jump between port levels");
         Require(coverage.Steps>0 && coverage.Flat*4<coverage.Steps,"Horizontal growth dominates");
@@ -474,11 +532,12 @@ public static class RoomV13TerrainChecks
             Require(varies,"Fixed fork shape across goals at the same budget for "+type);
         }
         Directory.CreateDirectory("Library/PatchNote");
+        File.WriteAllText("Library/PatchNote/v13-reach.csv",coverage.Reach.ToString());
         File.WriteAllText("Library/PatchNote/v13-areas.csv",coverage.Areas.ToString());
         File.WriteAllText("Library/PatchNote/v13-forks.csv",trace.ToString());
         File.WriteAllText("Library/PatchNote/v13-terrain.csv",csv.ToString());
         string summary=$"V13.9 terrain passed: {rooms} whole rooms, {forks} forks, {routes} paths, {modules} modules, "+
-            $"{bridges} bridges, {jumps} port jumps, {limited} limited. Whole-room growth: "+
+            $"{bridges} bridges, {jumps} port jumps, {limited} limited. Compact: {coverage.Compact}/{coverage.Total}. Whole-room growth: "+
             $"{coverage.Stacked} stacked, {coverage.Turns} turns, {coverage.Interior} interior launches. "+
             $"Normal: {coverage.HighPorts}/{coverage.Normal} vertical port gaps, "+
             $"{coverage.Flat} flat and {coverage.HighSteps} above single apex in {coverage.Steps} steps.";

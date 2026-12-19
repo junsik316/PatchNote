@@ -19,7 +19,7 @@ public readonly struct V13Box
 
 public sealed class V13Flight
 {
-    public double RunStartX, TakeoffAfter, StartX, EndX, StartY, EndY;
+    public double RunStartX, TakeoffAfter, HorizontalDelay, StartX, EndX, StartY, EndY;
     // SecondAt is relative to takeoff. Negative means a single jump.
     public double SecondAt, Duration, LandingSpeed, Cost;
     public readonly List<V13Box> Sweep = new List<V13Box>();
@@ -160,17 +160,82 @@ public sealed class RoomV13Jump
         return false;
     }
 
+    // Intersect the horizontal slab first, then find the exact vertical
+    // extrema over that interval, splitting at the second impulse.
+    bool Blocked(V13Arc a,V13Box box,double extra)
+    {
+        double dx=a.EndX-a.X;
+        double t0=(box.Left-body.Half-extra-a.X)/dx;
+        double t1=(box.Right+body.Half+extra-a.X)/dx;
+        if(t0>t1){double tmp=t0;t0=t1;t1=tmp;}
+        if(t1<=0 || t0>=1) return false;
+        double lo=t0<=0 ? 0 : a.Delay+t0*(a.Time-a.Delay);
+        double hi=Math.Min(a.Time,a.Delay+t1*(a.Time-a.Delay));
+        bool Hit(double start,double end,double y)
+        {
+            double low=y+Math.Min(Arc(start),Arc(end));
+            double high=y+Arc(Math.Clamp(apex,start,end));
+            return low<box.Top-1e-7 && high+body.BodyHeight+body.Margin>box.Bottom+1e-7;
+        }
+        if(a.Second<0 || hi<=a.Second) return Hit(lo,hi,a.Y);
+        if(lo<a.Second && Hit(lo,a.Second,a.Y)) return true;
+        return Hit(Math.Max(0,lo-a.Second),hi-a.Second,a.Y+Arc(a.Second));
+    }
+
+    public const double TimingSlack=.03,PositionSlack=.12;
+    internal bool Sample(V13Box from,V13Box to,V13Box shelf,List<V13Box> solids,bool safe,out V13Arc result)
+    {
+        result=default;
+        double sign=to.Left>=from.Right ? 1 : -1, inset=body.Half+(safe ? .25 : 0);
+        double x=sign>0 ? from.Right-inset : from.Left+inset;
+        double end=sign>0 ? to.Left+inset : to.Right-inset;
+        double dy=to.Top-from.Top,cost=Cost(end-x,dy);
+        if(double.IsInfinity(cost)) return false;
+        foreach(double second in timings)
+        for(int mode=0;mode<(dy>0 ? 2 : 1);mode++)
+        {
+            double delay=mode==0 ? 0 : apex*.55;
+            bool pass=true;
+            int samples=safe && second>0 ? 3 : 1;
+            for(int i=0;i<samples;i++)
+            {
+                double at=second+(i==0 ? 0 : i==1 ? -TimingSlack : TimingSlack);
+                double time=Landing(dy,at,out double speed);
+                if(time<=delay || speed>body.SafeLandingSpeed || (second>0 && (at<=0 || at>=time)) ||
+                   Math.Abs(end-x)>body.Speed*body.Safety*(time-delay)+1e-8){pass=false;break;}
+                var a=new V13Arc{X=x,Y=from.Top,EndX=end,EndY=to.Top,Second=at,
+                    Time=time,Speed=speed,Delay=delay,Cost=cost};
+                double slack=safe ? PositionSlack : 0;
+                if(Blocked(a,shelf,slack)){pass=false;break;}
+                foreach(var b in solids) if(Blocked(a,b,slack)){pass=false;break;}
+                if(!pass) break;
+                if(i==0) result=a;
+            }
+            if(pass) return true;
+        }
+        return false;
+    }
+
+    internal V13Flight Materialize(V13Arc a)
+    {
+        var f=new V13Flight{RunStartX=a.X,StartX=a.X,StartY=a.Y,EndX=a.EndX,EndY=a.EndY,
+            Duration=a.Time,LandingSpeed=a.Speed,SecondAt=a.Second,HorizontalDelay=a.Delay,Cost=a.Cost};
+        if(a.Second>0) AddArc(f,0,a.Second,a.Y);
+        AddArc(f,Math.Max(0,a.Second),a.Time,a.Y+(a.Second>0 ? Arc(a.Second) : 0));
+        return f;
+    }
+
     // Monotone X, exact min/max of the parabola on each time interval.
     // Include the apex even if it occurs between sample boundaries.
     void AddArc(V13Flight flight,double start,double end,double baseY)
     {
-        double vx=(flight.EndX-flight.StartX)/flight.Duration;
+        double vx=(flight.EndX-flight.StartX)/(flight.Duration-flight.HorizontalDelay);
         int count=Math.Max(1,(int)Math.Ceiling((end-start)/.04));
         double t0=0;
         for(int i=1;i<=count;i++)
         {
             double t1=(end-start)*i/count;
-            double x0=flight.StartX+vx*(start+t0),x1=flight.StartX+vx*(start+t1);
+            double x0=flight.StartX+vx*Math.Max(0,start+t0-flight.HorizontalDelay),x1=flight.StartX+vx*Math.Max(0,start+t1-flight.HorizontalDelay);
             double y0=baseY+Arc(t0),y1=baseY+Arc(t1);
             double high=t0<apex && apex<t1 ? baseY+Arc(apex) : Math.Max(y0,y1);
             flight.Sweep.Add(new V13Box(Math.Min(x0,x1)-body.Half,Math.Min(y0,y1),

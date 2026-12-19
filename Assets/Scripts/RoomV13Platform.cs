@@ -62,7 +62,7 @@ public sealed class V13Platform
 [Serializable]
 public sealed class V13TerrainPolicy
 {
-    public int CenterMin=40, CenterMax=60, MaxGroups=4, MaxGrowth=32, Candidates=16;
+    public int CenterMin=8, CenterMax=12, MaxGroups=4, MaxGrowth=32, Candidates=16;
     public double EasyChance=.40, BoostPerPoint=.15, DecayPerBudget=.01, HorizontalPower=3;
     public double MinJumpCost=.15, MicroChance=.4, Roughness=.5, VerticalBias=0;
     public int BridgeMin=3, BridgeMax=7;
@@ -115,11 +115,12 @@ public static class RoomV13Platform
         return min<=max ? random.Next(min,max+1) : Math.Min(cap,(int)Math.Round(4*rise*(lo+.05)));
     }
 
-    public static V13Platform Make(int seed,bool center,V13Motion body,V13TerrainPolicy policy,double roughness,bool thin=false)
+    public static V13Platform Make(int seed,bool center,V13Motion body,V13TerrainPolicy policy,double roughness,bool thin=false,int side=512)
     {
         var rng=new SeededRandom(seed);
         int pad=body.Pad;
-        int width=center ? rng.Next(policy.CenterMin,policy.CenterMax+1) : 0;
+        int cap=Math.Max(pad,Math.Min(side*2/3,policy.CenterMax));
+        int width=center ? rng.Next(Math.Min(cap,Math.Max(pad,policy.CenterMin)),cap+1) : 0;
         if(center && width<pad) throw new ArgumentException("Center cannot fit the landing pad.");
         int count=center ? Math.Min(width/pad,rng.Next(5,9)) : rng.Next(1,policy.MaxGroups+1);
         var sizes=new int[count];

@@ -39,6 +39,15 @@ internal sealed class RoomV13GrowthQuality
         bounds.Add(Bounds(p));parent.Add(from);recovery.Add(easy);
     }
 
+    // Prefer unfilled cells of a 3 x 3 target, not the infinite exterior.
+    public double Fill(V13Box box,int side)
+    {
+        int Bin(double value)=>Math.Clamp((int)Math.Floor(3*(value/side+.5)),0,2);
+        int x=Bin(X(box)),y=Bin(box.Top),count=0;
+        foreach(var b in bounds) if(Bin(X(b))==x && Bin(b.Top)==y) count++;
+        return 1.5/(1+count);
+    }
+
     public double Easy(int index)=>recovery[index];
 
     static V13Box Bounds(V13Platform p)

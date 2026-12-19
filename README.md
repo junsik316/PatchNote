@@ -2,7 +2,7 @@
 
 Unity 기반 2D 플랫폼 액션·로그라이크·카드 조합 게임. 프로그래머가 게임 세계의 버그와 맞서며 카드를 연결해 이동·점프·중력·능력치 등의 규칙을 수정한다.
 
-> 문서 갱신: 2026-12-02. **기획 확정**, **GitHub 코드 반영**, **Unity Play Mode 검증**은 서로 다른 단계로 취급한다. 실제 테스트 결과는 [작업 로드맵](docs/REFACTOR_ROADMAP.md)을 따른다.
+> **기획 확정**, **GitHub 코드 반영**, **Unity Play Mode 검증**은 서로 다른 단계로 취급한다. 실제 테스트 결과는 [작업 로드맵](docs/REFACTOR_ROADMAP.md)을 따른다.
 
 ## 핵심 플레이
 
@@ -16,6 +16,7 @@ Unity 기반 2D 플랫폼 액션·로그라이크·카드 조합 게임. 프로�
 | 문서 | 다루는 질문 | 범위 |
 |---|---|---|
 | [GAME_DESIGN.md](docs/GAME_DESIGN.md) | **무엇을 경험하게 할 것인가?** | 콘텐츠·플레이 규칙·방/적/무기/카드·연출·미정 기획 |
+| [V13.9 지형 생성](docs/V13_9_TERRAIN.md) | **영역과 방을 어떻게 배치하는가?** | 도달 비용 지도·점프 검증·분기와 순환·미리보기·회귀 결과 |
 | [ROOM_GENERATION_DESIGN.md](docs/ROOM_GENERATION_DESIGN.md) | **방을 어떻게 생성하고 검증하는가?** | 생성 알고리즘·확률 모델·플랫폼 점프 경로·영속성 |
 | [PLAYER_MOVEMENT_SPEC.md](docs/PLAYER_MOVEMENT_SPEC.md) | **플레이어 이동 수치를 어떻게 계산하는가?** | 기본 물리 프로필·달리기·점프 횟수·카드 연동 경계 |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | **누가 어떤 데이터를 소유하는가?** | 클래스·매니저 책임·호출·데이터 구조 |

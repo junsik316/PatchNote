@@ -37,6 +37,13 @@ public sealed class RoomV13TerrainPreview : EditorWindow
                 var bounds=AreaBounds(area);
                 Handles.color=RoomMaker.V13AreaColor(area);
                 if(!area.Terminal) Handles.DrawWireCube(bounds.center,bounds.size);
+                Handles.color=Color.green;
+                foreach(var port in area.Area.Ports)
+                {
+                    var b=area.World(port.Surface);
+                    var center=source.V13PreviewOrigin+new Vector3((float)((b.Left+b.Right)*.5),(float)b.Top,0);
+                    Handles.DrawWireCube(center,new Vector3((float)(b.Right-b.Left),.12f,0));
+                }
                 Handles.Label(new Vector3(bounds.min.x,bounds.max.y+.5f,bounds.center.z),area.Label,
                     EditorStyles.helpBox);
             }
@@ -171,7 +178,7 @@ public sealed class RoomV13TerrainPreview : EditorWindow
             }
             EditorGUILayout.HelpBox((singlePath ? "Isolated path. " :
                 $"Whole room · {routes.Count} routes · {plan.Graph.Nodes.Count} nodes · {plan.Graph.Edges.Count} edges. ")+
-                "Area colors by ID, gray terminals, green ports, orange bridges. No enemies or live doors.",MessageType.Info);
+                "Area colors by ID, gray terminals, green port outlines in Scene, orange bridges. No enemies or live doors.",MessageType.Info);
             showAreas=EditorGUILayout.Toggle("Area bounds and IDs",showAreas);
             showFlights=EditorGUILayout.Toggle("Scene flight envelopes",showFlights);
             if(GUI.changed) SceneView.RepaintAll();
@@ -215,11 +222,23 @@ public sealed class RoomV13TerrainPreview : EditorWindow
                 }
                 EditorGUILayout.LabelField($"M {a.Spent:F2} / {a.Movement:F2}   C {a.Combat:F2}   Remaining {a.Remaining:F2}"+
                     (a.GrowthLimited ? " (limited)" : ""));
+                if(!placed.Terminal)
+                {
+                    var core=a.CoreBounds();
+                    EditorGUILayout.LabelField($"Core {core.Right-core.Left:F1} × {core.Top-core.Bottom:F2} · target {a.Side} × {a.Side}");
+                    EditorGUILayout.LabelField($"Safe landing cells {a.SafeCells} / {a.ReachCells} · approaches rechecked {a.Rechecked}");
+                }
                 double heightGap=a.PortHeightGap();
                 if(heightGap>singleApex)
                     EditorGUILayout.LabelField($"Uphill requires 2 jumps · gap {heightGap:F2} · single apex {singleApex:F2}");
                 foreach(var link in a.Links)
-                    if(link.Cost>0) EditorGUILayout.LabelField($"  {link.From} → {link.To}   {link.Cost:F2}   takeoff {link.Forward.TakeoffAfter:F2}s   second {link.Forward.SecondAt:F2}s");
+                {
+                    if(link.Cost<=0) continue;
+                    var f=link.Forward;
+                    string cost=link.SafeCost>0 ? $"min {link.MinimumCost:F2} / safe {link.SafeCost:F2}" : $"M {link.Cost:F2}";
+                    EditorGUILayout.LabelField($"  {link.From} → {link.To}   {cost}");
+                    EditorGUILayout.LabelField($"  Takeoff {f.TakeoffAfter:F2}s   horizontal delay {f.HorizontalDelay:F2}s   second {f.SecondAt:F2}s");
+                }
             }
             foreach(var c in shown.Crossings)
                 EditorGUILayout.LabelField($"{c.FromNode} → {c.ToNode}",c.Bridge==null ? $"Jump M {c.Cost:F2}" : "Walk");

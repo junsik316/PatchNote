@@ -551,4 +551,4 @@ Historical v7.2/v8/v8.1/v8.2 capture/replay menus and old v7 collision/motion/sl
 ## V13.8 그래프 설계 마감 및 V13.9 인계 (2026-12-17)
 최신 논리 그래프/게임성 계획 계약, 실제 Unity 진단 CSV 재집계, 이전 버전의 설계 변경 이유, 영역 설계 재개 절차는 [V13_GRAPH_DESIGN_RECORD.md](V13_GRAPH_DESIGN_RECORD.md)를 기준으로 한다. 기존 방 생성 및 물리 미리보기/런타임의 동작은 아직 V13.8로 교체되지 않았다. 아래 이력의 '미검증' 문구는 작성 당시 상태이며, 최신 논리 진단 결과는 마감 문서에서 확인한다.
 
-V13.9는 Area 공간 요구/입출력 계약부터 설계한다. V12 물리 preview의 terrain budget과 V13.8 CombatBudget/MovementBudget은 별개이며 자동 환산 금지. 기존 물리 생성 이력은 삭제하지 않는다.
+영역 내부 생장과 전체 방 연결 구현은 [V13.9 지형 생성](V13_9_TERRAIN.md)에 기록했다. V12 물리 preview의 terrain budget과 V13.8 CombatBudget/MovementBudget은 별개이며 자동 환산 금지. 기존 물리 생성 이력은 삭제하지 않는다.

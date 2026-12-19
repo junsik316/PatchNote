@@ -216,6 +216,8 @@ Library/PatchNote/ CSV 이름: v13-gameplay-plan-{cases,attempts,nodes}, v13-roo
 
 ## 8. 다음 대화 인계 — V13.9 영역 설계
 
+> 아래는 V13.8 당시의 인계 기록이다. 후속 구현과 검증 결과는 [V13.9 지형 생성](V13_9_TERRAIN.md)에서 확인한다.
+
 **시작점: 그래프를 더 최적화하지 말고 Area의 정의 및 공간 요구/입출력 계약을 먼저 설계한다.** V13.8 논리 그래프와 게임성 계획이 제공하는 계약을 기준으로 진행. 코드 구현은 설계 합의 후. 다른 독립 함수의 계약 충족을 가정하고, 계약 변경은 별도 표시한다.
 
 입력 후보(이미 존재하는 정보): NodeId/Seed/Type/Degree, 인접 edge, RouteIds와 각 루트 순서/종류, IsHub/IsIntersection, EntryId/GrowthRootId/Growth, Roles, 최종 C/M, 방 정책 및 별도의 플레이어 기본 이동 프로필. Area 하나가 게임성 소유 단위라는 원칙 유지. Terminal은 독립 예산 0이지만 문/접속 공간 요구가 있을 수 있다.
