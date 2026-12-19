@@ -30,7 +30,7 @@ public sealed partial class SwordAttack
     private float visualStart, visualDuration;
     private bool shock;
     private Weapon visualWeapon;
-    private LineRenderer shaft, head;
+    private LineRenderer shaft, head, dashAura;
 
     public bool SlamProtected => motion == Motion.Slam || landedAt == Time.fixedTime;
 
@@ -67,6 +67,7 @@ public sealed partial class SwordAttack
         Vector2 pos = bodyCollider.bounds.center;
         Vector2 axis = Vector2.right * facing;
         float remaining = swordWaveRange;
+        var waveHits = new HashSet<EnemyLife>();
         if (slashMaterial != null && swordWaveVisual == null)
         {
             swordWaveVisual = MakeLine("ChargedSwordWave");
@@ -74,6 +75,7 @@ public sealed partial class SwordAttack
             swordWaveVisual.widthMultiplier = .13f;
             swordWaveVisual.startColor = swordWaveVisual.endColor = new Color(.4f, .9f, 1f);
         }
+        RenderSwordWave(pos, axis);
         while (remaining > 0f)
         {
             yield return new WaitForFixedUpdate();
@@ -86,24 +88,25 @@ public sealed partial class SwordAttack
                 if (hit.collider == null || hit.collider.isTrigger) continue;
                 if (hit.collider.CompareTag("Ground")) { stopped = true; break; }
                 var enemy = hit.collider.GetComponentInParent<EnemyLife>();
-                if (enemy == null || enemy.IsDead) continue;
+                if (enemy == null || enemy.IsDead || !waveHits.Add(enemy)) continue;
                 enemy.TakeDamage(swordWaveDamage);
-                stopped = true;
-                break;
             }
             if (stopped) break;
             pos += axis * step;
             remaining -= step;
-            if (swordWaveVisual != null)
-            {
-                swordWaveVisual.enabled = true;
-                swordWaveVisual.SetPosition(0, pos + Vector2.up * .65f - axis * .25f);
-                swordWaveVisual.SetPosition(1, pos + axis * .15f);
-                swordWaveVisual.SetPosition(2, pos - Vector2.up * .65f - axis * .25f);
-            }
+            RenderSwordWave(pos, axis);
         }
         if (swordWaveVisual != null) swordWaveVisual.enabled = false;
         swordWaveRoutine = null;
+    }
+
+    private void RenderSwordWave(Vector2 pos, Vector2 axis)
+    {
+        if (swordWaveVisual == null) return;
+        swordWaveVisual.enabled = true;
+        swordWaveVisual.SetPosition(0, pos + Vector2.up * .65f - axis * .25f);
+        swordWaveVisual.SetPosition(1, pos + axis * .15f);
+        swordWaveVisual.SetPosition(2, pos - Vector2.up * .65f - axis * .25f);
     }
 
     private void StopSwordWave()
@@ -226,6 +229,7 @@ public sealed partial class SwordAttack
         landedAt = -1f;
         visualDuration = 0;
         if (shaft != null) shaft.enabled = head.enabled = false;
+        if (dashAura != null) dashAura.enabled = false;
     }
 
     public static float DashDamageFactor(float maxHealth, float distance)
@@ -309,6 +313,7 @@ public sealed partial class SwordAttack
 
     private void LateUpdate()
     {
+        if (dashAura != null) dashAura.enabled = false;
         if (shaft == null) return;
         float t = visualDuration > 0 ? Mathf.Clamp01((Time.time - visualStart) / visualDuration) : 1f;
         shaft.enabled = !shock && (t < 1 || motion != Motion.None);
@@ -335,6 +340,24 @@ public sealed partial class SwordAttack
         Vector3 axis = new Vector3(direction * Mathf.Cos(angle), Mathf.Sin(angle));
         Vector3 side = new Vector3(-axis.y, axis.x);
         Vector3 end = pivot + axis * (hammer ? 1.7f : motion == Motion.Dash ? 2.85f : 1.3f + 1.55f * Mathf.Sin(t * Mathf.PI));
+        if (motion == Motion.Dash)
+        {
+            if (dashAura == null) dashAura = MakeLine("SpearChargeAura");
+            float charge = Mathf.Clamp01(dashChargeTime / Mathf.Max(.01f, spearDashAccelerationTime));
+            Color glow = Color.Lerp(new Color(1f,.55f,.05f,.65f), new Color(1f,.05f,.02f,.9f), charge);
+            dashAura.enabled = true;
+            dashAura.loop = true;
+            dashAura.positionCount = 32;
+            dashAura.startColor = dashAura.endColor = glow;
+            dashAura.widthMultiplier = Mathf.Lerp(.07f,.18f,charge);
+            dashAura.sortingOrder = shaft.sortingOrder - 1;
+            Vector3 middle = (pivot + end) * .5f;
+            for (int i = 0; i < 32; i++)
+            {
+                float phase = i * Mathf.PI * 2f / 32f;
+                dashAura.SetPosition(i, middle + axis * (Mathf.Cos(phase) * 1.85f) + side * (Mathf.Sin(phase) * (.24f + .15f * charge)));
+            }
+        }
         shaft.positionCount = head.positionCount = 2;
         shaft.startColor = new Color(.32f,.2f,.14f);
         shaft.endColor = tint;
