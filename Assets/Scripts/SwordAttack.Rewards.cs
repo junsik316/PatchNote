@@ -9,7 +9,12 @@ public sealed partial class SwordAttack
     private Weapon selected, unlocked;
     public int UnlockedCount => (int)unlocked + 1;
     private Motion motion;
-    private float direction, dashEnd, dashStartX, landedAt = -1f;
+    private float direction, dashStartX, dashSpeed, dashAcceleration, landedAt = -1f;
+    [SerializeField, Min(1f)] private float spearDashSpeedMultiplier = 1.2f;
+    [SerializeField, Min(.01f)] private float spearDashAccelerationTime = 5f;
+    [SerializeField, Min(0)] private int spearDashKillContinues;
+    private int dashContinuesRemaining;
+    public bool AllowsMotionJump => motion == Motion.Dash;
     private float visualStart, visualDuration;
     private bool shock;
     private Weapon visualWeapon;
@@ -47,7 +52,10 @@ public sealed partial class SwordAttack
         if (dash)
         {
             motion = Motion.Dash;
-            dashEnd = Time.time + .32f;
+            float maxSpeed = motor.RunSpeed * spearDashSpeedMultiplier;
+            dashSpeed = Mathf.Clamp(direction * GetComponent<Rigidbody2D>().linearVelocity.x, 0f, maxSpeed);
+            dashAcceleration = (maxSpeed - dashSpeed) / Mathf.Max(.01f, spearDashAccelerationTime);
+            dashContinuesRemaining = spearDashKillContinues;
             dashStartX = bodyCollider.bounds.center.x;
         }
         else if (hammer && !motor.isOnGround)
@@ -67,24 +75,34 @@ public sealed partial class SwordAttack
             body.linearVelocity = new Vector2(v.x * .8f, Mathf.Min(-16f, v.y));
             return true;
         }
-        Strike(false);
-        if (motion != Motion.Dash) return true; // Boss defeat may teleport the player.
-        if (Time.time >= dashEnd)
+        if (Mouse.current == null || !Mouse.current.rightButton.isPressed ||
+            playerInput == null || !playerInput.inputIsActive)
         {
-            motion = Motion.None;
+            CancelWeaponMotion();
             return false;
         }
-        var mat = bodyCollider.sharedMaterial;
-        float friction = mat != null ? Mathf.Clamp01(mat.friction) : .4f;
-        float acceleration = Mathf.Lerp(75f, 38f, friction);
-        float speed = Mathf.MoveTowards(Mathf.Clamp(direction * v.x, 4f, 16f),
-            16f, acceleration * Time.fixedDeltaTime);
-        body.linearVelocity = new Vector2(direction * speed, v.y);
+        Strike(false);
+        if (motion != Motion.Dash) return true;
+        dashSpeed = Mathf.MoveTowards(dashSpeed, motor.RunSpeed * spearDashSpeedMultiplier,
+            dashAcceleration * Time.fixedDeltaTime);
+        body.linearVelocity = new Vector2(direction * dashSpeed, v.y);
         return true;
     }
 
-    private void OnCollisionEnter2D(Collision2D collision) => TrySlam(collision);
-    private void OnCollisionStay2D(Collision2D collision) => TrySlam(collision);
+    private void OnCollisionEnter2D(Collision2D collision) => HandleWeaponCollision(collision);
+    private void OnCollisionStay2D(Collision2D collision) => HandleWeaponCollision(collision);
+
+    private void HandleWeaponCollision(Collision2D collision)
+    {
+        if (motion == Motion.Dash && collision.collider.CompareTag("Ground"))
+            for (int i = 0; i < collision.contactCount; i++)
+                if (collision.GetContact(i).normal.x * direction < -.6f)
+                {
+                    CancelWeaponMotion();
+                    return;
+                }
+        TrySlam(collision);
+    }
 
     private void TrySlam(Collision2D collision)
     {
@@ -139,6 +157,17 @@ public sealed partial class SwordAttack
                 DashDamageFactor(enemy.MaxHealth, Mathf.Abs(origin.x - dashStartX)) : .8f;
             float push = slam ? Mathf.Sign(target.bounds.center.x - origin.x) : direction;
             enemy.TakeDamage(Mathf.Max(0, power) * factor);
+            if (dash)
+            {
+                if (motion != Motion.Dash) return;
+                if (enemy.IsDead && dashContinuesRemaining > 0)
+                {
+                    dashContinuesRemaining--;
+                    continue;
+                }
+                CancelWeaponMotion();
+                return;
+            }
             if (enemy.IsDead || power <= 0) continue;
             if (!hammer && !dash) enemy.ApplyBleed();
             var controller = enemy.GetComponent<EnemyController>();
@@ -179,8 +208,8 @@ public sealed partial class SwordAttack
     {
         if (shaft == null) return;
         float t = visualDuration > 0 ? Mathf.Clamp01((Time.time - visualStart) / visualDuration) : 1f;
-        shaft.enabled = !shock && (t < 1 || motion == Motion.Slam);
-        head.enabled = t < 1 || motion == Motion.Slam;
+        shaft.enabled = !shock && (t < 1 || motion != Motion.None);
+        head.enabled = t < 1 || motion != Motion.None;
         if (!head.enabled) return;
         Vector3 pivot = bodyCollider.bounds.center;
         bool hammer = visualWeapon == Weapon.Hammer;
@@ -220,7 +249,7 @@ public sealed partial class SwordAttack
     private void OnGUI()
     {
         if (Time.timeScale <= 0) return;
-        string hint = selected == Weapon.Spear ? "LMB Thrust    RMB Dash" :
+        string hint = selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :
             selected == Weapon.Hammer ? "LMB Swing / Air slam" : "LMB Slash";
         string slots = selected == Weapon.Sword ? "[1 Sword]" : "1 Sword";
         if (unlocked != Weapon.Sword) slots += selected == Weapon.Spear ? "   [2 Spear]" : "   2 Spear";
