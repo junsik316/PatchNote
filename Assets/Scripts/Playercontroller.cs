@@ -30,6 +30,8 @@ public class Playercontroller : MonoBehaviour
     private readonly RaycastHit2D[] ledgeHits = new RaycastHit2D[16];
     private readonly Collider2D[] overlapHits = new Collider2D[16];
     private ContactFilter2D groundFilter;
+    private readonly RaycastHit2D[] enemyMoveHits = new RaycastHit2D[32];
+    private ContactFilter2D enemyMoveFilter = new ContactFilter2D { useTriggers = false };
 
     [Header("Movement")]
     public float speed = 5f; // Runtime value, kept for existing Inspector data.
@@ -124,6 +126,8 @@ public class Playercontroller : MonoBehaviour
 
         speed = physicsEffects.MoveSpeed * (isRunning ? runMultiplier : 1f);
         float targetX = Mathf.Clamp(moveVector.x, -1f, 1f) * speed;
+
+        if (HasEnemyInMoveDirection(targetX)) targetX = 0f;
 
         bool stepped = maxStepHeight > 0f && isOnGround && TryStepOverShortLedge(targetX);
         if (!stepped && HasWallInMoveDirection(targetX))
@@ -244,6 +248,27 @@ public class Playercontroller : MonoBehaviour
 
     // Short ledges only. Requires an actual side hit, a nearby upward-facing
     // ledge surface and unoccupied space at the raised destination.
+    // Ordinary locomotion must not push enemy bodies. Weapon motion and
+    // forced hit reactions are handled before this check.
+    private bool HasEnemyInMoveDirection(float targetX)
+    {
+        if (Mathf.Abs(targetX) < .05f) return false;
+        float dir = Mathf.Sign(targetX);
+        int count = playerCollider.Cast(Vector2.right * dir, enemyMoveFilter,
+            enemyMoveHits, Mathf.Abs(targetX) * Time.fixedDeltaTime + stepSkin);
+        for (int i = 0; i < count; i++)
+        {
+            var hit = enemyMoveHits[i];
+            if (hit.collider == null || hit.collider.isTrigger) continue;
+            var enemy = hit.collider.GetComponentInParent<EnemyLife>();
+            if (enemy != null && !enemy.IsDead &&
+                (hit.normal.x * dir < -.5f ||
+                 (hit.distance <= stepSkin && (hit.collider.bounds.center.x - playerCollider.bounds.center.x) * dir > 0f)))
+                return true;
+        }
+        return false;
+    }
+
     private bool HasWallInMoveDirection(float targetX)
     {
         if (Mathf.Abs(targetX) < .05f) return false;
