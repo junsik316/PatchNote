@@ -30,6 +30,7 @@ public sealed class SkirmisherController : EnemyController
     private Flight flight;
     private bool windingUp, retreatQueued, hitPlayer;
     private float fireAt, launchAt, lockedDirection, lockedDistance, readyAt;
+    private float lockedUpSpeed;
     private LineRenderer warning;
     private Material warningMaterial;
 
@@ -66,7 +67,7 @@ public sealed class SkirmisherController : EnemyController
     {
         if (player == null || bodyCollider == null) return;
         Vector2 delta = (Vector2)player.position - (Vector2)bodyCollider.bounds.center;
-        if (Mathf.Abs(delta.y) <= 1.6f && Mathf.Abs(delta.x) <= LaunchMax)
+        if (delta.magnitude <= LaunchMax)
         {
             TryAttack();
             return;
@@ -102,33 +103,28 @@ public sealed class SkirmisherController : EnemyController
         Vector2 delta = (Vector2)player.position - (Vector2)bodyCollider.bounds.center;
         float distance = Mathf.Abs(delta.x);
         float toward = delta.x < 0f ? -1f : 1f;
-        if (Mathf.Abs(delta.y) > 1.6f)
-        {
-            if (distance > 0.05f) TryWalk(toward);
-            else StopMoving();
-            return;
-        }
-        if (distance > LaunchMax)
+        if (delta.magnitude > LaunchMax)
         {
             TryWalk(toward);
             return;
         }
         // Keep backing away even during cooldown. On a short platform,
         // a blocked retreat permits a shorter, still safety-checked leap.
-        if (distance < LaunchMin && TryWalk(-toward)) return;
+        if (Mathf.Abs(delta.y) < 1.6f && distance < LaunchMin && TryWalk(-toward)) return;
         StopMoving();
         if (Time.time < nextAttackTime || Time.time < readyAt) return;
         lockedDirection = toward;
         lockedDistance = Mathf.Clamp(distance, 0.7f, leapDistance);
-        if (!TryPlanVoluntaryJump(lockedDirection, lockedDistance, leapUpSpeed,
-            out _, out Vector2 landing))
+        lockedUpSpeed = leapUpSpeed;
+        if (!TryPlanVoluntaryJump(lockedDirection, lockedDistance, lockedUpSpeed,
+            out Vector2 plannedImpulse, out Vector2 landing))
         {
             nextAttackTime = Time.time + 0.25f;
             TryAdjustLaunchPosition(toward, distance);
             return;
         }
         // Do not wind up for a jump that cannot get reasonably close.
-        if (Mathf.Abs(landing.x - player.position.x) > contactRange + bodyCollider.bounds.extents.x + 0.6f)
+        if (!TrajectoryNearPlayer(plannedImpulse))
         { nextAttackTime = Time.time + 0.25f; TryAdjustLaunchPosition(toward, distance); return; }
         BeginWindupPoise(leapPoiseDamageMultiplier);
         windingUp = true;
@@ -140,6 +136,20 @@ public sealed class SkirmisherController : EnemyController
             warning.startColor = warning.endColor = new Color(1f, 0.55f, 0.15f, 0.9f);
             warning.enabled = true;
         }
+    }
+
+    private bool TrajectoryNearPlayer(Vector2 impulse)
+    {
+        if (!TryPredictImpulseLanding(impulse, out _, out float duration)) return false;
+        Bounds b = bodyCollider.bounds;
+        Vector2 target = player.position;
+        for (float t = 0f; t <= duration; t += Mathf.Max(.01f, Time.fixedDeltaTime))
+        {
+            Vector2 delta = target - ((Vector2)b.center + PredictImpulseDisplacement(impulse, t));
+            if (Mathf.Abs(delta.x) <= b.extents.x + contactRange &&
+                Mathf.Abs(delta.y) <= b.extents.y + contactRange) return true;
+        }
+        return false;
     }
 
     private void TryAdjustLaunchPosition(float toward, float distance)
@@ -176,7 +186,7 @@ public sealed class SkirmisherController : EnemyController
         if (warning != null) warning.enabled = false;
         nextAttackTime = Time.time + attackInterval;
         // Terrain or physics may have changed since the warning began.
-        if (!TryPlanVoluntaryJump(lockedDirection, lockedDistance, leapUpSpeed,
+        if (!TryPlanVoluntaryJump(lockedDirection, lockedDistance, lockedUpSpeed,
             out Vector2 impulse, out _))
         { ResetWindupPoise(); readyAt = Time.time + retreatRecovery; return true; }
         hitPlayer = false;
