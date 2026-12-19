@@ -10,6 +10,14 @@ public sealed partial class SwordAttack
     private Weapon selected, unlocked;
     public int UnlockedCount => (int)unlocked + 1;
     private Motion motion;
+    [Header("Charged sword wave")]
+    [SerializeField, Min(.1f)] private float swordWaveChargeTime = 5f;
+    [SerializeField, Min(0f)] private float swordWaveDamage = 15f;
+    [SerializeField, Min(.1f)] private float swordWaveRange = 10f;
+    [SerializeField, Min(.1f)] private float swordWaveSpeed = 14f;
+    private float swordWaveReadyAt;
+    private Coroutine swordWaveRoutine;
+    private LineRenderer swordWaveVisual;
     private float direction, dashStartX, dashSpeed, dashAcceleration, landedAt = -1f;
     [SerializeField, Min(1f)] private float spearDashSpeedMultiplier = 1.2f;
     [SerializeField, Min(.01f)] private float spearDashAccelerationTime = 5f;
@@ -42,9 +50,67 @@ public sealed partial class SwordAttack
             if (keys.digit2Key.wasPressedThisFrame && unlocked != Weapon.Sword) selected = Weapon.Spear;
             if (keys.digit3Key.wasPressedThisFrame && unlocked == Weapon.Hammer) selected = Weapon.Hammer;
         }
+        if (selected == Weapon.Sword && Mouse.current != null &&
+            Mouse.current.rightButton.wasPressedThisFrame && Time.time >= swordWaveReadyAt &&
+            swordWaveRoutine == null)
+        {
+            swordWaveReadyAt = Time.time + swordWaveChargeTime;
+            swordWaveRoutine = StartCoroutine(FlySwordWave());
+        }
         if (selected == Weapon.Spear && Mouse.current != null &&
             Mouse.current.rightButton.wasPressedThisFrame && Time.time >= nextAttackTime)
             BeginRewardAttack(true);
+    }
+
+    private System.Collections.IEnumerator FlySwordWave()
+    {
+        Vector2 pos = bodyCollider.bounds.center;
+        Vector2 axis = Vector2.right * facing;
+        float remaining = swordWaveRange;
+        if (slashMaterial != null && swordWaveVisual == null)
+        {
+            swordWaveVisual = MakeLine("ChargedSwordWave");
+            swordWaveVisual.positionCount = 3;
+            swordWaveVisual.widthMultiplier = .13f;
+            swordWaveVisual.startColor = swordWaveVisual.endColor = new Color(.4f, .9f, 1f);
+        }
+        while (remaining > 0f)
+        {
+            yield return new WaitForFixedUpdate();
+            float step = Mathf.Min(remaining, swordWaveSpeed * Time.fixedDeltaTime);
+            var hits = Physics2D.BoxCastAll(pos, new Vector2(.3f, 1.25f), 0f, axis, step);
+            System.Array.Sort(hits, (a,b) => a.distance.CompareTo(b.distance));
+            bool stopped = false;
+            foreach (var hit in hits)
+            {
+                if (hit.collider == null || hit.collider.isTrigger) continue;
+                if (hit.collider.CompareTag("Ground")) { stopped = true; break; }
+                var enemy = hit.collider.GetComponentInParent<EnemyLife>();
+                if (enemy == null || enemy.IsDead) continue;
+                enemy.TakeDamage(swordWaveDamage);
+                stopped = true;
+                break;
+            }
+            if (stopped) break;
+            pos += axis * step;
+            remaining -= step;
+            if (swordWaveVisual != null)
+            {
+                swordWaveVisual.enabled = true;
+                swordWaveVisual.SetPosition(0, pos + Vector2.up * .65f - axis * .25f);
+                swordWaveVisual.SetPosition(1, pos + axis * .15f);
+                swordWaveVisual.SetPosition(2, pos - Vector2.up * .65f - axis * .25f);
+            }
+        }
+        if (swordWaveVisual != null) swordWaveVisual.enabled = false;
+        swordWaveRoutine = null;
+    }
+
+    private void StopSwordWave()
+    {
+        if (swordWaveRoutine != null) StopCoroutine(swordWaveRoutine);
+        swordWaveRoutine = null;
+        if (swordWaveVisual != null) swordWaveVisual.enabled = false;
     }
 
     private void BeginRewardAttack(bool dash)
@@ -287,7 +353,7 @@ public sealed partial class SwordAttack
     {
         if (Time.timeScale <= 0) return;
         string hint = selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :
-            selected == Weapon.Hammer ? "LMB Swing / Air slam" : "LMB Slash";
+            selected == Weapon.Hammer ? "LMB Swing / Air slam" : (Time.time >= swordWaveReadyAt ? "LMB Slash / RMB Wave READY" : $"LMB Slash / Wave {swordWaveReadyAt - Time.time:F1}s");
         string slots = selected == Weapon.Sword ? "[1 Sword]" : "1 Sword";
         if (unlocked != Weapon.Sword) slots += selected == Weapon.Spear ? "   [2 Spear]" : "   2 Spear";
         if (unlocked == Weapon.Hammer) slots += selected == Weapon.Hammer ? "   [3 Hammer]" : "   3 Hammer";
