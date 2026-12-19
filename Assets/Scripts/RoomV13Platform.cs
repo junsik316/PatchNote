@@ -1,0 +1,161 @@
+using System;
+using System.Collections.Generic;
+
+// Quarter units are only used for Y. Columns and protected landing widths stay integral.
+public sealed class V13HeightGroup
+{
+    public int Start, Width, BaseQ, PadStart, PadWidth;
+}
+
+public enum V13PlatformKind { Center, Growth, Terminal, Port, Bridge }
+
+public sealed class V13Platform
+{
+    public int X, YQ, BottomQ;
+    public int[] TopQ;
+    public V13PlatformKind Kind;
+    public double CombatShare;
+    public readonly List<V13HeightGroup> Groups=new List<V13HeightGroup>();
+    public int Width => TopQ.Length;
+    public int End => X+Width;
+    public double Top(int column) => (YQ+TopQ[column])*.25;
+    public V13Box Pad(int group)
+    {
+        var g=Groups[group];
+        double y=(YQ+g.BaseQ)*.25;
+        return new V13Box(X+g.PadStart,(YQ+BottomQ)*.25,X+g.PadStart+g.PadWidth,y);
+    }
+
+    public V13Box Edge(int side) => Pad(side<0 ? 0 : Groups.Count-1);
+
+    // Full solid columns, coalesced across equal heights. Every consumer,
+    // including the Unity collider builder, sees the same quarter-height outline.
+    public void AddSolids(List<V13Box> output)
+    {
+        int start=0;
+        for(int i=1;i<=Width;i++)
+        {
+            if(i<Width && TopQ[start]==TopQ[i]) continue;
+            output.Add(new V13Box(X+start,(YQ+BottomQ)*.25,X+i,Top(start)));
+            start=i;
+        }
+    }
+
+    public static V13Platform Flat(V13PlatformKind kind,int width,int x=0,int yQ=0)
+    {
+        var p=new V13Platform{Kind=kind,X=x,YQ=yQ,TopQ=new int[width],BottomQ=kind==V13PlatformKind.Bridge ? -4 : -8};
+        p.Groups.Add(new V13HeightGroup{Width=width,PadWidth=width});
+        return p;
+    }
+}
+
+[Serializable]
+public sealed class V13TerrainPolicy
+{
+    public int CenterMin=40, CenterMax=60, MaxGroups=4, MaxGrowth=32, Candidates=16;
+    public double EasyChance=.40, BoostPerPoint=.15, DecayPerBudget=.01, HorizontalPower=3;
+    public double MinJumpCost=.15, MicroChance=.4, Roughness=.5, VerticalBias=0;
+    public int BridgeMin=3, BridgeMax=7;
+    public double PortJumpChance=.35, PortBudgetFraction=.2;
+
+    public void Validate()
+    {
+        if(CenterMin<1 || CenterMax<CenterMin || CenterMax>512 || MaxGroups<1 || MaxGroups>16 ||
+           MaxGrowth<1 || MaxGrowth>256 || Candidates<1 || Candidates>128 ||
+           BridgeMin<1 || BridgeMax<BridgeMin || BridgeMax>128 ||
+           !(PortJumpChance>=0 && PortJumpChance<=1 && PortBudgetFraction>=0 && PortBudgetFraction<=1 &&
+             EasyChance>=0 && EasyChance<=1 && BoostPerPoint>=0 && BoostPerPoint<=1 &&
+             DecayPerBudget>=0 && DecayPerBudget<=1 && HorizontalPower>=1 && HorizontalPower<=8 &&
+             MinJumpCost>0 && MinJumpCost<=2 && MicroChance>=0 && MicroChance<=1 &&
+             Roughness>=0 && Roughness<=1 && Math.Abs(VerticalBias)<=1))
+            throw new ArgumentException("Invalid V13 terrain policy.");
+    }
+
+    // A free connector never consumes a recovery step. Probability belongs to a path.
+    public double NextChance(double current,double actual,double initial)
+    {
+        if(actual<=0) return current;
+        double floor=EasyChance+BoostPerPoint*Math.Max(0,actual-2);
+        return Math.Min(1,Math.Max(floor,current-initial*DecayPerBudget));
+    }
+
+    // Two continuous uniform bands. Truncate and renormalize their mass at the remaining cap.
+    public double SampleCost(SeededRandom random,double easy,double remaining)
+    {
+        double end=Math.Min(5,remaining);
+        if(end<=MinJumpCost) return Math.Max(0,end);
+        double low=easy*(Math.Min(2,end)-MinJumpCost)/(2-MinJumpCost);
+        double high=(1-easy)*Math.Max(0,end-2)/3;
+        bool lower=end<=2 || random.NextDouble()*(low+high)<low;
+        double a=lower ? MinJumpCost : 2;
+        return a+random.NextDouble()*((lower ? Math.Min(2,end) : end)-a);
+    }
+}
+
+public static class RoomV13Platform
+{
+    // Bands apply to the player's safe SINGLE jump, independent of the inter-platform budget.
+    static int StepQ(SeededRandom random,double rise,double roughness)
+    {
+        double r=random.NextDouble();
+        double lo=r<.6-.45*roughness ? .20 : r<.95-.45*roughness ? .50 : .80;
+        int cap=(int)Math.Floor(4*rise);
+        int min=(int)Math.Ceiling(4*rise*lo);
+        int max=Math.Min(cap,(int)Math.Floor(4*rise*(lo+.1)+1e-8));
+        return min<=max ? random.Next(min,max+1) : Math.Min(cap,(int)Math.Round(4*rise*(lo+.05)));
+    }
+
+    public static V13Platform Make(int seed,bool center,V13Motion body,V13TerrainPolicy policy,double roughness)
+    {
+        var rng=new SeededRandom(seed);
+        int pad=body.Pad;
+        int width=center ? rng.Next(policy.CenterMin,policy.CenterMax+1) : 0;
+        if(center && width<pad) throw new ArgumentException("Center cannot fit the landing pad.");
+        int count=center ? Math.Min(width/pad,rng.Next(5,9)) : rng.Next(1,policy.MaxGroups+1);
+        var sizes=new int[count];
+        for(int i=0;i<count;i++)
+        {
+            sizes[i]=center ? pad : rng.Next(pad,pad*2+1);
+            if(!center) width+=sizes[i];
+        }
+        if(center)
+            for(int i=count*pad;i<width;i++) sizes[rng.Next(count)]++;
+        var p=new V13Platform{Kind=center ? V13PlatformKind.Center : V13PlatformKind.Growth,TopQ=new int[width]};
+        int start=0,y=0,minY=0,maxY=0;
+        int envelope=(int)Math.Ceiling(6*body.SingleRise);
+        var surfaceRng=new SeededRandom(SeedUtility.Derive(seed,SeedDomain.NodeTerrainType));
+        for(int i=0;i<count;i++)
+        {
+            if(i!=0)
+            {
+                int step=StepQ(rng,body.SingleRise,roughness);
+                if(rng.NextDouble()>.5+.25*policy.VerticalBias) step=-step;
+                if(Math.Max(maxY,y+step)-Math.Min(minY,y+step)>envelope) step=-step;
+                y+=step;
+                minY=Math.Min(minY,y); maxY=Math.Max(maxY,y);
+            }
+            int n=sizes[i];
+            // The outside pads must reach their respective edges. A one-group
+            // platform can serve both directions on the same flat surface.
+            int protectedWidth=count==1 ? n : pad;
+            int offset=i==0 ? 0 : i==count-1 ? n-pad : rng.Next(n-pad+1);
+            var group=new V13HeightGroup{Width=n,Start=start,BaseQ=y,PadStart=start+offset,PadWidth=protectedWidth};
+            p.Groups.Add(group);
+            for(int k=0;k<n;k++) p.TopQ[start+k]=y;
+            if(body.MaxStep>=.25 && policy.MicroChance>0)
+            {
+                int delta=0;
+                for(int k=1;k<n-1;k++)
+                {
+                    if(k>=offset && k<offset+protectedWidth){delta=0;continue;}
+                    if(surfaceRng.NextDouble()<policy.MicroChance)
+                        delta=Math.Max(-1,Math.Min(1,delta+(surfaceRng.Next(2)==0 ? -1 : 1)));
+                    p.TopQ[start+k]+=delta;
+                }
+            }
+            start+=n;
+        }
+        p.BottomQ=minY-9;
+        return p;
+    }
+}

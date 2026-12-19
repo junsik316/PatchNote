@@ -372,12 +372,36 @@ public class MapManager : MonoBehaviour
         try
         {
             if(!roomMaker.TryShowV12Preview(node,fields,out var result,out var spawn,out var offset,out failure,topologyOverride))return false;
-            if(!IsV12PreviewActive)v12OriginalRoom=currentNode;
-            IsV12PreviewActive=true;V12PreviewResult=result;V12PreviewOffset=offset;
-            isStageChecking=false;
-            if(enemySpawner!=null)enemySpawner.ClearEnemies();
-            currentNode=node;
-            player.TeleportForRoomTransition(spawn);Physics2D.SyncTransforms();
+            EnterTerrainPreview(node,player,spawn);
+            V12PreviewResult=result;V12PreviewOffset=offset;
+            return true;
+        }
+        finally{isTransitioning=false;}
+    }
+
+    // Share the original-room guard and restore path across preview versions.
+    private void EnterTerrainPreview(MapTree.Node node,Playercontroller player,Vector3 spawn)
+    {
+        if(!IsV12PreviewActive)v12OriginalRoom=currentNode;
+        IsV12PreviewActive=true;V12PreviewResult=null;V12PreviewOffset=Vector2Int.zero;
+        isStageChecking=false;
+        if(enemySpawner!=null)enemySpawner.ClearEnemies();
+        currentNode=node;
+        player.TeleportForRoomTransition(spawn);
+        Physics2D.SyncTransforms();
+    }
+
+    public bool ShowV13Preview(MapTree.Node node,RoomV13TerrainRoute path,out string failure)
+    {
+        var player=GetRegisteredPlayer();
+        if(!Application.isPlaying || player==null || roomMaker==null || node==null ||
+           node.type==MapTree.NodeType.boss || !mapNodes.Contains(node) || isTransitioning)
+        {failure="Select a non-boss room in Play Mode.";return false;}
+        isTransitioning=true;
+        try
+        {
+            if(!roomMaker.TryShowV13Preview(node,path,out var spawn,out failure))return false;
+            EnterTerrainPreview(node,player,spawn);
             return true;
         }
         finally{isTransitioning=false;}

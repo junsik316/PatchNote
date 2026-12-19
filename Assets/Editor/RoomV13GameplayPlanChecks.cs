@@ -9,7 +9,7 @@ using UnityEngine;
 public static class RoomV13GameplayPlanChecks
 {
     // Diagnostic fixtures only. Not production defaults.
-    static RoomV13RoomBudgetPolicy Policy(double c,double m,double density)=>new RoomV13RoomBudgetPolicy{
+    internal static RoomV13RoomBudgetPolicy Policy(double c,double m,double density)=>new RoomV13RoomBudgetPolicy{
         Distribution=new RoomV13BudgetProfile{
             CombatConcentration=2,MovementSuppression=2,HubDegreeThreshold=3,
             CombatReference=100,MovementReference=100,HubMovementLimit=5,
@@ -134,7 +134,7 @@ public static class RoomV13GameplayPlanChecks
     }
 
     // Experimental policies only; production balance is caller-owned.
-    static RoomV13CompositionPolicy CompositionPolicy(int fixture)
+    internal static RoomV13CompositionPolicy CompositionPolicy(int fixture)
     {
         return new RoomV13CompositionPolicy{
             MinBonus=fixture==2?2:fixture==3?1:0,
@@ -264,7 +264,7 @@ public static class RoomV13GameplayPlanChecks
     }
 
     // V13.7 experimental route lengths (Area counts, not meters).
-    static RoomV12RouteLengthPolicy RoutePolicy(int fixture)
+    internal static RoomV12RouteLengthPolicy RoutePolicy(int fixture)
     {
         double[] main={2,2,2.8,2,1},radial={1.6,2,2.6,2.4,1},
             branch={1.6,2,2.6,2.4,1},connector={2,2,3,2,1},cycle={2,2,2.8,2,1};

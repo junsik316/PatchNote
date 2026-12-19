@@ -2378,6 +2378,9 @@ public partial class RoomMaker : MonoBehaviour
 
     private void OnDestroy()
     {
+#if UNITY_EDITOR
+        ClearV13Preview();
+#endif
         if(runtimeWoodBridgeTile!=null)Destroy(runtimeWoodBridgeTile);
         if(runtimeWoodBridgeSprite!=null)Destroy(runtimeWoodBridgeSprite);
         if(runtimeWoodBridgeTexture!=null)Destroy(runtimeWoodBridgeTexture);
@@ -2391,6 +2394,9 @@ public partial class RoomMaker : MonoBehaviour
 
     private void ClearPreviousRoom()
     {
+#if UNITY_EDITOR
+        ClearV13Preview();
+#endif
         if (structurePreview != null) structurePreview.ClearAllTiles();
         tilemap.ClearAllTiles();
         foreach (GameObject door in spawnedDoors)

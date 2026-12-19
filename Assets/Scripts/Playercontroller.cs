@@ -41,6 +41,8 @@ public class Playercontroller : MonoBehaviour
     [SerializeField, Min(0f)] private float coyoteTime = 0.09f;
     [SerializeField, Min(0f)] private float jumpBufferTime = 0.10f;
 
+    public float MaxStepHeight => maxStepHeight;
+
     [Header("Short ledge assist")]
     [SerializeField, Range(0f, 0.5f)] private float maxStepHeight = 0.35f;
     [SerializeField, Min(0.005f)] private float stepSkin = 0.025f;
