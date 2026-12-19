@@ -7,11 +7,18 @@ public sealed class RoomV13Grid
 {
     public int Outside {get; private set;}
     public readonly int Columns,Rows,Pitch,PlatformCount;
-    public readonly double Left,Bottom;
+    public readonly double Left,Bottom,RowHeight;
     public double Right=>Left+Columns*Pitch;
-    public double Top=>Bottom+Rows*Pitch;
+    public double Top=>Bottom+Rows*RowHeight;
     readonly int[] load;
     readonly double capacity;
+
+    internal RoomV13Grid(RoomV13Reservation plan,int pitch,double height,int count)
+    {
+        Columns=plan.Width;Rows=plan.Height;Pitch=pitch;PlatformCount=count;
+        Left=-pitch*.5;RowHeight=height;Bottom=-height*.5;capacity=6;
+        load=new int[Columns*Rows];
+    }
 
     public RoomV13Grid(IEnumerable<V13PlacedArea> areas,V13TerrainPolicy policy)
     {
@@ -22,13 +29,13 @@ public sealed class RoomV13Grid
         Rows=(int)Math.Ceiling((double)cells/Columns);
         Pitch=Math.Max(4,(int)Math.Ceiling(policy.AreaSide/Math.Sqrt(policy.FillCells)));
         Left=-Columns*Pitch*.5;
-        Bottom=-Rows*Pitch*.5;
+        RowHeight=Pitch;Bottom=-Rows*Pitch*.5;
         load=new int[Columns*Rows];
     }
 
     public int Index(double x,double y)
     {
-        int col=(int)Math.Floor((x-Left)/Pitch),row=(int)Math.Floor((y-Bottom)/Pitch);
+        int col=(int)Math.Floor((x-Left)/Pitch),row=(int)Math.Floor((y-Bottom)/RowHeight);
         return col<0 || row<0 || col>=Columns || row>=Rows ? -1 : row*Columns+col;
     }
 

@@ -13,7 +13,7 @@ public sealed class RoomV13TerrainPreview : EditorWindow
     RoomV13TerrainRoute shown;
     string message="";
     double singleApex;
-    bool showGrid,showFlights, singlePath,showAreas=true;
+    bool showGrid=true,showFlights, singlePath,showAreas=true;
 
     Bounds AreaBounds(V13PlacedArea area)
     {
@@ -37,10 +37,10 @@ public sealed class RoomV13TerrainPreview : EditorWindow
             for(int col=0;col<grid.Columns;col++)
             {
                 var pos=source.V13PreviewOrigin+new Vector3((float)(grid.Left+(col+.5)*grid.Pitch),
-                    (float)(grid.Bottom+(row+.5)*grid.Pitch),0);
+                    (float)(grid.Bottom+(row+.5)*grid.RowHeight),0);
                 int count=grid.Count(col,row);
                 Handles.color=count==0 ? new Color(.6f,.7f,.8f,.3f) : new Color(.25f,.85f,1,.7f);
-                Handles.DrawWireCube(pos,new Vector3(grid.Pitch,grid.Pitch,0));
+                Handles.DrawWireCube(pos,new Vector3(grid.Pitch,(float)grid.RowHeight,0));
                 if(count>0) Handles.Label(pos,count.ToString(),EditorStyles.helpBox);
             }
             Handles.color=old;
@@ -195,12 +195,15 @@ public sealed class RoomV13TerrainPreview : EditorWindow
                 $"Whole room · {routes.Count} routes · {plan.Graph.Nodes.Count} nodes · {plan.Graph.Edges.Count} edges. ")+
                 "Area colors by ID, gray terminals, green port outlines in Scene, orange bridges. No enemies or live doors.",MessageType.Info);
             showAreas=EditorGUILayout.Toggle("Area bounds and IDs",showAreas);
-            showGrid=EditorGUILayout.Toggle("Scene density grid",showGrid);
+            showGrid=EditorGUILayout.Toggle("Reserved room cells",showGrid);
             showFlights=EditorGUILayout.Toggle("Scene flight envelopes",showFlights);
             if(GUI.changed) SceneView.RepaintAll();
             using var fields=new SerializedObject(this);
             fields.Update();
-            EditorGUILayout.PropertyField(fields.FindProperty("tuning"),true);
+            var settings=fields.FindProperty("tuning");
+            foreach(string key in new[]{"RouteOccupancy","RoomAspect","SpaceUnits","JumpFraction",
+                "DifficultyReference","MicroChance","HorizontalPower"})
+                EditorGUILayout.PropertyField(settings.FindPropertyRelative(key));
             fields.ApplyModifiedProperties();
             if(GUILayout.Button(singlePath ? "Generate and play path" : "Generate and play room"))
             {
@@ -246,9 +249,9 @@ public sealed class RoomV13TerrainPreview : EditorWindow
                 if(!placed.Terminal)
                 {
                     var core=a.CoreBounds();
-                    EditorGUILayout.LabelField($"Difficulty {a.Difficulty:P0} · occupied cells {a.Filled}/9");
+                    EditorGUILayout.LabelField($"Difficulty {a.Difficulty:P0} · core platforms {a.Filled}");
                     EditorGUILayout.LabelField($"Core {core.Right-core.Left:F1} × {core.Top-core.Bottom:F2} · target {a.Side} × {a.Side}");
-                    EditorGUILayout.LabelField($"Safe landing cells {a.SafeCells} / {a.ReachCells} · approaches rechecked {a.Rechecked}");
+
                 }
                 double heightGap=a.PortHeightGap();
                 if(heightGap>singleApex)
@@ -257,15 +260,15 @@ public sealed class RoomV13TerrainPreview : EditorWindow
                 {
                     if(link.Cost<=0) continue;
                     var f=link.Forward;
-                    string cost=link.SafeCost>0 ? $"min {link.MinimumCost:F2} / safe {link.SafeCost:F2}" : $"effort {link.Cost:F2}";
+                    string cost=link.SafeCost>0 ? $"window {f.Window:F2}s · effort {f.Precision:F2}" : "free port";
                     EditorGUILayout.LabelField($"  {link.From} → {link.To}   {cost}   M {link.Debit:F3}");
                     EditorGUILayout.LabelField($"  Takeoff {f.TakeoffAfter:F2}s   horizontal delay {f.HorizontalDelay:F2}s   second {f.SecondAt:F2}s");
                 }
             }
-            EditorGUILayout.LabelField(shown.Packed ? "Packed fallback" : "Port search",EditorStyles.boldLabel);
+            EditorGUILayout.LabelField(shown.Packed ? "Packed fallback" : "Reserved route",EditorStyles.boldLabel);
             foreach(var c in shown.Crossings)
             {
-                string kind=c.Bridge!=null ? "Bridge" : c.Walk ? "Walk" : c.Support ? "Shelf" : "Jump";
+                string kind=c.Bridge!=null ? "Bridge" : c.GoalX==0 ? "Vertical" : $"Diagonal {c.Score:P0}";
                 EditorGUILayout.LabelField($"{c.FromNode} → {c.ToNode}  {kind}   effort {c.Cost:F2}   M {c.Debit:F3}");
             }
         }

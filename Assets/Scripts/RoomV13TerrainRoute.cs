@@ -64,57 +64,30 @@ public sealed class RoomV13TerrainRoute
 
     public static RoomV13TerrainRoute Build(RoomV13CompositionResult room,IReadOnlyList<int> ids,
         V13Motion body,V13TerrainPolicy policy)
-        => BuildStrip(room,ids,body,policy,-1,-1,null);
+        => RoomV13TerrainRoom.Build(room,body,policy).SelectPath(ids);
 
-    internal static RoomV13TerrainRoute BuildStrip(RoomV13CompositionResult room,IReadOnlyList<int> ids,
-        V13Motion body,V13TerrainPolicy policy,int left,int right,IReadOnlyDictionary<int,double> junctions)
+    public RoomV13TerrainRoute SelectPath(IReadOnlyList<int> ids)
     {
-        if(room==null || room.Graph==null || room.AuthoredBoss)
-            throw new ArgumentException("A generated non-boss room is required.");
-        if(ids==null || ids.Count==0) throw new ArgumentException("Empty path.");
-        var growth=new RoomV13AreaGrowth(body,policy);
-
-        var route=new RoomV13TerrainRoute();
-        var search=new RoomV13PortSearch(route,body,policy,room.Graph.Topology!=RoomTopologyType.Ring &&
-            room.Graph.Topology!=RoomTopologyType.ChordedRing);
+        if(ids==null || ids.Count==0) throw new ArgumentException("Empty path");
+        var path=new RoomV13TerrainRoute();
         var seen=new HashSet<int>();
         for(int i=0;i<ids.Count;i++)
         {
-            int id=ids[i], prev=i==0 ? left : ids[i-1], next=i+1<ids.Count ? ids[i+1] : right;
-            if(!seen.Add(id)) throw new ArgumentException("A module cannot be placed twice.");
-            double cost=0;
-            bool hub=junctions!=null && junctions.TryGetValue(id,out cost);
-            var current=new V13PlacedArea{Area=growth.Generate(room,id,prev,next,hub,cost)};
-            if(i>0)
-            {
-                var source=route.Areas[i-1];
-                var rng=new SeededRandom(SeedUtility.Edge(room.Graph.Seed,prev,id));
-                if(!search.Place(source,current,1,rng.NextDouble()*1.4-.7,true))
-                    route.Attach(source,current,policy);
-            }
-            route.Areas.Add(current);
-            foreach(var box in current.Area.Solids) route.Solids.Add(current.World(box));
-            if(id==room.Graph.EntryId) route.EntryIndex=i;
-            if(id==room.Graph.GrowthRootId) route.GrowthRootIndex=i;
+            int id=ids[i];
+            if(!seen.Add(id)) throw new ArgumentException("Repeated path node");
+            var p=Areas[id];
+            if(id==EntryIndex) path.EntryIndex=i;
+            if(id==GrowthRootIndex) path.GrowthRootIndex=i;
+            path.Areas.Add(p);
+            foreach(var box in p.Area.Solids) path.Solids.Add(p.World(box));
+            if(i==0) continue;
+            int prev=ids[i-1];
+            var c=Crossings.Find(e=>e.FromNode==prev && e.ToNode==id || e.FromNode==id && e.ToNode==prev);
+            if(c==null) throw new ArgumentException("Disconnected path");
+            path.Crossings.Add(c);
+            c.Bridge?.AddSolids(path.Solids);
         }
-        if(!route.Clear()) throw new InvalidOperationException("Translation invalidated a protected flight.");
-        return route;
-    }
-
-    void Attach(V13PlacedArea source,V13PlacedArea dest,V13TerrainPolicy policy)
-    {
-        var a=source.Area;
-        var b=dest.Area;
-        var from=source.World(a.PortTo(b.NodeId).Surface);
-        var local=b.PortTo(a.NodeId).Surface;
-        var rng=new SeededRandom(SeedUtility.Edge(a.Seed,a.NodeId,b.NodeId));
-        var crossing=new V13Crossing{FromNode=a.NodeId,ToNode=b.NodeId};
-        int width=rng.Next(policy.BridgeMin,policy.BridgeMax+1);
-        dest.X=(int)(from.Right-local.Left)+width;
-        dest.YQ=(int)(4*(from.Top-local.Top));
-        crossing.Bridge=V13Platform.Flat(V13PlatformKind.Bridge,width,(int)from.Right,(int)(from.Top*4));
-        crossing.Bridge.AddSolids(Solids);
-        Crossings.Add(crossing);
+        return path;
     }
 
     public bool Clear()

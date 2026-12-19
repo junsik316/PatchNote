@@ -19,6 +19,7 @@ public readonly struct V13Box
 
 public sealed class V13Flight
 {
+    public double Window,Precision;
     public double RunStartX, TakeoffAfter, HorizontalDelay, StartX, EndX, StartY, EndY;
     // SecondAt is relative to takeoff. Negative means a single jump.
     public double SecondAt, Duration, LandingSpeed, Cost;
@@ -192,9 +193,9 @@ public sealed class RoomV13Jump
         double dy=to.Top-from.Top,cost=Cost(end-x,dy);
         if(double.IsInfinity(cost)) return false;
         foreach(double second in timings)
-        for(int mode=0;mode<(dy>0 ? 2 : 1);mode++)
+        for(int mode=0;mode<(dy>0 ? 2 : 4);mode++)
         {
-            double delay=mode==0 ? 0 : apex*.55;
+            double delay=mode==0 ? 0 : apex*(mode==1 ? .55 : mode==2 ? 1.48 : 1.29);
             bool pass=true;
             int samples=safe && second>0 ? 3 : 1;
             for(int i=0;i<samples;i++)
@@ -202,7 +203,7 @@ public sealed class RoomV13Jump
                 double at=second+(i==0 ? 0 : i==1 ? -TimingSlack : TimingSlack);
                 double time=Landing(dy,at,out double speed);
                 if(time<=delay || speed>body.SafeLandingSpeed || (second>0 && (at<=0 || at>=time)) ||
-                   Math.Abs(end-x)>body.Speed*body.Safety*(time-delay)+1e-8){pass=false;break;}
+                   Math.Abs(end-x)>body.Speed*(mode>=2 ? 1 : body.Safety)*(time-delay)+1e-8){pass=false;break;}
                 var a=new V13Arc{X=x,Y=from.Top,EndX=end,EndY=to.Top,Second=at,
                     Time=time,Speed=speed,Delay=delay,Cost=cost};
                 double slack=safe ? PositionSlack : 0;
@@ -214,6 +215,45 @@ public sealed class RoomV13Jump
             if(pass) return true;
         }
         return false;
+    }
+
+    // Measure only contiguous successful runs. A gap between two valid
+    // timings is not player tolerance. Position tests hold timing fixed.
+    internal void Measure(V13Flight f,V13Box from,V13Box to,List<V13Box> solids)
+    {
+        bool Pass(double x,double end,double second)
+        {
+            double time=Landing(to.Top-from.Top,second,out double speed);
+            if(time<=f.HorizontalDelay || speed>body.SafeLandingSpeed ||
+                Math.Abs(end-x)>body.Speed*(time-f.HorizontalDelay)*(f.HorizontalDelay>apex ? 1 : body.Safety)) return false;
+            var arc=new V13Arc{X=x,Y=from.Top,EndX=end,EndY=to.Top,Time=time,Second=second,Delay=f.HorizontalDelay};
+            foreach(var box in solids) if(Blocked(arc,box,PositionSlack)) return false;
+            return true;
+        }
+        double timing=0;
+        if(f.SecondAt>0)
+        {
+            int run=0,longest=0;
+            for(int i=1;i<50;i++)
+            {
+                run=Pass(f.StartX,f.EndX,i*.04*apex) ? run+1 : 0;
+                longest=Math.Max(longest,run);
+            }
+            f.Window=Math.Max(0,longest-1)*.04*apex;
+            timing=1-Math.Min(1,f.Window/(1.8*apex));
+        }
+        double Precision(V13Box pad,bool launch)
+        {
+            int run=0,longest=0;
+            double half=body.Half+PositionSlack;
+            for(double x=pad.Left+half;x<=pad.Right-half;x+=.2)
+            {
+                run=Pass(launch ? x : f.StartX,launch ? f.EndX : x,f.SecondAt) ? run+1 : 0;
+                longest=Math.Max(longest,run);
+            }
+            return 1-Math.Min(1,longest*.2/body.Pad);
+        }
+        f.Precision=5*(.45*timing+.25*Precision(from,true)+.20*Precision(to,false)+.10*f.Cost/5);
     }
 
     internal V13Flight Materialize(V13Arc a)
