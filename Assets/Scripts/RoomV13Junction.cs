@@ -36,11 +36,8 @@ internal sealed class RoomV13Junction
     Fork Measure(int gap,int riseQ,double safe)
     {
         double dy=riseQ*.25, distance=gap+2*body.Half;
-        double x=Math.Min(1,distance/safe),y=dy/uy;
-        double share=y/(distance/ux+y),t=asymmetric ? share : 0;
-        double u=Math.Sqrt(y*y+(1-y*y)*x*x);
-        double low=Math.Max(0,.82+.11*t-u),high=Math.Max(0,u-.92-.05*t);
-        double log=Math.Max(Math.Log(.015),-(5+11*t)*low*low-(12+8*t)*high*high);
+        double y=dy/uy,share=y/(distance/ux+y);
+        double log=RoomV13GrowthQuality.Movement(distance,safe,y,ux,asymmetric);
         double fraction=body.Jumps>=2 ? 1 : .6;
         double s=Math.Clamp(2*share-1,0,1);
         double singleReach=Math.Min(body.MaxDistance,body.Speed*body.Safety*

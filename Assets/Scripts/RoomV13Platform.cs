@@ -107,7 +107,7 @@ public static class RoomV13Platform
         return min<=max ? random.Next(min,max+1) : Math.Min(cap,(int)Math.Round(4*rise*(lo+.05)));
     }
 
-    public static V13Platform Make(int seed,bool center,V13Motion body,V13TerrainPolicy policy,double roughness)
+    public static V13Platform Make(int seed,bool center,V13Motion body,V13TerrainPolicy policy,double roughness,bool thin=false)
     {
         var rng=new SeededRandom(seed);
         int pad=body.Pad;
@@ -157,7 +157,8 @@ public static class RoomV13Platform
             }
             start+=n;
         }
-        p.BottomQ=minY-9;
+        // Keep headroom below a vertical branch, as at junction shelves.
+        p.BottomQ=minY-(thin ? 2 : 9);
         return p;
     }
 }

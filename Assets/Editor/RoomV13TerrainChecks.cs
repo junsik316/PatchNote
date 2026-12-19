@@ -168,8 +168,50 @@ public static class RoomV13TerrainChecks
         Require(area.Spent<=area.Movement+1e-8,"M overrun");
     }
 
+    // Interior jump origins are no longer necessarily the outermost pad.
+    static bool OnPad(V13Platform p,double x,double y,V13Motion body)
+    {
+        for(int i=0;i<p.Groups.Count;i++)
+        {
+            var b=p.Pad(i);
+            if(Math.Abs(b.Top-y)<1e-7 && x>=b.Left+body.Half-1e-7 && x<=b.Right-body.Half+1e-7)
+                return true;
+        }
+        return false;
+    }
+
+    sealed class GrowthCoverage
+    {
+        public int Stacked,Turns,Interior;
+        public void Check(V13Area area,V13Motion body)
+        {
+            var parents=new Dictionary<int,V13Link>();
+            foreach(var l in area.Links)
+            {
+                var p=area.Platforms[l.From];var q=area.Platforms[l.To];
+                if(l.From==l.To || q.Kind!=V13PlatformKind.Growth) continue;
+                var f=l.Forward;var r=l.Reverse;
+                Require(OnPad(p,f.StartX,f.StartY,body) && OnPad(q,f.EndX,f.EndY,body) &&
+                    OnPad(q,r.StartX,r.StartY,body) && OnPad(p,r.EndX,r.EndY,body),"Jump missed a pad");
+                int dir=Math.Sign(f.EndX-f.StartX);
+                if(parents.TryGetValue(l.From,out var prev) &&
+                    Math.Sign(prev.Forward.EndX-prev.Forward.StartX)!=dir) Turns++;
+                parents.Add(l.To,l);
+                var edge=p.Edge(dir);
+                if(f.StartX<edge.Left || f.StartX>edge.Right) Interior++;
+                for(int i=0;i<l.To;i++)
+                {
+                    var other=area.Platforms[i];
+                    if(q.X>=other.End || other.X>=q.End) continue;
+                    Stacked++;
+                    break;
+                }
+            }
+        }
+    }
+
     static int CheckWhole(RoomV13CompositionResult room,V13Motion body,V13TerrainPolicy policy,
-        StringBuilder trace,int fixture,int seed,Dictionary<(RoomTopologyType,double),HashSet<(int,int)>> patterns)
+        GrowthCoverage coverage,StringBuilder trace,int fixture,int seed,Dictionary<(RoomTopologyType,double),HashSet<(int,int)>> patterns)
     {
         var result=RoomV13TerrainRoom.Build(room,body,policy);
         var graph=room.Graph;
@@ -216,6 +258,7 @@ public static class RoomV13TerrainChecks
         {
             var a=placed.Area;
             CheckArea(a,room,body,charges[a.NodeId]);
+            coverage.Check(a,body);
             var reachable=new HashSet<int>{0};
             foreach(var link in a.Links)
             {
@@ -268,7 +311,7 @@ public static class RoomV13TerrainChecks
         {
             s.Append(a.X).Append('/').Append(a.YQ).Append('/').Append(a.Area.Spent);
             foreach(var p in a.Area.Platforms)
-                s.Append('|').Append(p.X).Append('/').Append(p.YQ).Append('/').Append(string.Join(",",p.TopQ));
+                s.Append('|').Append(p.BottomQ).Append('/').Append(p.X).Append('/').Append(p.YQ).Append('/').Append(string.Join(",",p.TopQ));
         }
         return s.ToString();
     }
@@ -282,6 +325,7 @@ public static class RoomV13TerrainChecks
         var motion=new V13Motion();
         var policy=new V13TerrainPolicy();
         int rooms=0,forks=0,routes=0,modules=0,bridges=0,jumps=0,limited=0;
+        var coverage=new GrowthCoverage();
         var patterns=new Dictionary<(RoomTopologyType,double),HashSet<(int,int)>>();
         var trace=new StringBuilder("topology,doors,fixture,seed,node,shelf,side,goalDx,goalDy,gap,rise,score,cost,v12Band,movement\n");
         var csv=new StringBuilder("topology,doors,fixture,seed,route,node,role,platforms,ports,combat,movement,spent,remaining,limited,exitCost\n");
@@ -296,7 +340,7 @@ public static class RoomV13TerrainChecks
             {
                 var room=Compose(topology,doors,seed,types[f],f==0);
                 Require(room.Plan.Status==RoomV13PlanStatus.Success,"Fixture failed");
-                forks+=CheckWhole(room,motion,policy,trace,f,seed,patterns);
+                forks+=CheckWhole(room,motion,policy,coverage,trace,f,seed,patterns);
                 rooms++;
                 foreach(var route in room.Graph.Routes)
                 {
@@ -344,6 +388,8 @@ public static class RoomV13TerrainChecks
                 }
             }
         }
+        Require(coverage.Stacked>0 && coverage.Turns>0 && coverage.Interior>0,
+            "Internal growth regressed to outward-only chains");
         Require(jumps>0 && bridges>0,"Port coverage");
         foreach(var type in new[]{RoomTopologyType.Branching,RoomTopologyType.Ring})
         {
@@ -356,7 +402,8 @@ public static class RoomV13TerrainChecks
         File.WriteAllText("Library/PatchNote/v13-forks.csv",trace.ToString());
         File.WriteAllText("Library/PatchNote/v13-terrain.csv",csv.ToString());
         string summary=$"V13.9 terrain passed: {rooms} whole rooms, {forks} forks, {routes} paths, {modules} modules, "+
-            $"{bridges} bridges, {jumps} port jumps, {limited} limited.";
+            $"{bridges} bridges, {jumps} port jumps, {limited} limited. Whole-room growth: "+
+            $"{coverage.Stacked} stacked, {coverage.Turns} turns, {coverage.Interior} interior launches.";
 #if UNITY_EDITOR
         UnityEngine.Debug.Log(summary);
 #else
