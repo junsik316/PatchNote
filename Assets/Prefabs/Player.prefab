@@ -306,8 +306,8 @@ MonoBehaviour:
     m_Bits: 4294967295
   minGroundNormalY: 0.65
   groundProbeDistance: 0.09
-  coyoteTime: 0.09
-  jumpBufferTime: 0.1
+  coyoteTime: 0.12
+  jumpBufferTime: 0.15
   maxStepHeight: 0.35
   stepSkin: 0.025
   isOnGround: 1
@@ -346,7 +346,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::IDamagable
   health: 100
-  invulnerabilityDuration: 0.2
+  invulnerabilityDuration: 0.8
 --- !u!114 &6100432251839877241
 MonoBehaviour:
   m_ObjectHideFlags: 0
