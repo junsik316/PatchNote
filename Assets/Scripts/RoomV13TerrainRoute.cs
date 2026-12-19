@@ -16,8 +16,8 @@ public sealed class V13Crossing
     public double Cost => Bridge!=null ? 0 : Math.Max(Forward.Cost,Reverse.Cost);
 }
 
-// An open physical path through graph edges. Other ports remain available for
-// the room placer. A closed logical route may be inspected with any seam.
+// Physical room or isolated path. Crossings reference logical node IDs,
+// never positions in Areas (a hub can be reached from several directions).
 public sealed class RoomV13TerrainRoute
 {
     public readonly List<V13PlacedArea> Areas=new List<V13PlacedArea>();
@@ -27,6 +27,10 @@ public sealed class RoomV13TerrainRoute
 
     public static RoomV13TerrainRoute Build(RoomV13CompositionResult room,IReadOnlyList<int> ids,
         V13Motion body,V13TerrainPolicy policy)
+        => BuildStrip(room,ids,body,policy,-1,-1,null);
+
+    internal static RoomV13TerrainRoute BuildStrip(RoomV13CompositionResult room,IReadOnlyList<int> ids,
+        V13Motion body,V13TerrainPolicy policy,int left,int right,IReadOnlyDictionary<int,double> junctions)
     {
         if(room==null || room.Graph==null || room.AuthoredBoss)
             throw new ArgumentException("A generated non-boss room is required.");
@@ -37,10 +41,12 @@ public sealed class RoomV13TerrainRoute
         var seen=new HashSet<int>();
         for(int i=0;i<ids.Count;i++)
         {
-            int id=ids[i], prev=i==0 ? -1 : ids[i-1], next=i+1<ids.Count ? ids[i+1] : -1;
+            int id=ids[i], prev=i==0 ? left : ids[i-1], next=i+1<ids.Count ? ids[i+1] : right;
             if(!seen.Add(id)) throw new ArgumentException("A module cannot be placed twice.");
-            bool jump=next>=0 && new SeededRandom(SeedUtility.Edge(room.Graph.Seed,id,next)).NextDouble()<policy.PortJumpChance;
-            var current=new V13PlacedArea{Area=growth.Generate(room,id,prev,next,jump)};
+            bool jump=i+1<ids.Count && new SeededRandom(SeedUtility.Edge(room.Graph.Seed,id,next)).NextDouble()<policy.PortJumpChance;
+            double cost=0;
+            bool hub=junctions!=null && junctions.TryGetValue(id,out cost);
+            var current=new V13PlacedArea{Area=growth.Generate(room,id,prev,next,jump,hub,cost)};
             if(i>0) route.Attach(route.Areas[i-1],current,solver,policy);
             route.Areas.Add(current);
             foreach(var box in current.Area.Solids) route.Solids.Add(current.World(box));

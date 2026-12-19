@@ -84,7 +84,7 @@ public partial class RoomMaker
             {
                 int index=p.Kind==V13PlatformKind.Bridge ? 2 : p.Kind==V13PlatformKind.Port ? 1 : 0;
                 for(int col=0;col<p.Width;col++)
-                    for(int q=p.BottomQ;q<p.TopQ[col];q++)
+                    for(int q=p.FloorQ(col);q<p.TopQ[col];q++)
                         map.SetTile(new Vector3Int(x+dx+p.X+col,yQ+4*dy+p.YQ+q,0),tiles[index]);
             }
             foreach(var placed in route.Areas)

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 
@@ -13,7 +12,7 @@ public sealed class RoomV13TerrainPreview : EditorWindow
     int roomIndex,routeIndex,seam;
     RoomV13TerrainRoute shown;
     string message="";
-    bool showFlights;
+    bool showFlights, singlePath;
 
     void OnEnable() => SceneView.duringSceneGui+=DrawFlights;
     void OnDisable() => SceneView.duringSceneGui-=DrawFlights;
@@ -53,11 +52,45 @@ public sealed class RoomV13TerrainPreview : EditorWindow
     [MenuItem("PatchNote/Diagnostics/V13.9 terrain preview")]
     static void Open() => GetWindow<RoomV13TerrainPreview>("V13.9 Terrain");
 
+    // Draw the generated solids, including quarter-step ramps, rather than a
+    // schematic of the intended graph. Fit each axis to the inspector space.
+    void Overview()
+    {
+        var bounds=new Bounds(source.V13PreviewOrigin,Vector3.zero);
+        foreach(var box in shown.Solids)
+        {
+            bounds.Encapsulate(source.V13PreviewOrigin+new Vector3((float)box.Left,(float)box.Bottom,0));
+            bounds.Encapsulate(source.V13PreviewOrigin+new Vector3((float)box.Right,(float)box.Top,0));
+        }
+        EditorGUILayout.LabelField($"Placed {shown.Areas.Count} nodes · {shown.Crossings.Count} edges · entry in green");
+        Rect canvas=GUILayoutUtility.GetRect(1,150,GUILayout.ExpandWidth(true));
+        if(Event.current.type==EventType.Repaint)
+        {
+            EditorGUI.DrawRect(canvas,new Color(.09f,.11f,.15f));
+            var min=bounds.min-source.V13PreviewOrigin;
+            float sx=(canvas.width-8)/bounds.size.x,sy=(canvas.height-12)/bounds.size.y;
+            float X(double x)=>canvas.x+4+((float)x-min.x)*sx;
+            float Y(double y)=>canvas.yMax-6-((float)y-min.y)*sy;
+            foreach(var box in shown.Solids)
+                EditorGUI.DrawRect(new Rect(X(box.Left),Y(box.Top),
+                    Mathf.Max(1,(float)(box.Right-box.Left)*sx),Mathf.Max(1,(float)(box.Top-box.Bottom)*sy)),Color.cyan);
+            for(int i=0;i<shown.Areas.Count;i++)
+            {
+                var a=shown.Areas[i];
+                var pad=a.World(a.Area.Platforms[0].Pad(0));
+                EditorGUI.DrawRect(new Rect(X((pad.Left+pad.Right)/2)-2,Y(pad.Top)-5,5,5),
+                    i==shown.EntryIndex ? Color.green : Color.yellow);
+            }
+        }
+        if(GUILayout.Button("Frame terrain in Scene View") && SceneView.lastActiveSceneView!=null)
+            SceneView.lastActiveSceneView.Frame(bounds,true);
+    }
+
     void OnGUI()
     {
         if(!EditorApplication.isPlaying)
         {
-            EditorGUILayout.HelpBox("Enter Play Mode to test a room path. Saved rooms are unchanged.",MessageType.Info);
+            EditorGUILayout.HelpBox("Enter Play Mode to test a room. Saved rooms are unchanged.",MessageType.Info);
             if(GUILayout.Button("Start Play Mode")) EditorApplication.isPlaying=true;
             return;
         }
@@ -92,29 +125,40 @@ public sealed class RoomV13TerrainPreview : EditorWindow
                 EditorGUILayout.LabelField("Planner",plan.Plan.Status.ToString());
                 return;
             }
+            singlePath=EditorGUILayout.Toggle("Inspect single path",singlePath);
             var routes=plan.Graph.Routes;
-            routeIndex=EditorGUILayout.Popup("Physical path",Mathf.Clamp(routeIndex,0,routes.Count-1),
-                routes.ConvertAll(r=>$"{r.Id}  {r.Kind}   {r.NodeIds.Count} nodes").ToArray());
-            var route=routes[routeIndex];
-            if(route.Closed)
-                seam=EditorGUILayout.IntSlider("Open cycle at",seam,0,route.NodeIds.Count-1);
-            List<int> ids=RoomV13TerrainChecks.Path(route,route.Closed ? seam : 0);
-            EditorGUILayout.HelpBox("One route per preview. A cycle is opened at the selected node. Green ports, orange bridges. No enemies or live doors.",MessageType.Info);
+            RoomV12Route route=null;
+            if(singlePath)
+            {
+                routeIndex=EditorGUILayout.Popup("Physical path",Mathf.Clamp(routeIndex,0,routes.Count-1),
+                    routes.ConvertAll(r=>$"{r.Id}  {r.Kind}   {r.NodeIds.Count} nodes").ToArray());
+                route=routes[routeIndex];
+                if(route.Closed)
+                    seam=EditorGUILayout.IntSlider("Open cycle at",seam,0,route.NodeIds.Count-1);
+            }
+            EditorGUILayout.HelpBox((singlePath ? "Isolated path. " :
+                $"Whole room · {routes.Count} routes · {plan.Graph.Nodes.Count} nodes · {plan.Graph.Edges.Count} edges. ")+
+                "Green ports, orange bridges. No enemies or live doors.",MessageType.Info);
             showFlights=EditorGUILayout.Toggle("Scene flight envelopes",showFlights);
             if(GUI.changed) SceneView.RepaintAll();
             using var fields=new SerializedObject(this);
             fields.Update();
             EditorGUILayout.PropertyField(fields.FindProperty("tuning"),true);
             fields.ApplyModifiedProperties();
-            if(GUILayout.Button("Generate and play path"))
+            if(GUILayout.Button(singlePath ? "Generate and play path" : "Generate and play room"))
             {
                 try
                 {
-                    var path=RoomV13TerrainRoute.Build(plan,ids,source.V13BaseMotion(),tuning);
+                    var body=source.V13BaseMotion();
+                    var path=singlePath
+                        ? RoomV13TerrainRoute.Build(plan,RoomV13TerrainChecks.Path(route,route.Closed ? seam : 0),body,tuning)
+                        : RoomV13TerrainRoom.Build(plan,body,tuning);
                     if(manager.ShowV13Preview(node,path,out string failure))
                     {
                         shown=path;
-                        message=$"Seed {node.roomSeed}   {topology}   {route.Kind} {route.Id}";
+                        string selection=singlePath ? $"{route.Kind} {route.Id}" : "Whole room";
+                        message=$"Seed {node.roomSeed}   {topology}   {selection}";
+                        SceneView.RepaintAll();
                     }
                     else message=failure;
                 }
@@ -122,6 +166,7 @@ public sealed class RoomV13TerrainPreview : EditorWindow
             }
             EditorGUILayout.LabelField(message);
             if(shown==null || !manager.IsV12PreviewActive || manager.V12PreviewResult!=null) return;
+            Overview();
             foreach(var placed in shown.Areas)
             {
                 var a=placed.Area;

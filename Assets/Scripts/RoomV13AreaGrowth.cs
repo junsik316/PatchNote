@@ -53,6 +53,10 @@ public sealed class RoomV13AreaGrowth
     }
 
     public V13Area Generate(RoomV13CompositionResult room,int id,int previous=-1,int next=-1,bool reserveExit=false)
+        => Generate(room,id,previous,next,reserveExit,false,0);
+
+    internal V13Area Generate(RoomV13CompositionResult room,int id,int previous,int next,
+        bool reserveExit,bool deferOtherPorts,double junctionCost)
     {
         if(room==null || room.AuthoredBoss || room.Graph==null || room.Plan==null ||
            room.Graph.Version!=RoomV12Graph.RouteSchemaVersion || room.Plan.Status!=RoomV13PlanStatus.Success)
@@ -74,6 +78,11 @@ public sealed class RoomV13AreaGrowth
             Combat=b.CombatBudget,Movement=b.MovementBudget};
         if(node.Type!=RoomV12NodeType.Area && (area.Movement!=0 || area.Combat!=0))
             throw new ArgumentException("Terminal owns a nonzero budget.");
+        // Shared forks are part of this node. Reserve their already solved
+        // bidirectional cost once, before spending the rest on local growth.
+        if(junctionCost>area.Movement+1e-8)
+            throw new InvalidOperationException("Insufficient junction budget at node "+id);
+        area.Spent=junctionCost;
         area.Roughness=Math.Min(1,policy.Roughness*(.6+.6*area.Movement/(area.Movement+8)+.05*node.Degree));
         int seed=SeedUtility.Derive(node.Seed,SeedDomain.Terrain);
         var rng=new SeededRandom(SeedUtility.Derive(node.Seed,SeedDomain.Layout));
@@ -82,7 +91,7 @@ public sealed class RoomV13AreaGrowth
         if(node.Type==RoomV12NodeType.Area)
         {
             AddCenter(area,seed);
-            double reserve=Math.Min(5,area.Movement*policy.PortBudgetFraction);
+            double reserve=Math.Min(area.Remaining,Math.Min(5,area.Movement*policy.PortBudgetFraction));
             if(reserveExit && next>=0 && reserve>=policy.MinJumpCost)
                 area.ReservedForExit=reserve;
             for(int i=1;i<=policy.MaxGrowth && area.Remaining-area.ReservedForExit>=policy.MinJumpCost;i++)
@@ -105,7 +114,7 @@ public sealed class RoomV13AreaGrowth
         // Reserve dedicated ports only once core growth is final. Assign the active
         // route last so its outgoing pads are the outermost on each side.
         foreach(int neighbor in neighbors)
-            if(neighbor!=previous && neighbor!=next)
+            if(!deferOtherPorts && neighbor!=previous && neighbor!=next)
                 AddPort(area,area.Ports.Count%2==0 ? left : right,neighbor);
         if(previous>=0) AddPort(area,left,previous);
         if(next>=0) AddPort(area,right,next);

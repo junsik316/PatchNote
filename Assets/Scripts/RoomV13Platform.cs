@@ -7,11 +7,13 @@ public sealed class V13HeightGroup
     public int Start, Width, BaseQ, PadStart, PadWidth;
 }
 
-public enum V13PlatformKind { Center, Growth, Terminal, Port, Bridge }
+public enum V13PlatformKind { Center, Growth, Terminal, Port, Bridge, Junction, Ramp }
 
 public sealed class V13Platform
 {
     public int X, YQ, BottomQ;
+    // Thin ramps follow the walking surface; a solid wedge would seal the lower arm.
+    public int FloorQ(int column) => Kind==V13PlatformKind.Ramp ? TopQ[column]-2 : BottomQ;
     public int[] TopQ;
     public V13PlatformKind Kind;
     public double CombatShare;
@@ -36,7 +38,7 @@ public sealed class V13Platform
         for(int i=1;i<=Width;i++)
         {
             if(i<Width && TopQ[start]==TopQ[i]) continue;
-            output.Add(new V13Box(X+start,(YQ+BottomQ)*.25,X+i,Top(start)));
+            output.Add(new V13Box(X+start,(YQ+FloorQ(start))*.25,X+i,Top(start)));
             start=i;
         }
     }

@@ -126,6 +126,12 @@ public static class RoomV13TerrainChecks
             if(p.Kind==V13PlatformKind.Center) Require(p.Width>=40 && p.Width<=60,"Center width");
             if(p.Kind==V13PlatformKind.Growth) growth++;
             combat+=p.CombatShare;
+            if(p.Kind==V13PlatformKind.Ramp)
+            {
+                for(int i=1;i<p.Width;i++)
+                    Require(Math.Abs(p.Top(i)-p.Top(i-1))<=body.MaxStep,"Unwalkable ramp");
+                continue;
+            }
             int x=0;
             foreach(var g in p.Groups)
             {
@@ -150,7 +156,7 @@ public static class RoomV13TerrainChecks
             if(link.From==link.To) Require(link.Cost==0,"Internal movement charge");
             if(link.Cost>0)
             {
-                paid++;
+                if(area.Platforms[link.To].Kind==V13PlatformKind.Growth) paid++;
                 Require(link.Cost<=5 && link.Reverse!=null && link.Forward!=null,"Bidirectional cap");
                 Near(link.Cost,Math.Max(link.Forward.Cost,link.Reverse.Cost),"Directional cost");
             }
@@ -160,6 +166,85 @@ public static class RoomV13TerrainChecks
         Near(combat,area.Combat,"C shares");
         Near(area.Spent,move,"M accounting");
         Require(area.Spent<=area.Movement+1e-8,"M overrun");
+    }
+
+    static int CheckWhole(RoomV13CompositionResult room,V13Motion body,V13TerrainPolicy policy)
+    {
+        var result=RoomV13TerrainRoom.Build(room,body,policy);
+        var graph=room.Graph;
+        Require(result.Areas.Count==graph.Nodes.Count && result.Crossings.Count==graph.Edges.Count,
+            "Room lost a node or edge");
+        Require(result.Areas[result.EntryIndex].Area.NodeId==graph.EntryId &&
+            result.Areas[result.GrowthRootIndex].Area.NodeId==graph.GrowthRootId,"Room entry/root");
+        var nodes=new Dictionary<int,V13PlacedArea>();
+        var charges=new double[graph.Nodes.Count];
+        foreach(var a in result.Areas) nodes.Add(a.Area.NodeId,a);
+        var edges=new HashSet<(int,int)>();
+        foreach(var c in result.Crossings)
+        {
+            int left=c.FromNode,right=c.ToNode;
+            Require(edges.Add((Math.Min(left,right),Math.Max(left,right))),"Duplicate logical edge");
+            var from=nodes[left];var to=nodes[right];
+            var a=from.World(from.Area.PortTo(right).Surface);
+            var b=to.World(to.Area.PortTo(left).Surface);
+            if(c.Bridge!=null)
+                Require(a.Right==c.Bridge.X && b.Left==c.Bridge.End && a.Top==b.Top &&
+                    c.Bridge.Top(0)==a.Top,"Room bridge missed the port");
+            else
+            {
+                Require(c.Forward.StartX>=a.Left && c.Forward.StartX<=a.Right &&
+                    c.Forward.EndX>=b.Left && c.Forward.EndX<=b.Right &&
+                    c.Reverse.StartX>=b.Left && c.Reverse.StartX<=b.Right &&
+                    c.Reverse.EndX>=a.Left && c.Reverse.EndX<=a.Right,"Translated jump missed the port");
+                Near(c.Forward.StartY,a.Top,"Translated takeoff");
+                Near(c.Reverse.StartY,b.Top,"Translated return");
+            }
+            charges[left]+=c.Cost;
+        }
+        bool Joined(int a,int b) => edges.Contains((Math.Min(a,b),Math.Max(a,b)));
+        foreach(var r in graph.Routes)
+        {
+            for(int i=1;i<r.NodeIds.Count;i++)
+                Require(Joined(r.NodeIds[i-1],r.NodeIds[i]),"Missing route segment "+r.Kind);
+            if(r.Closed) Require(Joined(r.NodeIds[r.NodeIds.Count-1],r.NodeIds[0]),"Open ring");
+        }
+        int rank=graph.Topology==RoomTopologyType.ChordedRing ? 2 : graph.Topology==RoomTopologyType.Ring ? 1 : 0;
+        Require(edges.Count-nodes.Count+1==rank,"Cycle count");
+        int forks=0;
+        foreach(var placed in result.Areas)
+        {
+            var a=placed.Area;
+            CheckArea(a,room,body,charges[a.NodeId]);
+            var reachable=new HashSet<int>{0};
+            foreach(var link in a.Links)
+            {
+                // The growth tree records parents before children. For a walk,
+                // verify actual contact including the far end of a reversed ramp.
+                if(link.From==link.To) continue;
+                Require(reachable.Contains(link.From),"Disconnected local link");
+                reachable.Add(link.To);
+                var p=a.Platforms[link.From];var q=a.Platforms[link.To];
+                if(link.Forward==null)
+                {
+                    if(q.End==p.X){var tmp=p;p=q;q=tmp;}
+                    Require(p.End==q.X && Math.Abs(p.Top(p.Width-1)-q.Top(0))<=body.MaxStep,
+                        "Walk edge is not continuous");
+                }
+                else if(q.Kind==V13PlatformKind.Junction)
+                {
+                    forks++;
+                    Require(q.YQ>p.YQ && link.Cost>0 && link.Reverse!=null,"Flat or unpaid fork");
+                }
+            }
+            Require(reachable.Count==a.Platforms.Count,"Unreachable platform");
+            foreach(var port in a.Ports) Require(reachable.Contains(port.Platform),"Unreachable port");
+        }
+        if(graph.Topology!=RoomTopologyType.Separate)
+        {
+            Require(forks>0,"Topology collapsed into a single path");
+            if(rank>0) Require(forks==2*rank,"Loop endpoints must split and rejoin");
+        }
+        return forks;
     }
 
     static string Signature(RoomV13TerrainRoute r)
@@ -182,7 +267,7 @@ public static class RoomV13TerrainChecks
         Boundaries();
         var motion=new V13Motion();
         var policy=new V13TerrainPolicy();
-        int rooms=0,routes=0,modules=0,bridges=0,jumps=0,limited=0;
+        int rooms=0,forks=0,routes=0,modules=0,bridges=0,jumps=0,limited=0;
         var csv=new StringBuilder("topology,doors,fixture,seed,route,node,role,platforms,ports,combat,movement,spent,remaining,limited,exitCost\n");
         var types=new[]{MapTree.NodeType.common,MapTree.NodeType.common,MapTree.NodeType.hard,
             MapTree.NodeType.elite,MapTree.NodeType.reward};
@@ -195,6 +280,7 @@ public static class RoomV13TerrainChecks
             {
                 var room=Compose(topology,doors,seed,types[f],f==0);
                 Require(room.Plan.Status==RoomV13PlanStatus.Success,"Fixture failed");
+                forks+=CheckWhole(room,motion,policy);
                 rooms++;
                 foreach(var route in room.Graph.Routes)
                 {
@@ -245,7 +331,7 @@ public static class RoomV13TerrainChecks
         Require(jumps>0 && bridges>0,"Port coverage");
         Directory.CreateDirectory("Library/PatchNote");
         File.WriteAllText("Library/PatchNote/v13-terrain.csv",csv.ToString());
-        string summary=$"V13.9 terrain passed: {rooms} plans, {routes} paths, {modules} modules, "+
+        string summary=$"V13.9 terrain passed: {rooms} whole rooms, {forks} forks, {routes} paths, {modules} modules, "+
             $"{bridges} bridges, {jumps} port jumps, {limited} limited.";
 #if UNITY_EDITOR
         UnityEngine.Debug.Log(summary);
