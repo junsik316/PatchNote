@@ -283,7 +283,11 @@ public class RoomMaker : MonoBehaviour
         }
     }
 
-    public Vector3 GenerateRoom(MapTree.Node node)
+    public Vector3 GenerateRoom(MapTree.Node node) => GenerateRoom(node, false);
+
+    // Only request a rebuild for identical generation conditions until
+    // collected rewards have stable IDs across different movement profiles.
+    public Vector3 GenerateRoom(MapTree.Node node, bool rebuildFromSeed)
     {
         if (node == null || mapManager == null || mapTree == null ||
             tilemap == null || tileset == null)
@@ -307,33 +311,13 @@ public class RoomMaker : MonoBehaviour
             (node.type == MapTree.NodeType.boss ||
                 (data.platforms != null && data.platforms.Count > 0));
 
-        if (hasUsableSnapshot)
-        {
+        bool restored = hasUsableSnapshot && !rebuildFromSeed;
+        if (restored)
             LoadRoomData(data);
-        }
         else
-        {
-            Mapsize = ChooseRoomSize(node.type);
-            RoomLayoutType layout = node.type == MapTree.NodeType.boss
-                ? RoomLayoutType.BossArena : ChooseLayout(node.type);
+            GenerateLayoutFromSeed(data);
 
-            if (layout != RoomLayoutType.BossArena)
-            {
-                // The entry route and every exit are valid BY CONSTRUCTION.
-                // Random platforms are added only after a safe link is found.
-                PlanEnemyRules();
-                GenerateNormalPlatforms(layout);
-                // Each door is assigned at its own route endpoint.
-                PlacePlatformElements();
-                CompactGeneratedBounds();
-            }
-
-            data.roomSize = Mapsize;
-            data.layoutType = layout;
-            SaveRoomData(data);
-        }
-
-        if (LogRoomGeneration) LogGeneratedRoom(data, hasUsableSnapshot);
+        if (LogRoomGeneration) LogGeneratedRoom(data, restored);
         DrawRoomBoundary();
         DrawPlatforms();
         DrawStructureFootprints();
@@ -349,6 +333,46 @@ public class RoomMaker : MonoBehaviour
         Platform start = platforms[0];
         return tilemap.GetCellCenterWorld(new Vector3Int(
             start.position.x, start.position.y + 1, 0)) + Vector3.up * 1.5f;
+    }
+
+    // Generate only layout data in this generator's working buffers.
+    // No tilemap, doors or actors are created here. Use during a room transition
+    // (or on a detached RoomMaker for diagnostics), not while playing a room.
+    // The RoomData object retains its clear/reward state.
+    public void GenerateLayoutFromSeed(RoomData data)
+    {
+        if (data == null || data.node == null || mapManager == null || mapTree == null)
+            throw new System.ArgumentException("RoomMaker: missing seeded layout inputs.");
+
+        currentNode = data.node;
+        CacheBaseMovementProfile();
+        ResetLayoutState();
+        RoomLayoutType layout;
+        using (new GenerationSeed.Scope(
+            GenerationSeed.Derive(data.roomSeed, GenerationSeed.Stream.Layout)))
+        {
+            Mapsize = ChooseRoomSize(currentNode.type);
+            layout = currentNode.type == MapTree.NodeType.boss
+                ? RoomLayoutType.BossArena : ChooseLayout(currentNode.type);
+        }
+
+        if (layout != RoomLayoutType.BossArena)
+        {
+            // Random streams for the trunk/door routes, encounters and infill
+            // are separate, so changes in RNG consumption do not shift them.
+            PlanEnemyRules();
+            using (new GenerationSeed.Scope(
+                GenerationSeed.Derive(data.roomSeed, GenerationSeed.Stream.Terrain)))
+            {
+                GenerateNormalPlatforms(layout, data.roomSeed);
+                PlacePlatformElements();
+                CompactGeneratedBounds();
+            }
+        }
+
+        data.roomSize = Mapsize;
+        data.layoutType = layout;
+        SaveRoomData(data);
     }
 
     private Vector2Int ChooseRoomSize(MapTree.NodeType type)
@@ -371,7 +395,7 @@ public class RoomMaker : MonoBehaviour
             ? RoomLayoutType.IntersectingRoutes : RoomLayoutType.SeparateRoutes;
     }
 
-    private void GenerateNormalPlatforms(RoomLayoutType layout)
+    private void GenerateNormalPlatforms(RoomLayoutType layout, int roomSeed)
     {
         platforms.Clear();
         reachablePlatforms.Clear();
@@ -411,7 +435,11 @@ public class RoomMaker : MonoBehaviour
             if (!TryGrowDoorStep(parent, goal, doors, false, out Platform next)) break;
             trunk.Add(next);
         }
-        AddEncounterTerrain();
+        using (new GenerationSeed.Scope(
+            GenerationSeed.Derive(roomSeed, GenerationSeed.Stream.Encounters)))
+        {
+            AddEncounterTerrain();
+        }
         // A reachable encounter can become a common junction, but only in the
         // intersecting mode. The route membership is assigned after acceptance.
         if (intersect && TryReuseRoutePlatform(trunk[trunk.Count-1], Vector2.up,
@@ -501,13 +529,21 @@ public class RoomMaker : MonoBehaviour
             doors.Add(end);
         }
         extraRouteCount = 0;
-        int targetRoutes = Random.Range(2, 4);
-        for (int i = 0; i < targetRoutes; i++)
-            if (TryAddLoop()) extraRouteCount++;
-        if (extraRouteCount < targetRoutes)
-            Debug.LogWarning("RoomMaker: generated " + extraRouteCount +
-                " of " + targetRoutes + " requested alternate routes.", this);
-        FillInteriorGaps();
+        using (new GenerationSeed.Scope(
+            GenerationSeed.Derive(roomSeed, GenerationSeed.Stream.AlternateRoutes)))
+        {
+            int targetRoutes = Random.Range(2, 4);
+            for (int i = 0; i < targetRoutes; i++)
+                if (TryAddLoop()) extraRouteCount++;
+            if (extraRouteCount < targetRoutes)
+                Debug.LogWarning("RoomMaker: generated " + extraRouteCount +
+                    " of " + targetRoutes + " requested alternate routes.", this);
+        }
+        using (new GenerationSeed.Scope(
+            GenerationSeed.Derive(roomSeed, GenerationSeed.Stream.Infill)))
+        {
+            FillInteriorGaps();
+        }
     }
 
     // The continuous floor is an actual landing surface. Use short proxy
@@ -2171,8 +2207,19 @@ public class RoomMaker : MonoBehaviour
             Destroy(door);
         }
         spawnedDoors.Clear();
+        ResetLayoutState();
+    }
+
+    private void ResetLayoutState()
+    {
         floorTileY = 0;
+        entryTopY = 0;
+        entryRouteDirection = 1;
+        entryWalkwayBounds = default(RectInt);
+        densityNoiseOffsetX = densityNoiseOffsetY = 0f;
+        extraRouteCount = infillCount = floorRecoveryLinks = routeFallbackCount = 0;
         reservedStructures.Clear();
+        pendingEnemyRules.Clear();
         platforms.Clear();
         platformPositions.Clear();
         reachablePlatforms.Clear();
@@ -2248,7 +2295,7 @@ public class RoomMaker : MonoBehaviour
         int reconnections = CountRouteReconnections();
         LogRouteTopologyMatch(data, topology, restored);
         var log = new System.Text.StringBuilder();
-        log.Append($"[RoomGen] {(restored ? "Restored" : "Generated")} type={currentNode.type} layout={data.layoutType} topology={topology} size={Mapsize} doors={doors} sharedPlatforms={shared} encounterPlatforms={encounters} onMainRoute={routeEncounters} structures={structures}");
+        log.Append($"[RoomGen] {(restored ? "Restored" : "Generated")} room={currentNode.roomIndex} seed={data.roomSeed} type={currentNode.type} layout={data.layoutType} topology={topology} size={Mapsize} doors={doors} sharedPlatforms={shared} encounterPlatforms={encounters} onMainRoute={routeEncounters} structures={structures}");
         log.Append($" aspect={Mapsize.x / (float)Mathf.Max(1, Mapsize.y - floorTileY):F2} reconnections={(restored && data.layoutType != RoomLayoutType.SingleRoute && data.layoutType != RoomLayoutType.SeparateRoutes && data.layoutType != RoomLayoutType.IntersectingRoutes ? "n/a" : reconnections.ToString())} routeFallbacks={(restored ? "n/a" : routeFallbackCount.ToString())}");
         log.Append($" infillPlatforms={(restored ? "n/a" : infillCount.ToString())} floorRecoveryLinks={(restored ? "n/a" : floorRecoveryLinks.ToString())}");
         log.Append($" minDoorDistance={(float.IsInfinity(separation) ? "n/a" : separation.ToString("F1"))} alternateRoutes={(restored ? "n/a" : extraRouteCount.ToString())}");

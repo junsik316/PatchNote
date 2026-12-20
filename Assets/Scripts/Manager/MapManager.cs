@@ -26,6 +26,19 @@ public class MapManager : MonoBehaviour
     [Header("현재 스테이지")]
     [Min(1)] public int stageNumber = 1;
 
+    [Header("Generation seed")]
+    [Tooltip("Replay the same stage graphs and room seeds on each new run.")]
+    public bool useFixedRunSeed;
+    public int fixedRunSeed;
+    public int RunSeed { get; private set; }
+    public int StageSeed { get; private set; }
+
+    private void BeginRunSeed()
+    {
+        RunSeed = useFixedRunSeed ? fixedRunSeed : GenerationSeed.NewRunSeed();
+        Debug.Log($"[RunSeed] run={RunSeed}", this);
+    }
+
     [Header("플레이어 관리")]
     public GameObject playerPrefab;
 
@@ -46,6 +59,7 @@ public class MapManager : MonoBehaviour
             cardManager = CardManager.Instance;
         if (GameManager.Instance != null)
             GameManager.Instance.mapManager = this;
+        BeginRunSeed();
         InitializeMap(false);
     }
 
@@ -69,8 +83,10 @@ public class MapManager : MonoBehaviour
         }
 
         roomDataDictionary.Clear();
-        mapTree.GenerateMap();
+        StageSeed = GenerationSeed.Derive(RunSeed, GenerationSeed.Stream.Stage, stageNumber);
+        mapTree.GenerateMap(StageSeed);
         mapNodes = mapTree.GetRooms();
+        Debug.Log($"[StageSeed] run={RunSeed} stage={stageNumber} seed={StageSeed} rooms={mapNodes.Count}", this);
         currentNode = mapTree.GetStartNode();
         PrepareRoomState();
 
@@ -119,6 +135,7 @@ public class MapManager : MonoBehaviour
         {
             if (enemySpawner != null) enemySpawner.ClearEnemies();
             stageNumber = 1;
+            BeginRunSeed();
             isStageCleared = false;
             player.GetComponentInChildren<IDamagable>().ResetForNewRun();
             SwordAttack sword = player.GetComponent<SwordAttack>();
@@ -274,7 +291,7 @@ public class MapManager : MonoBehaviour
     {
         if (!roomDataDictionary.TryGetValue(node, out RoomData data))
         {
-            data = new RoomData { node = node };
+            data = new RoomData { node = node, roomSeed = node.roomSeed };
             roomDataDictionary.Add(node, data);
         }
         return data;
