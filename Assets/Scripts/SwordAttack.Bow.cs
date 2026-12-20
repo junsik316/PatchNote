@@ -13,6 +13,16 @@ public sealed partial class SwordAttack
     [SerializeField, Min(.1f)] private float bowProjectileLifetime = 4f;
     [SerializeField, Min(0f)] private float bowGravityMultiplier = 1f;
 
+    [Header("Bow trajectory preview")]
+    [SerializeField, Min(.1f)] private float bowPreviewSpacing = .45f;
+    [SerializeField, Min(.01f)] private float bowPreviewWidth = .065f;
+    [SerializeField, Range(8, 128)] private int bowPreviewMaxDashes = 80;
+    [SerializeField] private Color bowPreviewColor = new Color(1f, 1f, 1f, .65f);
+    private readonly List<LineRenderer> bowPreviewDashes = new();
+    private readonly List<Vector2> bowPreviewPoints = new();
+    private readonly List<float> bowPreviewDistances = new();
+    private readonly List<RaycastHit2D> bowCastHits = new();
+
     private bool bowCharging;
     private float bowChargeStartedAt;
     private LineRenderer bowArc, bowString;
@@ -64,7 +74,9 @@ public sealed partial class SwordAttack
             CancelBowCharge();
             return;
         }
-        RenderBow(aim, BowCharge);
+        float previewCharge = BowCharge;
+        RenderBow(aim, previewCharge);
+        RenderBowPreview(aim, previewCharge);
     }
 
     private Vector2 GetBowAim(Mouse mouse)
@@ -100,8 +112,7 @@ public sealed partial class SwordAttack
         Vector2 side = new Vector2(-aim.y, aim.x);
         Vector2 grip = origin + aim * .65f;
         bowArc.enabled = bowString.enabled = true;
-        Color tint = Color.Lerp(new Color(.65f, .42f, .22f), new Color(1f, .85f, .4f), charge);
-        bowArc.startColor = bowArc.endColor = tint;
+        bowArc.startColor = bowArc.endColor = new Color(.65f, .42f, .22f);
         bowString.startColor = bowString.endColor = Color.white;
         for (int i = 0; i < 7; i++)
         {
@@ -118,25 +129,144 @@ public sealed partial class SwordAttack
         bowCharging = false;
         if (bowArc != null) bowArc.enabled = false;
         if (bowString != null) bowString.enabled = false;
+        HideBowPreview();
+    }
+
+    private void HideBowPreview()
+    {
+        foreach (var dash in bowPreviewDashes)
+            if (dash != null) dash.enabled = false;
+    }
+
+    private Vector2 BowLaunchVelocity(Vector2 aim, float charge)
+    {
+        float speed = Mathf.Lerp(Mathf.Max(.1f, bowMinSpeed),
+            Mathf.Max(.1f, Mathf.Max(bowMinSpeed, bowMaxSpeed)), Mathf.Clamp01(charge));
+        return aim * speed;
+    }
+
+    private Vector2 BowRoomGravity()
+    {
+        Rigidbody2D body = GetComponent<Rigidbody2D>();
+        // Use the applied room gravity, never the pending card value.
+        return Physics2D.gravity * (body != null ? body.gravityScale : 1f)
+            * Mathf.Max(0f, bowGravityMultiplier);
+    }
+
+    private static Vector2 BowStep(Vector2 position, Vector2 velocity, Vector2 gravity, float dt)
+        => position + (velocity + gravity * (.5f * dt)) * dt;
+
+    private bool TryGetBowCollision(Vector2 start, Vector2 end,
+        out Vector2 point, out EnemyLife target)
+    {
+        float nearest = float.PositiveInfinity;
+        target = null;
+        point = end;
+        bool collision = false;
+        var filter = new ContactFilter2D { useTriggers = false };
+        bowCastHits.Clear();
+        Physics2D.Linecast(start, end, filter, bowCastHits);
+        foreach (var hit in bowCastHits)
+        {
+            Collider2D collider = hit.collider;
+            if (collider == null || collider.isTrigger || hit.distance > nearest) continue;
+            if (collider.CompareTag("Ground"))
+            {
+                nearest = hit.distance;
+                point = hit.point;
+                target = null;
+                collision = true;
+                continue;
+            }
+            var enemy = collider.GetComponentInParent<EnemyLife>();
+            if (enemy == null || enemy.IsDead || (collision && hit.distance >= nearest)) continue;
+            nearest = hit.distance;
+            point = hit.point;
+            target = enemy;
+            collision = true;
+        }
+        return collision;
+    }
+
+    private void RenderBowPreview(Vector2 aim, float charge)
+    {
+        if (slashLine == null || slashMaterial == null) return;
+        Vector2 position = bodyCollider.bounds.center;
+        Vector2 velocity = BowLaunchVelocity(aim, charge);
+        Vector2 gravity = BowRoomGravity();
+        float remaining = Mathf.Max(.1f, bowProjectileLifetime);
+        float total = 0f;
+        bowPreviewPoints.Clear();
+        bowPreviewDistances.Clear();
+        bowPreviewPoints.Add(position);
+        bowPreviewDistances.Add(total);
+
+        // Match the game's projectile simulation; stop at the first currently
+        // occupied hit surface. Moving enemies may change position after release.
+        for (int step = 0; step < 512 && remaining > 0f; step++)
+        {
+            float dt = Mathf.Min(Time.fixedDeltaTime, remaining);
+            if (dt <= 0f) break;
+            Vector2 end = BowStep(position, velocity, gravity, dt);
+            bool hit = TryGetBowCollision(position, end, out Vector2 point, out _);
+            total += Vector2.Distance(position, point);
+            bowPreviewPoints.Add(point);
+            bowPreviewDistances.Add(total);
+            if (hit) break;
+            position = end;
+            velocity += gravity * dt;
+            remaining -= dt;
+        }
+
+        // Reuse a bounded pool of small line segments. Resample by distance
+        // so the marks do not bunch up on slow parts of the game path.
+        int maxDashes = Mathf.Clamp(bowPreviewMaxDashes, 8, 128);
+        float spacing = Mathf.Max(.1f, bowPreviewSpacing, total / maxDashes);
+        int used = 0, segment = 1;
+        for (float distance = spacing * .5f; distance < total && used < maxDashes; distance += spacing)
+        {
+            Vector2 a = PreviewPointAt(distance, ref segment);
+            Vector2 b = PreviewPointAt(Mathf.Min(total, distance + spacing * .4f), ref segment);
+            if (used == bowPreviewDashes.Count)
+            {
+                LineRenderer line = MakeLine("Bow path dash");
+                line.positionCount = 2;
+                line.numCapVertices = 2;
+                bowPreviewDashes.Add(line);
+            }
+            LineRenderer dash = bowPreviewDashes[used++];
+            dash.widthMultiplier = bowPreviewWidth;
+            dash.startColor = dash.endColor = bowPreviewColor;
+            dash.SetPosition(0, a);
+            dash.SetPosition(1, b);
+            dash.enabled = true;
+        }
+        for (int i = used; i < bowPreviewDashes.Count; i++)
+            bowPreviewDashes[i].enabled = false;
+    }
+
+    private Vector2 PreviewPointAt(float distance, ref int segment)
+    {
+        while (segment < bowPreviewDistances.Count - 1 &&
+            bowPreviewDistances[segment] < distance) segment++;
+        float start = bowPreviewDistances[segment - 1];
+        float length = bowPreviewDistances[segment] - start;
+        return Vector2.Lerp(bowPreviewPoints[segment - 1], bowPreviewPoints[segment],
+            length > .00001f ? (distance - start) / length : 0f);
     }
 
     private void FireBow(Vector2 aim, float charge)
     {
         nextAttackTime = Time.time + Mathf.Max(.05f, bowCooldown);
-        float speed = Mathf.Lerp(Mathf.Max(.1f, bowMinSpeed),
-            Mathf.Max(.1f, Mathf.Max(bowMinSpeed, bowMaxSpeed)), Mathf.Clamp01(charge));
         float power = CardManager.Instance != null
             ? CardManager.Instance.GetModifiedStatValue(
                 EffectTarget.Player, StatType.AttackPower, baseAttackPower)
             : baseAttackPower;
-        Rigidbody2D body = GetComponent<Rigidbody2D>();
         var shot = new BowShot
         {
             position = bodyCollider.bounds.center,
-            velocity = aim * speed,
-            // Use the applied room gravity, never the pending card value.
-            gravity = Physics2D.gravity * (body != null ? body.gravityScale : 1f)
-                * Mathf.Max(0f, bowGravityMultiplier),
+            velocity = BowLaunchVelocity(aim, charge),
+            gravity = BowRoomGravity(),
             damage = Mathf.Max(0f, power) * Mathf.Max(0f, bowDamageMultiplier),
             remaining = Mathf.Max(.1f, bowProjectileLifetime)
         };
@@ -161,27 +291,8 @@ public sealed partial class SwordAttack
         {
             BowShot shot = bowShots[i];
             float dt = Mathf.Min(Time.fixedDeltaTime, shot.remaining);
-            Vector2 end = shot.position + (shot.velocity + shot.gravity * (.5f * dt)) * dt;
-            float nearest = float.PositiveInfinity;
-            EnemyLife target = null;
-            bool collision = false;
-            foreach (var hit in Physics2D.LinecastAll(shot.position, end))
-            {
-                Collider2D collider = hit.collider;
-                if (collider == null || collider.isTrigger || hit.distance > nearest) continue;
-                if (collider.CompareTag("Ground"))
-                {
-                    nearest = hit.distance;
-                    target = null;
-                    collision = true;
-                    continue;
-                }
-                var enemy = collider.GetComponentInParent<EnemyLife>();
-                if (enemy == null || enemy.IsDead || (collision && hit.distance >= nearest)) continue;
-                nearest = hit.distance;
-                target = enemy;
-                collision = true;
-            }
+            Vector2 end = BowStep(shot.position, shot.velocity, shot.gravity, dt);
+            bool collision = TryGetBowCollision(shot.position, end, out _, out EnemyLife target);
 
             shot.remaining -= dt;
             if (collision || shot.remaining <= 0f)
