@@ -28,6 +28,9 @@ public class MapTree : MonoBehaviour
     [Header("Combat budget")]
     public MapDifficultyPlanner.Settings difficulty = new MapDifficultyPlanner.Settings();
 
+    [Header("Large platform count")]
+    public RoomPlatformPlanner.Settings largePlatforms = new RoomPlatformPlanner.Settings();
+
     public class Node
     {
 
@@ -41,6 +44,8 @@ public class MapTree : MonoBehaviour
         // Planned once per stage, independently of physical room realization.
         public float combatBudget;
         public int combatGrade;
+        // Logical island count, excluding entry, doors and connector platforms.
+        public int plannedLargePlatformCount;
 
         // 이제 트리가 아니라 그래프이므로
         // children보다는 connections라는 이름이 더 적절함
@@ -503,6 +508,7 @@ public class MapTree : MonoBehaviour
             rooms[i].isStart = i == 0;
         }
         MapDifficultyPlanner.Assign(rooms, difficulty);
+        RoomPlatformPlanner.Assign(rooms, largePlatforms);
     }
 
     private void GenerateMapCore()

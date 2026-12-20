@@ -18,7 +18,8 @@ public static class GenerationSeed
         EnemySpawn = 9,
         StructureContent = 10,
         RewardContent = 11,
-        CombatBudget = 12
+        CombatBudget = 12,
+        LargePlatform = 13
     }
 
     public static int NewRunSeed() => BitConverter.ToInt32(Guid.NewGuid().ToByteArray(), 0);

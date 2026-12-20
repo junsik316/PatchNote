@@ -50,6 +50,10 @@ public static class RoomSeedChecks
             tree.GenerateMap(stageSeed);
             var rooms = tree.GetRooms();
             rooms[2].type = MapTree.NodeType.reward;
+            // This fixture changes a room type after generation; update its
+            // planned budget/count before creating its RoomData.
+            MapDifficultyPlanner.Assign(rooms, tree.difficulty);
+            RoomPlatformPlanner.Assign(rooms, tree.largePlatforms);
             RoomData a = manager.GetRoomData(rooms[1]);
             RoomData b = manager.GetRoomData(rooms[2]);
             RoomData boss = manager.GetRoomData(rooms[3]);
@@ -60,6 +64,8 @@ public static class RoomSeedChecks
             Random.State beforeLayout = Random.state;
             maker.GenerateLayoutFromSeed(a);
             string firstA = LayoutSignature(a);
+            var firstSlots = a.largePlatformSlots;
+            Require(firstSlots.Count == rooms[1].plannedLargePlatformCount, "Logical island count mismatch.");
             Require(Random.state.Equals(beforeLayout), "Room generation changed ambient RNG.");
             a.isCleared = true;
             a.collectedRewardPlatforms.Add(1);
@@ -81,6 +87,7 @@ public static class RoomSeedChecks
             Require(firstB == LayoutSignature(b), "Reward room replay differs.");
             maker.GenerateLayoutFromSeed(a);
             Require(firstA == LayoutSignature(a), "Room replay differs.");
+            Require(ReferenceEquals(firstSlots, a.largePlatformSlots), "Layout rebuild replaced logical islands.");
             Require(Random.state.Equals(beforeLayout), "Rebuild changed ambient RNG.");
             Require(a.isCleared && a.collectedRewardPlatforms.Count == 1 &&
                 a.collectedRewardPlatforms[0] == 1, "Rebuild reset room progress.");

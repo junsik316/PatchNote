@@ -326,6 +326,7 @@ public class MapManager : MonoBehaviour
             data = new RoomData { node = node, roomSeed = node.roomSeed };
             roomDataDictionary.Add(node, data);
         }
+        RoomPlatformPlanner.EnsurePlan(data);
         return data;
     }
 

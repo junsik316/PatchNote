@@ -2395,6 +2395,25 @@ MonoBehaviour:
     gradeIII: 80
     gradeIV: 120
     gradeV: 180
+  largePlatforms:
+    common:
+      referenceBudget: 75
+      referenceCount: 4
+      exponent: 0.5
+      minimum: 2
+      maximum: 6
+    hard:
+      referenceBudget: 150
+      referenceCount: 3
+      exponent: 0.5
+      minimum: 2
+      maximum: 4
+    reward:
+      referenceBudget: 30
+      referenceCount: 1.25
+      exponent: 0.5
+      minimum: 1
+      maximum: 2
 --- !u!114 &1890698964
 MonoBehaviour:
   m_ObjectHideFlags: 0

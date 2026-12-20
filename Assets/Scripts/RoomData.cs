@@ -21,6 +21,12 @@ public class RoomData
     public int floorTileY;
     public RoomMaker.RoomLayoutType layoutType;
 
+    // Logical large islands, fixed before content assignment / realization.
+    // These are not indices into platforms (which includes legacy geometry).
+    public bool largePlatformPlanCreated;
+    public List<RoomPlatformPlanner.LargePlatformSlot> largePlatformSlots =
+        new List<RoomPlatformPlanner.LargePlatformSlot>();
+
     // Content manifest, independent of the movement profile.
     public bool contentPlanned;
     public List<int> enemyContentRules = new List<int>();

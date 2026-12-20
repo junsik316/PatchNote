@@ -360,6 +360,7 @@ public class RoomMaker : MonoBehaviour
         if (data == null || data.node == null || mapManager == null || mapTree == null)
             throw new System.ArgumentException("RoomMaker: missing seeded layout inputs.");
 
+        RoomPlatformPlanner.EnsurePlan(data);
         currentNode = data.node;
         CacheBaseMovementProfile();
         ResetLayoutState();
@@ -2394,6 +2395,7 @@ public class RoomMaker : MonoBehaviour
         var log = new System.Text.StringBuilder();
         log.Append($"[RoomGen] {(restored ? "Restored" : "Generated")} room={currentNode.roomIndex} seed={data.roomSeed} type={currentNode.type} layout={data.layoutType} topology={topology} size={Mapsize} doors={doors} sharedPlatforms={shared} encounterPlatforms={encounters} onMainRoute={routeEncounters} structures={structures}");
         log.Append($" aspect={Mapsize.x / (float)Mathf.Max(1, Mapsize.y - floorTileY):F2} reconnections={(restored && data.layoutType != RoomLayoutType.SingleRoute && data.layoutType != RoomLayoutType.SeparateRoutes && data.layoutType != RoomLayoutType.IntersectingRoutes ? "n/a" : reconnections.ToString())} routeFallbacks={(restored ? "n/a" : routeFallbackCount.ToString())}");
+        log.Append($" combatBudget={currentNode.combatBudget:F1} plannedLargePlatforms={data.largePlatformSlots.Count}");
         log.Append($" infillPlatforms={(restored ? "n/a" : infillCount.ToString())} floorRecoveryLinks={(restored ? "n/a" : floorRecoveryLinks.ToString())}");
         log.Append($" minDoorDistance={(float.IsInfinity(separation) ? "n/a" : separation.ToString("F1"))} alternateRoutes={(restored ? "n/a" : extraRouteCount.ToString())}");
         foreach (var pair in routeLengths) log.Append($" route{pair.Key}Platforms={pair.Value}");

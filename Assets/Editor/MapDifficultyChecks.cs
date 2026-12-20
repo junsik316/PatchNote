@@ -18,10 +18,11 @@ public static class MapDifficultyChecks
             MapTree tree = root.AddComponent<MapTree>();
             CheckStageBudgets(tree);
             CheckAllocationStages();
+            CheckLargePlatformCounts();
             CheckRoutes();
             CheckFit();
             CheckLabels();
-            Debug.Log("[MapDifficultyChecks] PASS: 256 stage seeds, type budgets, degree/adjacency/seed variation, route operations, fit and text labels.");
+            Debug.Log("[MapDifficultyChecks] PASS: 256 stage seeds, type budgets, degree/adjacency/seed variation, large platform counts and slot replay, route operations, fit and text labels.");
         }
         finally
         {
@@ -40,12 +41,16 @@ public static class MapDifficultyChecks
             tree.GenerateMap(i);
             Require(Random.state.Equals(before), "Ambient random stream was changed.");
             var saved = new List<float>();
+            var savedCounts = new List<int>();
             var totals = new Dictionary<MapTree.NodeType, double>();
             var counts = new Dictionary<MapTree.NodeType, int>();
             float firstCommon = -1f;
             foreach (MapTree.Node node in tree.GetRooms())
             {
                 saved.Add(node.combatBudget);
+                savedCounts.Add(node.plannedLargePlatformCount);
+                Require(node.plannedLargePlatformCount == RoomPlatformPlanner.CalculateCount(node, tree.largePlatforms),
+                    "Stage platform count differs from policy.");
                 if (node.isStart || node.type == MapTree.NodeType.boss)
                 {
                     Require(node.combatBudget == 0f, "Start/Boss consumed procedural budget.");
@@ -76,7 +81,10 @@ public static class MapDifficultyChecks
             Require(Random.state.Equals(before), "Replay changed ambient RNG.");
             Require(tree.GetRooms().Count == saved.Count, "Graph replay changed count.");
             for (int j = 0; j < saved.Count; j++)
+            {
                 Require(tree.GetRooms()[j].combatBudget == saved[j], "Budget replay changed.");
+                Require(tree.GetRooms()[j].plannedLargePlatformCount == savedCounts[j], "Platform count replay changed.");
+            }
         }
         Require(sawVariation, "No common room variation.");
     }
@@ -107,6 +115,71 @@ public static class MapDifficultyChecks
         float value = a.combatBudget;
         MapDifficultyPlanner.Assign(new[] { b, a }, settings);
         Require(value == a.combatBudget, "Enumeration order changed allocation.");
+    }
+
+    private static void CheckLargePlatformCounts()
+    {
+        var settings = new RoomPlatformPlanner.Settings();
+        var node = Node(0);
+        foreach (var type in new[] { MapTree.NodeType.common, MapTree.NodeType.hard,
+            MapTree.NodeType.reward, MapTree.NodeType.elite })
+        {
+            node.type = type;
+            int previous = 0;
+            for (int budget = 0; budget <= 1000; budget++)
+            {
+                node.combatBudget = budget;
+                int count = RoomPlatformPlanner.CalculateCount(node, settings);
+                Require(count >= previous, "Count must not decrease as budget increases.");
+                previous = count;
+            }
+        }
+
+        node.type = MapTree.NodeType.common;
+        node.combatBudget = 30f;
+        Require(RoomPlatformPlanner.CalculateCount(node, settings) == 3, "Common low count.");
+        node.combatBudget = 75f;
+        Require(RoomPlatformPlanner.CalculateCount(node, settings) == 4, "Common reference count.");
+        node.combatBudget = 120f;
+        Require(RoomPlatformPlanner.CalculateCount(node, settings) == 5, "Common high count.");
+        node.type = MapTree.NodeType.hard;
+        node.combatBudget = 90f;
+        Require(RoomPlatformPlanner.CalculateCount(node, settings) == 2, "Hard low count.");
+        node.combatBudget = 210f;
+        Require(RoomPlatformPlanner.CalculateCount(node, settings) == 4, "Hard high count.");
+        node.type = MapTree.NodeType.reward;
+        node.combatBudget = 30f;
+        Require(RoomPlatformPlanner.CalculateCount(node, settings) == 1, "Reward reference count.");
+        node.combatBudget = 60f;
+        Require(RoomPlatformPlanner.CalculateCount(node, settings) == 2, "Reward high count.");
+        node.type = MapTree.NodeType.elite;
+        Require(RoomPlatformPlanner.CalculateCount(node, settings) == 1, "Elite must use a single arena.");
+        node.type = MapTree.NodeType.boss;
+        Require(RoomPlatformPlanner.CalculateCount(node, settings) == 0, "Boss uses separate geometry.");
+        node.type = MapTree.NodeType.common;
+        node.isStart = true;
+        Require(RoomPlatformPlanner.CalculateCount(node, settings) == 0, "Start uses separate geometry.");
+        node.isStart = false;
+        node.combatBudget = 75f;
+        RoomPlatformPlanner.Assign(new[] { node }, settings);
+
+        var room = new RoomData { node = node, roomSeed = node.roomSeed };
+        var replay = new RoomData { node = node, roomSeed = node.roomSeed };
+        Random.State before = Random.state;
+        RoomPlatformPlanner.EnsurePlan(room);
+        RoomPlatformPlanner.EnsurePlan(replay);
+        Require(Random.state.Equals(before), "Planning slots changed the ambient RNG.");
+        Require(room.largePlatformSlots.Count == 4, "Incorrect number of logical slots.");
+        var seeds = new HashSet<int>();
+        for (int i = 0; i < room.largePlatformSlots.Count; i++)
+        {
+            var slot = room.largePlatformSlots[i];
+            Require(slot.slotId == i && seeds.Add(slot.seed), "Slot ID/seed is not unique.");
+            Require(slot.seed == replay.largePlatformSlots[i].seed, "Slot seed did not replay.");
+        }
+        var original = room.largePlatformSlots;
+        RoomPlatformPlanner.EnsurePlan(room);
+        Require(ReferenceEquals(original, room.largePlatformSlots), "Replanning replaced slots.");
     }
 
     private static void CheckRoutes()
