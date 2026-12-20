@@ -429,6 +429,7 @@ public class Playercontroller : MonoBehaviour
     public void TeleportForRoomTransition(Vector3 destination)
     {
         weapons?.CancelWeaponMotion();
+        weapons?.ClearBowProjectiles();
         nearbyDoor = null;
         RefreshDoorPreview();
         moveVector = Vector2.zero;

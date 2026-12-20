@@ -4,7 +4,7 @@ using UnityEngine.InputSystem;
 
 public sealed partial class SwordAttack
 {
-    private enum Weapon { Sword, Spear, Hammer }
+    private enum Weapon { Sword, Spear, Hammer, Bow }
     private enum Motion { None, Dash, Slam }
     private Playercontroller motor;
     private Weapon selected, unlocked;
@@ -39,19 +39,25 @@ public sealed partial class SwordAttack
 
     public void GrantRoomWeapon()
     {
-        if (unlocked != Weapon.Hammer) unlocked++;
+        if (unlocked != Weapon.Bow) unlocked++;
     }
 
     private void Update()
     {
         if (Time.timeScale <= 0 || motor == null || motor.HitLocked || motion != Motion.None ||
-            playerInput == null || !playerInput.inputIsActive) return;
+            playerInput == null || !playerInput.inputIsActive)
+        {
+            CancelBowCharge();
+            return;
+        }
+        Weapon previous = selected;
         var keys = Keyboard.current;
         if (keys != null)
         {
             if (keys.digit1Key.wasPressedThisFrame) selected = Weapon.Sword;
             if (keys.digit2Key.wasPressedThisFrame && unlocked != Weapon.Sword) selected = Weapon.Spear;
-            if (keys.digit3Key.wasPressedThisFrame && unlocked == Weapon.Hammer) selected = Weapon.Hammer;
+            if (keys.digit3Key.wasPressedThisFrame && (int)unlocked >= (int)Weapon.Hammer) selected = Weapon.Hammer;
+            if (keys.digit4Key.wasPressedThisFrame && unlocked == Weapon.Bow) selected = Weapon.Bow;
         }
         if (Mouse.current != null)
         {
@@ -62,6 +68,12 @@ public sealed partial class SwordAttack
                 int step = scroll > 0f ? 1 : -1;
                 selected = (Weapon)(((int)selected + step + count) % count);
             }
+        }
+        if (selected != previous) CancelBowCharge();
+        if (selected == Weapon.Bow)
+        {
+            UpdateBow();
+            return;
         }
         if (selected == Weapon.Sword && Mouse.current != null &&
             Mouse.current.rightButton.wasPressedThisFrame && Time.time >= swordWaveReadyAt &&
@@ -252,6 +264,7 @@ public sealed partial class SwordAttack
 
     public void CancelWeaponMotion()
     {
+        CancelBowCharge();
         RestoreSlamEnemyCollisions();
         motion = Motion.None;
         landedAt = -1f;
@@ -498,11 +511,13 @@ public sealed partial class SwordAttack
     private void OnGUI()
     {
         if (Time.timeScale <= 0) return;
-        string hint = selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :
+        string hint = selected == Weapon.Bow ? BowHint : selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :
             selected == Weapon.Hammer ? "LMB Swing / Air slam" : (Time.time >= swordWaveReadyAt ? "LMB Slash / RMB Wave READY" : $"LMB Slash / Wave {swordWaveReadyAt - Time.time:F1}s");
         string slots = selected == Weapon.Sword ? "[1 Sword]" : "1 Sword";
         if (unlocked != Weapon.Sword) slots += selected == Weapon.Spear ? "   [2 Spear]" : "   2 Spear";
-        if (unlocked == Weapon.Hammer) slots += selected == Weapon.Hammer ? "   [3 Hammer]" : "   3 Hammer";
-        GUI.Box(new Rect(Screen.width * .5f - 155, Screen.height - 57, 310, 48), slots + "   (Wheel)\n" + hint);
+        if ((int)unlocked >= (int)Weapon.Hammer) slots += selected == Weapon.Hammer ? "   [3 Hammer]" : "   3 Hammer";
+        if (unlocked == Weapon.Bow) slots += selected == Weapon.Bow ? "   [4 Bow]" : "   4 Bow";
+        float boxWidth = unlocked == Weapon.Bow ? 430f : 310f;
+        GUI.Box(new Rect(Screen.width * .5f - boxWidth * .5f, Screen.height - 57, boxWidth, 48), slots + "   (Wheel)\n" + hint);
     }
 }

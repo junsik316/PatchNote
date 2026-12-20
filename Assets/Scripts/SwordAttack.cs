@@ -85,6 +85,7 @@ public sealed partial class SwordAttack : MonoBehaviour
     private void OnDisable()
     {
         StopSwordWave();
+        ClearBowProjectiles();
         CancelWeaponMotion();
         UnsubscribeInput();
 
@@ -123,6 +124,7 @@ public sealed partial class SwordAttack : MonoBehaviour
             return;
 
         if (motion != Motion.None || motor == null || motor.HitLocked) return;
+        if (selected == Weapon.Bow) return; // Bow owns press/release input in UpdateBow.
         if (selected != Weapon.Sword)
         {
             BeginRewardAttack(false);
@@ -287,6 +289,7 @@ public sealed partial class SwordAttack : MonoBehaviour
     {
         StopSwordWave();
         swordWaveReadyAt = 0f;
+        ClearBowProjectiles();
         CancelWeaponMotion();
         selected = unlocked = Weapon.Sword;
         nextAttackTime = 0f;
