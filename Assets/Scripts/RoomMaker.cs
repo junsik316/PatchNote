@@ -36,6 +36,7 @@ public class RoomMaker : MonoBehaviour
         public List<int> enemyRuleSlots = new List<int>();
         public string structureKind;
         public int structureGroup;
+        public List<int> rewardIds = new List<int>();
         public RectInt structureFootprint;
         public List<int> mainRouteIds = new List<int>();
         public List<int> mainRouteOrders = new List<int>();
@@ -361,6 +362,23 @@ public class RoomMaker : MonoBehaviour
             // Random streams for the trunk/door routes, encounters and infill
             // are separate, so changes in RNG consumption do not shift them.
             PlanEnemyRules();
+            if (!data.contentPlanned)
+            {
+                data.enemyContentRules = new List<int>(pendingEnemyRules);
+                data.structureContentKinds.Clear();
+                for (int i = 0; i < (pendingEnemyRules.Count + 3) / 4; i++)
+                    using (new GenerationSeed.Scope(GenerationSeed.Derive(data.roomSeed,
+                        GenerationSeed.Stream.StructureContent, i)))
+                        data.structureContentKinds.Add(Random.value < StructureChance ? ChooseStructure() : "");
+                if (currentNode.type == MapTree.NodeType.reward)
+                    using (new GenerationSeed.Scope(GenerationSeed.Derive(data.roomSeed,
+                        GenerationSeed.Stream.StructureContent, data.structureContentKinds.Count)))
+                        data.structureContentKinds.Add(ChooseStructure());
+                data.contentPlanned = true;
+            }
+            pendingEnemyRules.Clear();
+            pendingEnemyRules.AddRange(data.enemyContentRules);
+            activeContent = data;
             using (new GenerationSeed.Scope(
                 GenerationSeed.Derive(data.roomSeed, GenerationSeed.Stream.Terrain)))
             {
@@ -1100,24 +1118,26 @@ public class RoomMaker : MonoBehaviour
             first.structureFootprint = area;
             reservedStructures.Add(area);
             protectedJumps.AddRange(arcs);
-            if (kind == "Stronghold" || kind == "Treasury")
-                second.elements.Add(Platform.PlatformElement.Item);
+
             anchor = first;
             return true;
         }
         return false;
     }
 
+    private RoomData activeContent;
+
     private void AddEncounterTerrain()
     {
-        int cursor = 0, group = 0;
+        int cursor = 0;
         while (cursor < pendingEnemyRules.Count)
         {
             int count = Mathf.Min(4, pendingEnemyRules.Count - cursor);
-            string kind = Random.value < StructureChance ? ChooseStructure() : null;
+            string kind = activeContent.structureContentKinds[cursor / 4];
             int width = Mathf.Max(10, count * 4 + 4);
             Platform p = null;
-            if (kind != null && !TryPlaceStructure(kind, width, ++group, out p))
+            int contentIndex = cursor / 4;
+            if (!string.IsNullOrEmpty(kind) && !TryPlaceStructure(kind, width, contentIndex + 1, out p))
                 Debug.LogWarning("RoomMaker: no valid footprint for " + kind + ".", this);
             if (p == null && !TryFieldPlatform(width, false, false, out p))
             {
@@ -1127,6 +1147,8 @@ public class RoomMaker : MonoBehaviour
                         candidate.enemyRuleSlots.Count == 0) { p = candidate; break; }
                 Debug.LogWarning("RoomMaker: encounter shelf fallback; spacing may be reduced.", this);
             }
+            if (kind == "Stronghold" || kind == "Treasury")
+                AssignReward(p, contentIndex + 1);
             if (!p.elements.Contains(Platform.PlatformElement.Enemy))
                 p.elements.Add(Platform.PlatformElement.Enemy);
             for (int i = 0; i < count; i++)
@@ -1135,10 +1157,11 @@ public class RoomMaker : MonoBehaviour
         if (currentNode.type == MapTree.NodeType.reward)
         {
             Platform reward;
-            if (TryPlaceStructure(ChooseStructure(), 10, ++group, out reward) ||
-                TryFieldPlatform(10, true, false, out reward))
-                if (!reward.elements.Contains(Platform.PlatformElement.Item))
-                    reward.elements.Add(Platform.PlatformElement.Item);
+            int index = activeContent.structureContentKinds.Count - 1;
+            if (!TryPlaceStructure(activeContent.structureContentKinds[index], 10, index + 1, out reward) &&
+                !TryFieldPlatform(10, true, false, out reward))
+                reward = mainPath[0];
+            AssignReward(reward, index + 1);
         }
     }
 
@@ -2045,13 +2068,22 @@ public class RoomMaker : MonoBehaviour
         }
     }
 
+    private void AssignReward(Platform p, int slot)
+    {
+        int id = GenerationSeed.Derive(activeContent.roomSeed, GenerationSeed.Stream.RewardContent, slot);
+        if (!p.rewardIds.Contains(id)) p.rewardIds.Add(id);
+        if (!activeContent.collectedRewardIds.Contains(id) &&
+            !p.elements.Contains(Platform.PlatformElement.Item))
+            p.elements.Add(Platform.PlatformElement.Item);
+    }
+
     private void PlacePlatformElements()
     {
         // Keep the existing reward markers. Ensure a non-start combat/reward room
         // also has a reachable exploration reward if no structure supplied one.
         if (currentNode == mapTree.GetStartNode() || currentNode.type == MapTree.NodeType.boss) return;
         foreach (Platform p in platforms)
-            if (p.elements.Contains(Platform.PlatformElement.Item)) return;
+            if (p.rewardIds.Count > 0) return;
         Platform best = null;
         float score = float.NegativeInfinity;
         foreach (Platform p in platforms)
@@ -2062,7 +2094,7 @@ public class RoomMaker : MonoBehaviour
                 Vector2Int.Distance(p.position, platforms[0].position) * 0.25f;
             if (value > score) { score = value; best = p; }
         }
-        if (best != null) best.elements.Add(Platform.PlatformElement.Item);
+        AssignReward(best ?? platforms[0], 0);
     }
 
     private void DrawRoomBoundary()
@@ -2238,6 +2270,7 @@ public class RoomMaker : MonoBehaviour
             copy.elements = new List<Platform.PlatformElement>(p.elements);
             copy.targetNode = p.targetNode;
             copy.enemyRuleSlots = new List<int>(p.enemyRuleSlots);
+            copy.rewardIds = new List<int>(p.rewardIds);
             copy.structureKind = p.structureKind;
             copy.structureGroup = p.structureGroup;
             copy.structureFootprint = p.structureFootprint;
@@ -2260,6 +2293,7 @@ public class RoomMaker : MonoBehaviour
             copy.elements = new List<Platform.PlatformElement>(saved.elements);
             copy.targetNode = saved.targetNode;
             copy.enemyRuleSlots = new List<int>(saved.enemyRuleSlots ?? new List<int>());
+            copy.rewardIds = new List<int>(saved.rewardIds ?? new List<int>());
             copy.structureKind = saved.structureKind;
             copy.structureGroup = saved.structureGroup;
             copy.structureFootprint = saved.structureFootprint;

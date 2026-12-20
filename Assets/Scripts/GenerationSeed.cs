@@ -15,7 +15,9 @@ public static class GenerationSeed
         Encounters = 6,
         AlternateRoutes = 7,
         Infill = 8,
-        EnemySpawn = 9
+        EnemySpawn = 9,
+        StructureContent = 10,
+        RewardContent = 11
     }
 
     public static int NewRunSeed() => BitConverter.ToInt32(Guid.NewGuid().ToByteArray(), 0);

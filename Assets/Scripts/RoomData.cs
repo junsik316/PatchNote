@@ -20,6 +20,12 @@ public class RoomData
     public int floorTileY;
     public RoomMaker.RoomLayoutType layoutType;
 
+    // Content manifest, independent of the movement profile.
+    public bool contentPlanned;
+    public List<int> enemyContentRules = new List<int>();
+    public List<string> structureContentKinds = new List<string>();
+    public List<int> collectedRewardIds = new List<int>();
+
     // Stable platform indices in the saved room layout; collected once per run.
     public List<int> collectedRewardPlatforms = new List<int>();
 
