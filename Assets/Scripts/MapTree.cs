@@ -25,6 +25,9 @@ public class MapTree : MonoBehaviour
     [Header("Extra Connection")]
     public int ExtraConnectionCount = 5;
 
+    [Header("Combat budget")]
+    public MapDifficultyPlanner.Settings difficulty = new MapDifficultyPlanner.Settings();
+
     public class Node
     {
 
@@ -34,6 +37,10 @@ public class MapTree : MonoBehaviour
         // Stable within the stage graph, assigned in node creation order.
         public int roomIndex = -1;
         public int roomSeed;
+        public bool isStart;
+        // Planned once per stage, independently of physical room realization.
+        public float combatBudget;
+        public int combatGrade;
 
         // 이제 트리가 아니라 그래프이므로
         // children보다는 connections라는 이름이 더 적절함
@@ -493,7 +500,9 @@ public class MapTree : MonoBehaviour
             rooms[i].roomIndex = i;
             rooms[i].roomSeed = GenerationSeed.Derive(stageSeed,
                 GenerationSeed.Stream.Room, i);
+            rooms[i].isStart = i == 0;
         }
+        MapDifficultyPlanner.Assign(rooms, difficulty);
     }
 
     private void GenerateMapCore()

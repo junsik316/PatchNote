@@ -3,83 +3,139 @@ using UnityEngine.UI;
 
 public class NodeUI : MonoBehaviour
 {
+    // Old prefab reference retained for migration. Room identity is text-only.
     public Image icon;
-
-    public Sprite commonSprite;
-    public Sprite hardSprite;
-    public Sprite eliteSprite;
-    public Sprite rewardSprite;
-    public Sprite bossSprite;
+    [SerializeField] private Font labelFont;
+    [SerializeField] private bool showBudgetOnHover = true;
     private MapTree.Node currentNode;
-    private Color originalColor = Color.white;
+    private Text roomLabel, gradeLabel, orderLabel, budgetLabel;
+    private Color roomColor, gradeColor;
+    private Color routeColor;
+    private int routeOrder;
+    private bool isHovered, isConnected, hasHover;
+    private Color hoveredColor, connectedColor;
+    private float unrelatedOpacity;
 
     public void SetNode(MapTree.Node node)
     {
         currentNode = node;
-        switch (node.type)
+        if (icon != null) icon.enabled = false;
+        if (labelFont == null)
+            labelFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        if (roomLabel == null)
         {
-            case MapTree.NodeType.common:
-                icon.sprite = commonSprite;
-                break;
-
-            case MapTree.NodeType.hard:
-                icon.sprite = hardSprite;
-                break;
-
-            case MapTree.NodeType.elite:
-                icon.sprite = eliteSprite;
-                break;
-
-            case MapTree.NodeType.reward:
-                icon.sprite = rewardSprite;
-                break;
-
-            case MapTree.NodeType.boss:
-                icon.sprite = bossSprite;
-                break;
+            roomLabel = CreateLabel("RoomType", 14f, 38f, 20);
+            gradeLabel = CreateLabel("CombatGrade", -17f, 35f, 27);
+            orderLabel = CreateLabel("RouteOrder", 40f, 18f, 15);
+            budgetLabel = CreateLabel("Budget", -40f, 18f, 14);
         }
-
-        if (icon != null)
-            originalColor = icon.color;
+        roomLabel.text = node.isStart ? "START" : node.type.ToString().ToUpperInvariant();
+        gradeLabel.text = RomanGrade(node.combatGrade);
+        roomColor = Color.white;
+        gradeColor = GradeColor(node.combatGrade);
+        budgetLabel.text = node.isStart ? "0" :
+            node.type == MapTree.NodeType.boss ? "BOSS" :
+            node.combatBudget.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+        Refresh();
     }
 
-    public void SetHoverState(
-        bool isHovered,
-        bool isConnected,
-        bool hasHover,
-        Color hoveredColor,
-        Color connectedColor,
-        float unrelatedOpacity)
+    public static string RomanGrade(int grade)
     {
-        if (icon == null)
-            return;
-
-        if (!hasHover)
+        switch (grade)
         {
-            icon.color = originalColor;
-            return;
-        }
-
-        if (isHovered)
-        {
-            icon.color = new Color(hoveredColor.r, hoveredColor.g,
-                hoveredColor.b, originalColor.a);
-        }
-        else if (isConnected)
-        {
-            icon.color = new Color(connectedColor.r, connectedColor.g,
-                connectedColor.b, originalColor.a);
-        }
-        else
-        {
-            Color faded = originalColor;
-            faded.a *= Mathf.Clamp01(unrelatedOpacity);
-            icon.color = faded;
+            case 1: return "I";
+            case 2: return "II";
+            case 3: return "III";
+            case 4: return "IV";
+            case 5: return "V";
+            default: return "-";
         }
     }
 
-    public MapTree.Node GetNode()
+    private static Color GradeColor(int grade)
     {
-        return currentNode;
+        switch (grade)
+        {
+            case 1: return new Color(0.82f, 0.87f, 0.92f);
+            case 2: return new Color(0.55f, 0.91f, 0.66f);
+            case 3: return new Color(0.50f, 0.79f, 1f);
+            case 4: return new Color(1f, 0.74f, 0.36f);
+            case 5: return new Color(1f, 0.46f, 0.45f);
+            default: return Color.white;
+        }
     }
+
+    private Text CreateLabel(string objectName, float y, float height, int size)
+    {
+        var go = new GameObject(objectName, typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+        go.layer = gameObject.layer;
+        go.transform.SetParent(transform, false);
+        var rect = (RectTransform)go.transform;
+        rect.anchorMin = new Vector2(0f, 0.5f);
+        rect.anchorMax = new Vector2(1f, 0.5f);
+        rect.pivot = new Vector2(0.5f, 0.5f);
+        rect.sizeDelta = new Vector2(0f, height);
+        rect.anchoredPosition = new Vector2(0f, y);
+        Text label = go.GetComponent<Text>();
+        label.font = labelFont;
+        label.fontSize = size;
+        label.fontStyle = FontStyle.Bold;
+        label.alignment = TextAnchor.MiddleCenter;
+        label.resizeTextForBestFit = true;
+        label.resizeTextMinSize = 11;
+        label.resizeTextMaxSize = size;
+        label.raycastTarget = false;
+        var outline = go.AddComponent<Outline>();
+        outline.effectColor = new Color(0.03f, 0.05f, 0.08f, 0.95f);
+        outline.effectDistance = new Vector2(1f, -1f);
+        return label;
+    }
+
+    public void SetRouteState(int order, Color color)
+    {
+        routeOrder = order;
+        routeColor = color;
+        Refresh();
+    }
+
+    public void SetHoverState(bool hovered, bool connected, bool active,
+        Color hoveredTint, Color connectedTint, float fadedOpacity)
+    {
+        isHovered = hovered;
+        isConnected = connected;
+        hasHover = active;
+        hoveredColor = hoveredTint;
+        connectedColor = connectedTint;
+        unrelatedOpacity = fadedOpacity;
+        Refresh();
+    }
+
+    private void Refresh()
+    {
+        if (roomLabel == null) return;
+        bool reserved = routeOrder > 0;
+        float opacity = hasHover && !isHovered && !isConnected && !reserved
+            ? Mathf.Clamp01(unrelatedOpacity) : 1f;
+        Color tint = isHovered ? hoveredColor : reserved ? routeColor :
+            isConnected ? connectedColor : roomColor;
+        roomLabel.color = WithOpacity(tint, opacity);
+        gradeLabel.color = WithOpacity(gradeColor, opacity);
+        orderLabel.enabled = reserved;
+        if (reserved)
+        {
+            orderLabel.text = routeOrder.ToString();
+            orderLabel.color = routeColor;
+        }
+        budgetLabel.enabled = showBudgetOnHover && isHovered &&
+            currentNode != null && !currentNode.isStart && currentNode.type != MapTree.NodeType.boss;
+        budgetLabel.color = Color.white;
+    }
+
+    private static Color WithOpacity(Color color, float opacity)
+    {
+        color.a *= opacity;
+        return color;
+    }
+
+    public MapTree.Node GetNode() => currentNode;
 }

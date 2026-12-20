@@ -531,7 +531,7 @@ MonoBehaviour:
   mapContent: {fileID: 491684552}
   miniMapCamera: {fileID: 614167076}
   miniCameraSize: 5
-  mapPadding: 25
+  mapPadding: 1.15
   playerNodeUI: {fileID: 1037818538}
   mapManager: {fileID: 1890698966}
   mapMaker: {fileID: 1237805739}
@@ -2370,6 +2370,31 @@ MonoBehaviour:
   MaxBranchLength: 6
   BranchCount: 5
   ExtraConnectionCount: 5
+  difficulty:
+    common:
+      minimum: 30
+      baseline: 75
+      maximum: 120
+    hard:
+      minimum: 90
+      baseline: 150
+      maximum: 210
+    elite:
+      minimum: 100
+      baseline: 160
+      maximum: 220
+    reward:
+      minimum: 10
+      baseline: 30
+      maximum: 60
+    degreeExponent: 0.4
+    adjacencyStrength: 0.3
+    adjacencyReference: 75
+    seedVariation: 0.15
+    gradeII: 40
+    gradeIII: 80
+    gradeIV: 120
+    gradeV: 180
 --- !u!114 &1890698964
 MonoBehaviour:
   m_ObjectHideFlags: 0

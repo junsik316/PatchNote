@@ -44,6 +44,40 @@ public class MapMaker : MonoBehaviour
         new Color(0.35f, 1f, 0.65f);
 
     private MapTree.Node doorPreviewNode;
+    private bool fullMapMode;
+
+    public void SetFullMapMode(bool open)
+    {
+        fullMapMode = open;
+        RefreshHighlight();
+    }
+
+    [Header("Reserved route")]
+    public Color reservedRouteColor = new Color(0.30f, 0.90f, 1f);
+    [Min(1f)] public float reservedLineWidthMultiplier = 2.4f;
+    private readonly List<MapTree.Node> reservedRoute = new List<MapTree.Node>();
+    private readonly Dictionary<MapTree.Node, int> reservedOrder = new Dictionary<MapTree.Node, int>();
+
+    public void SetReservedRoute(IReadOnlyList<MapTree.Node> route)
+    {
+        reservedRoute.Clear();
+        reservedOrder.Clear();
+        if (route != null)
+        {
+            for (int i = 0; i < route.Count; i++)
+            {
+                reservedRoute.Add(route[i]);
+                if (i > 0) reservedOrder[route[i]] = i;
+            }
+        }
+        RefreshHighlight();
+    }
+
+    private bool IsReservedEdge(MapTree.Node a, MapTree.Node b)
+    {
+        return MapRoutePlanner.IsConsecutiveEdge(reservedRoute, a, b);
+    }
+
 
     private readonly Dictionary<MapTree.Node, NodeUI> nodeViews =
         new Dictionary<MapTree.Node, NodeUI>();
@@ -161,17 +195,13 @@ public class MapMaker : MonoBehaviour
 
     private void RefreshHighlight()
     {
-        // 문 근처에 있으면 문 목적지가 마우스 Hover보다 우선.
-        MapTree.Node selected = doorPreviewNode ?? hoveredNode;
+        // Physical door preview remains in the small map; while the full map
+        // is open, mouse hover must not be masked by the nearby door.
+        bool showDoorPreview = !fullMapMode && doorPreviewNode != null;
+        MapTree.Node selected = showDoorPreview ? doorPreviewNode : hoveredNode;
         bool active = selected != null;
-
-        Color nodeColor = doorPreviewNode != null
-            ? doorPreviewNodeColor
-            : hoveredNodeColor;
-
-        Color lineColor = doorPreviewNode != null
-            ? doorPreviewLineColor
-            : hoveredLineColor;
+        Color nodeColor = showDoorPreview ? doorPreviewNodeColor : hoveredNodeColor;
+        Color lineColor = showDoorPreview ? doorPreviewLineColor : hoveredLineColor;
 
         foreach (KeyValuePair<MapTree.Node, NodeUI> entry in nodeViews)
         {
@@ -182,6 +212,8 @@ public class MapMaker : MonoBehaviour
             bool isConnected = active &&
                 selected.connections.Contains(entry.Key);
 
+            reservedOrder.TryGetValue(entry.Key, out int routeOrder);
+            entry.Value.SetRouteState(routeOrder, reservedRouteColor);
             entry.Value.SetHoverState(
                 isSelected,
                 isConnected,
@@ -199,6 +231,13 @@ public class MapMaker : MonoBehaviour
             bool isConnected = active &&
                 (edge.a == selected || edge.b == selected);
 
+            // Persistent reserved edges remain visible during transient hover.
+            if (IsReservedEdge(edge.a, edge.b))
+            {
+                edge.line.SetHoverState(true, true, reservedRouteColor, 1f,
+                    reservedLineWidthMultiplier);
+                continue;
+            }
             edge.line.SetHoverState(
                 active,
                 isConnected,
@@ -233,11 +272,18 @@ public class MapMaker : MonoBehaviour
         }
 
         for (int i = nodeContainer.childCount - 1; i >= 0; i--)
-            Destroy(nodeContainer.GetChild(i).gameObject);
+        {
+            GameObject old = nodeContainer.GetChild(i).gameObject;
+            old.SetActive(false);
+            Destroy(old);
+        }
+        nodeContainer.localScale = Vector3.one;
 
         nodeUIDictionary.Clear();
         nodeViews.Clear();
         lineViews.Clear();
+        reservedRoute.Clear();
+        reservedOrder.Clear();
 
         hoveredNode = null;
         doorPreviewNode = null; // 새 스테이지에서 이전 강조 제거
@@ -250,6 +296,7 @@ public class MapMaker : MonoBehaviour
         foreach (MapTree.Node node in nodes)
         {
             GameObject obj = Instantiate(nodePrefab, nodeContainer);
+            SetLayerRecursively(obj.transform, nodeContainer.gameObject.layer);
 
             RectTransform rect = obj.GetComponent<RectTransform>();
             if (rect == null)
@@ -275,7 +322,7 @@ public class MapMaker : MonoBehaviour
         }
 
         GenerateLines(nodes);
-        nodeContainer.localScale = Vector3.one;
+        RefreshHighlight();
     }
 
     // =========================================================
@@ -335,10 +382,20 @@ public class MapMaker : MonoBehaviour
 
         
 
+        // Recenter the actual node extents. The fixed-size parent RectTransform
+        // is not a valid bound for a generated (possibly asymmetric) graph.
+        Vector2 min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
+        Vector2 max = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
         foreach (MapTree.Node node in nodes)
         {
-            if (positions.TryGetValue(node, out Vector2 position))
-                node.mapPosition = position;
+            min = Vector2.Min(min, positions[node]);
+            max = Vector2.Max(max, positions[node]);
+        }
+        Vector2 center = (min + max) * 0.5f;
+        foreach (MapTree.Node node in nodes)
+        {
+            positions[node] -= center;
+            node.mapPosition = positions[node];
         }
     }
 
@@ -738,6 +795,7 @@ public class MapMaker : MonoBehaviour
             typeof(RectTransform)
         );
 
+        container.layer = nodeContainer.gameObject.layer;
         lineContainer = container.GetComponent<RectTransform>();
         lineContainer.SetParent(nodeContainer, false);
         lineContainer.anchorMin = Vector2.zero;
@@ -764,6 +822,7 @@ public class MapMaker : MonoBehaviour
                     continue;
 
                 GameObject obj = Instantiate(linePrefab, lineContainer);
+                SetLayerRecursively(obj.transform, nodeContainer.gameObject.layer);
 
                 RectTransform lineRect = obj.GetComponent<RectTransform>();
                 if (lineRect != null)
@@ -793,6 +852,35 @@ public class MapMaker : MonoBehaviour
         }
 
         lineContainer.SetAsFirstSibling();
+    }
+
+    private static void SetLayerRecursively(Transform root, int layer)
+    {
+        root.gameObject.layer = layer;
+        foreach (Transform child in root) SetLayerRecursively(child, layer);
+    }
+
+    // Actual generated node rectangle bounds in map-camera local coordinates.
+    public bool TryGetMapBounds(Camera camera, out Vector2 min, out Vector2 max)
+    {
+        min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
+        max = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
+        if (camera == null) return false;
+        var corners = new Vector3[4];
+        bool any = false;
+        foreach (RectTransform rect in nodeUIDictionary.Values)
+        {
+            if (rect == null || !rect.gameObject.activeInHierarchy) continue;
+            rect.GetWorldCorners(corners);
+            foreach (Vector3 corner in corners)
+            {
+                Vector3 local = camera.transform.InverseTransformPoint(corner);
+                min = Vector2.Min(min, new Vector2(local.x, local.y));
+                max = Vector2.Max(max, new Vector2(local.x, local.y));
+            }
+            any = true;
+        }
+        return any;
     }
 
     private void ResolveNodeOverlaps(

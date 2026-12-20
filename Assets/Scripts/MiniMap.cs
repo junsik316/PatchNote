@@ -1,4 +1,3 @@
-using Unity.VisualScripting;
 using UnityEngine;
 
 public class MiniMap : MonoBehaviour
@@ -9,7 +8,7 @@ public class MiniMap : MonoBehaviour
     [Header("미니맵 카메라")]
     public Camera miniMapCamera;
     public float miniCameraSize = 5f;
-    public float mapPadding = 1.1f;
+    [Range(1f, 2f)] public float mapPadding = 1.15f;
 
     [Header("플레이어 UI 갱신")]
     public RectTransform playerNodeUI;
@@ -17,180 +16,147 @@ public class MiniMap : MonoBehaviour
     public MapMaker mapMaker;
 
     [Header("전체 지도 확대/축소")]
-    [SerializeField, Min(0.01f)]
-    private float zoomSensitivity = 1f;
-
+    [SerializeField, Min(0.01f)] private float zoomSensitivity = 1f;
     private const float MinZoomSize = 3f;
-    private const float MaxZoomSize = 90f;
-
-    private const float ZoomLevelLimit = 10f;
-
-    private float zoomLevel = 0f;
-
-    private bool isFullMapOpen = false;
+    private const float DefaultMaxZoomSize = 90f;
+    private float minZoomSize = MinZoomSize;
+    private float maxZoomSize = DefaultMaxZoomSize;
+    private bool isFullMapOpen;
 
     private void Start()
     {
-        miniMapCamera.orthographicSize = miniCameraSize;
-        EnterFullMapMode();
+        if (miniMapCamera == null) return;
+        // The old 100x100 sprite was drawn over the room icon. Keep it as a
+        // small player marker above the new two-line text instead.
+        if (playerNodeUI != null && playerNodeUI.childCount > 0 &&
+            playerNodeUI.GetChild(0) is RectTransform marker)
+        {
+            marker.sizeDelta = new Vector2(24f, 24f);
+            marker.anchoredPosition = new Vector2(0f, 63f);
+        }
         ExitFullMapMode();
-        miniMapCamera.gameObject.SetActive(false);
-        miniMapCamera.gameObject.SetActive(true);
     }
 
     private void LateUpdate()
     {
-        if (isFullMapOpen)
-            return;
-
         UpdatePlayerNodeUI();
-        FollowPlayer();
+        if (!isFullMapOpen) FollowPlayer();
     }
 
-    //  諛⑹ 留寃 �댁  대
     private void UpdatePlayerNodeUI()
     {
-        if (mapManager.currentNode == null)
-            return;
-
-        RectTransform currentRoomUI =
-            mapMaker.GetNodeUI(mapManager.currentNode);
-
-        if (currentRoomUI == null)
-            return;
-
-        playerNodeUI.position = currentRoomUI.position;
+        if (mapManager == null || mapManager.currentNode == null ||
+            mapMaker == null || playerNodeUI == null) return;
+        RectTransform currentRoomUI = mapMaker.GetNodeUI(mapManager.currentNode);
+        if (currentRoomUI != null) playerNodeUI.position = currentRoomUI.position;
     }
 
-    // �댁 移 異�
     private void FollowPlayer()
     {
-        if (playerNodeUI == null)
-            return;
-
-        Vector3 targetPosition = playerNodeUI.position;
-
-        miniMapCamera.transform.position = new Vector3(
-            targetPosition.x,
-            targetPosition.y,
-            miniMapCamera.transform.position.z
-        );
+        if (playerNodeUI == null || miniMapCamera == null) return;
+        Vector3 local = miniMapCamera.transform.InverseTransformPoint(playerNodeUI.position);
+        PanCamera(new Vector2(local.x, local.y));
     }
-
-    // �泥 留 紐⑤ 吏
 
     public void EnterFullMapMode()
     {
         isFullMapOpen = true;
-
-        CenterOnMap();
-        SetFullMapCameraSize();
+        if (mapMaker != null) mapMaker.SetFullMapMode(true);
+        UpdatePlayerNodeUI();
+        FitFullMap();
     }
-
-    // �泥 留 紐⑤ 醫
 
     public void ExitFullMapMode()
     {
         isFullMapOpen = false;
-
-        miniMapCamera.orthographicSize = miniCameraSize;
-
+        if (mapMaker != null) mapMaker.SetFullMapMode(false);
+        if (miniMapCamera != null) miniMapCamera.orthographicSize = miniCameraSize;
         UpdatePlayerNodeUI();
         FollowPlayer();
     }
 
-    // 留듭 以ъ쇰 移대 대
+    public void FitFullMap()
+    {
+        CenterOnMap();
+        SetFullMapCameraSize();
+    }
+
+    private bool TryGetBounds(out Vector2 min, out Vector2 max)
+    {
+        min = max = Vector2.zero;
+        if (miniMapCamera == null) return false;
+        if (mapMaker != null && mapMaker.TryGetMapBounds(miniMapCamera, out min, out max))
+        {
+            if (playerNodeUI != null && playerNodeUI.childCount > 0 &&
+                playerNodeUI.GetChild(0) is RectTransform marker && marker.gameObject.activeInHierarchy)
+            {
+                var markerCorners = new Vector3[4];
+                marker.GetWorldCorners(markerCorners);
+                foreach (Vector3 corner in markerCorners)
+                {
+                    Vector3 local = miniMapCamera.transform.InverseTransformPoint(corner);
+                    min = Vector2.Min(min, new Vector2(local.x, local.y));
+                    max = Vector2.Max(max, new Vector2(local.x, local.y));
+                }
+            }
+            return true;
+        }
+        if (mapContent == null) return false;
+        var corners = new Vector3[4];
+        mapContent.GetWorldCorners(corners);
+        min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
+        max = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
+        foreach (Vector3 corner in corners)
+        {
+            Vector3 local = miniMapCamera.transform.InverseTransformPoint(corner);
+            min = Vector2.Min(min, new Vector2(local.x, local.y));
+            max = Vector2.Max(max, new Vector2(local.x, local.y));
+        }
+        return true;
+    }
+
     public void CenterOnMap()
     {
-        Vector3[] corners = new Vector3[4];
-        mapContent.GetWorldCorners(corners);
-
-        Vector3 center = (corners[0] + corners[2]) / 2f;
-
-        miniMapCamera.transform.position = new Vector3(
-            center.x,
-            center.y,
-            miniMapCamera.transform.position.z
-        );
+        if (TryGetBounds(out Vector2 min, out Vector2 max))
+            PanCamera((min + max) * 0.5f);
     }
 
-    // �泥 吏媛 移대쇱 ㅼ댁ㅻ濡  ш린 怨
+    public static float CalculateFitSize(Vector2 boundsSize, float aspect, float padding)
+    {
+        return Mathf.Max(0.01f, Mathf.Max(boundsSize.y * 0.5f,
+            boundsSize.x / (2f * Mathf.Max(0.01f, aspect))) * Mathf.Clamp(padding, 1f, 2f));
+    }
+
     public void SetFullMapCameraSize()
     {
-        Vector3[] corners = new Vector3[4];
-        mapContent.GetWorldCorners(corners);
-
-        float width = Vector3.Distance(corners[0], corners[3]);
-        float height = Vector3.Distance(corners[0], corners[1]);
-
-        float aspect = miniMapCamera.aspect;
-
-        float sizeByHeight = height / 2f;
-        float sizeByWidth = width / (2f * aspect);
-
-        float fittedSize =
-            Mathf.Max(sizeByHeight, sizeByWidth) * mapPadding;
-
-        // 점근선에 너무 가까우면 스크롤 반응이 둔해지므로
-        // 초기 크기만 범위 안쪽으로 제한한다.
-        float initialSize = Mathf.Clamp(
-            fittedSize,
-            MinZoomSize + 0.5f,
-            MaxZoomSize - 0.5f
-        );
-
-        // 로지스틱 함수의 역함수로 초기 zoomLevel 계산
-        float t = (initialSize - MinZoomSize) /
-                  (MaxZoomSize - MinZoomSize);
-
-        zoomLevel = Mathf.Log((1f - t) / t);
-
-        ApplyFullMapZoom();
+        if (!TryGetBounds(out Vector2 min, out Vector2 max)) return;
+        float fittedSize = CalculateFitSize(max - min, miniMapCamera.aspect, mapPadding);
+        // No fixed 90-unit clamp can crop a wide/large generated map.
+        minZoomSize = Mathf.Min(MinZoomSize, fittedSize);
+        maxZoomSize = Mathf.Max(DefaultMaxZoomSize, fittedSize * 2f);
+        miniMapCamera.orthographicSize = fittedSize;
     }
 
-    // 마우스 스크롤에 따라 줌 좌표만 변경
     public void ZoomCamera(float amount)
     {
-        if (!isFullMapOpen)
-            return;
-
-        zoomLevel = Mathf.Clamp(
-            zoomLevel + amount * zoomSensitivity,
-            -ZoomLevelLimit,
-            ZoomLevelLimit
-        );
-
-        ApplyFullMapZoom();
+        if (!isFullMapOpen || miniMapCamera == null) return;
+        miniMapCamera.orthographicSize = Mathf.Clamp(
+            miniMapCamera.orthographicSize * Mathf.Exp(-amount * zoomSensitivity * 0.18f),
+            minZoomSize, maxZoomSize);
     }
 
-
-    // UI 드래그 거리를 카메라 이동으로 변환
     public void MoveCameraByUIDelta(Vector2 delta, Vector2 displaySize)
     {
-        if (!isFullMapOpen || displaySize.x <= 0 || displaySize.y <= 0)
+        if (!isFullMapOpen || miniMapCamera == null || displaySize.x <= 0f || displaySize.y <= 0f)
             return;
-
-        float worldPerUnitY =
-            (miniMapCamera.orthographicSize * 2f) / displaySize.y;
-
-        float worldPerUnitX =
-            (miniMapCamera.orthographicSize * 2f * miniMapCamera.aspect)
-            / displaySize.x;
-
-        Vector3 movement =
-            -miniMapCamera.transform.right * delta.x * worldPerUnitX
-            - miniMapCamera.transform.up * delta.y * worldPerUnitY;
-
-        miniMapCamera.transform.position += movement;
+        float height = miniMapCamera.orthographicSize * 2f;
+        PanCamera(new Vector2(-delta.x * height * miniMapCamera.aspect / displaySize.x,
+            -delta.y * height / displaySize.y));
     }
 
-    //확대 함수   
-    private void ApplyFullMapZoom()
+    private void PanCamera(Vector2 offset)
     {
-        float size = MinZoomSize +
-            (MaxZoomSize - MinZoomSize) /
-            (1f + Mathf.Exp(zoomLevel));
-
-        miniMapCamera.orthographicSize = size;
+        miniMapCamera.transform.position += miniMapCamera.transform.right * offset.x +
+            miniMapCamera.transform.up * offset.y;
     }
 }

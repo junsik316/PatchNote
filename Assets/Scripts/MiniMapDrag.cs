@@ -4,7 +4,7 @@ using UnityEngine.UI;
 using UnityEngine.InputSystem;
 
 public class MiniMapDrag : MonoBehaviour,
-    IPointerDownHandler, IDragHandler
+    IPointerDownHandler, IDragHandler, IPointerClickHandler
 {
     [Header("지도 연결")]
     public MiniMap miniMap;
@@ -27,6 +27,9 @@ public class MiniMapDrag : MonoBehaviour,
 
     [Header("지도 드래그")]
     private Vector2 previousPointerPosition;
+    private bool dragged;
+    private readonly Vector3[] displayCorners = new Vector3[4];
+    private float lastDisplayAspect = -1f;
 
     // Hover is detected on the visible RenderTexture rather than on
     // NodeUI, which belongs to the off-screen MapCanvas.
@@ -80,10 +83,14 @@ public class MiniMapDrag : MonoBehaviour,
 
         expandButton.onClick.AddListener(OpenFullMap);
         closeButton.onClick.AddListener(CloseFullMap);
+        Canvas.ForceUpdateCanvases();
+        SynchronizeDisplayAspect();
     }
 
     private void Update()
     {
+        if (SynchronizeDisplayAspect() && isFullMapOpen)
+            miniMap.FitFullMap();
         if (!isFullMapOpen)
             return;
 
@@ -93,16 +100,16 @@ public class MiniMapDrag : MonoBehaviour,
             return;
         }
 
-        UpdateHoveredNode(Mouse.current.position.ReadValue());
-
         float scroll = Mouse.current.scroll.ReadValue().y;
         
 
         if (scroll != 0)
         {
-        //    Debug.Log($"Mouse Scroll: {scroll}");
-            miniMap.ZoomCamera(scroll * zoomSpeed * 0.01f);
+            // Desktop wheels often report +/-120; touchpads can report small deltas.
+            float steps = Mathf.Abs(scroll) >= 120f ? scroll / 120f : Mathf.Clamp(scroll, -4f, 4f);
+            miniMap.ZoomCamera(steps * zoomSpeed * 0.1f);
         }
+        UpdateHoveredNode(Mouse.current.position.ReadValue());
     }
 
     // 전체 맵 열기
@@ -116,15 +123,12 @@ public class MiniMapDrag : MonoBehaviour,
         previousTimeScale = Time.timeScale;
         Time.timeScale = 0f;
 
-        // RenderTexture 해상도 증가
-        SetRenderResolution(fullResolution);
-
         // MiniMapPanel 확장
-        miniMapPanel.anchorMin = new Vector2(0.5f, 0.5f);
-        miniMapPanel.anchorMax = new Vector2(0.5f, 0.5f);
+        miniMapPanel.anchorMin = Vector2.zero;
+        miniMapPanel.anchorMax = Vector2.one;
         miniMapPanel.pivot = new Vector2(0.5f, 0.5f);
-        miniMapPanel.anchoredPosition = Vector2.zero;
-        miniMapPanel.sizeDelta = gameCanvas.rect.size;
+        miniMapPanel.offsetMin = Vector2.zero;
+        miniMapPanel.offsetMax = Vector2.zero;
 
         // RawImage 확장
         RectTransform rect = mapDisplay.rectTransform;
@@ -133,7 +137,9 @@ public class MiniMapDrag : MonoBehaviour,
         rect.anchorMax = Vector2.one;
         rect.offsetMin = Vector2.zero;
         rect.offsetMax = Vector2.zero;
-        rect.localScale = new Vector3(1f, 2.5f, 2.5f);
+        rect.localScale = Vector3.one;
+        Canvas.ForceUpdateCanvases();
+        SynchronizeDisplayAspect();
 
         // 카메라 전체 지도 모드 진입
         miniMap.EnterFullMapMode();
@@ -151,9 +157,6 @@ public class MiniMapDrag : MonoBehaviour,
 
         isFullMapOpen = false;
         ClearHoveredNode();
-
-        // RenderTexture 해상도 복구
-        SetRenderResolution(miniResolution);
 
         // MiniMapPanel 복구
         miniMapPanel.anchorMin = panelOriginalAnchorMin;
@@ -174,6 +177,8 @@ public class MiniMapDrag : MonoBehaviour,
         rect.offsetMin = originalOffsetMin;
         rect.offsetMax = originalOffsetMax;
         rect.localScale = originalScale;
+        Canvas.ForceUpdateCanvases();
+        SynchronizeDisplayAspect();
 
         // 카메라 미니맵 모드 복귀
         miniMap.ExitFullMapMode();
@@ -184,45 +189,62 @@ public class MiniMapDrag : MonoBehaviour,
         expandButton.gameObject.SetActive(true);
     }
 
+    private Camera DisplayCamera()
+    {
+        Canvas rootCanvas = mapDisplay != null ? mapDisplay.canvas : null;
+        if (rootCanvas != null) rootCanvas = rootCanvas.rootCanvas;
+        return rootCanvas != null && rootCanvas.renderMode != RenderMode.ScreenSpaceOverlay
+            ? rootCanvas.worldCamera : null;
+    }
+
+    private bool TryGetViewport(Vector2 screenPoint, out Vector2 viewport)
+    {
+        viewport = Vector2.zero;
+        if (mapDisplay == null) return false;
+        RectTransform rect = mapDisplay.rectTransform;
+        if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
+            rect, screenPoint, DisplayCamera(), out Vector2 localPoint))
+            return false;
+        Rect bounds = rect.rect;
+        if (bounds.width <= 0f || bounds.height <= 0f || !bounds.Contains(localPoint))
+            return false;
+        Vector2 normalized = Rect.PointToNormalized(bounds, localPoint);
+        Rect uv = mapDisplay.uvRect;
+        viewport = new Vector2(uv.x + normalized.x * uv.width,
+            uv.y + normalized.y * uv.height);
+        return true;
+    }
+
+    private MapTree.Node NodeAt(Vector2 screenPoint)
+    {
+        if (miniMap == null || miniMap.mapMaker == null || miniMap.miniMapCamera == null ||
+            !TryGetViewport(screenPoint, out Vector2 viewport)) return null;
+        return miniMap.mapMaker.GetNodeAtViewportPoint(miniMap.miniMapCamera, viewport);
+    }
+
     private void UpdateHoveredNode(Vector2 screenPoint)
     {
-        MapTree.Node target = null;
-
-        if (miniMap != null && miniMap.mapMaker != null &&
-            miniMap.miniMapCamera != null && mapDisplay != null)
-        {
-            RectTransform rect = mapDisplay.rectTransform;
-            Canvas rootCanvas = mapDisplay.canvas;
-            Camera uiCamera = rootCanvas != null &&
-                rootCanvas.renderMode != RenderMode.ScreenSpaceOverlay
-                ? rootCanvas.worldCamera : null;
-
-            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(
-                rect, screenPoint, uiCamera, out Vector2 localPoint))
-            {
-                Rect bounds = rect.rect;
-
-                if (bounds.width > 0f && bounds.height > 0f &&
-                    bounds.Contains(localPoint))
-                {
-                    Vector2 normalized = Rect.PointToNormalized(bounds, localPoint);
-                    Rect uv = mapDisplay.uvRect;
-                    Vector2 viewport = new Vector2(
-                        uv.x + normalized.x * uv.width,
-                        uv.y + normalized.y * uv.height);
-
-                    target = miniMap.mapMaker.GetNodeAtViewportPoint(
-                        miniMap.miniMapCamera, viewport);
-                }
-            }
-        }
-
-        if (target == hoveredNode)
-            return;
-
+        MapTree.Node target = NodeAt(screenPoint);
+        if (target == hoveredNode) return;
         hoveredNode = target;
         if (miniMap != null && miniMap.mapMaker != null)
             miniMap.mapMaker.SetHoveredNode(target);
+    }
+
+    // Click selects the *actual* node at pointer-up. Drag never selects.
+    // Right click on the map clears the plan without closing the full map.
+    public void OnPointerClick(PointerEventData eventData)
+    {
+        if (!isFullMapOpen || miniMap == null || miniMap.mapManager == null) return;
+        if (eventData.button == PointerEventData.InputButton.Right)
+        {
+            if (TryGetViewport(eventData.position, out _))
+                miniMap.mapManager.ClearReservedRoute();
+            return;
+        }
+        if (eventData.button != PointerEventData.InputButton.Left || dragged) return;
+        MapTree.Node node = NodeAt(eventData.position);
+        if (node != null) miniMap.mapManager.TryReserveMapNode(node);
     }
 
     private void ClearHoveredNode()
@@ -232,22 +254,54 @@ public class MiniMapDrag : MonoBehaviour,
             miniMap.mapMaker.SetHoveredNode(null);
     }
 
-    // RenderTexture 해상도 변경
-    private void SetRenderResolution(Vector2Int resolution)
+    // Keep the RenderTexture aspect equal to the displayed pixel aspect;
+    // room shape controls camera fitting, never image stretching.
+    public static Vector2Int CalculateRenderResolution(Vector2Int cap, float aspect)
     {
-        mapRenderTexture.Release();
+        aspect = Mathf.Max(0.01f, aspect);
+        int maxWidth = Mathf.Max(1, cap.x);
+        int maxHeight = Mathf.Max(1, cap.y);
+        int width = Mathf.Clamp(Mathf.RoundToInt(Mathf.Min(maxWidth, maxHeight * aspect)), 1, maxWidth);
+        int height = Mathf.Clamp(Mathf.RoundToInt(width / aspect), 1, maxHeight);
+        return new Vector2Int(width, height);
+    }
 
-        mapRenderTexture.width = resolution.x;
-        mapRenderTexture.height = resolution.y;
-
-        mapRenderTexture.Create();
+    private bool SynchronizeDisplayAspect()
+    {
+        if (mapDisplay == null || mapRenderTexture == null ||
+            miniMap == null || miniMap.miniMapCamera == null) return false;
+        mapDisplay.rectTransform.GetWorldCorners(displayCorners);
+        Camera uiCamera = DisplayCamera();
+        Vector2 bottomLeft = RectTransformUtility.WorldToScreenPoint(uiCamera, displayCorners[0]);
+        Vector2 topLeft = RectTransformUtility.WorldToScreenPoint(uiCamera, displayCorners[1]);
+        Vector2 bottomRight = RectTransformUtility.WorldToScreenPoint(uiCamera, displayCorners[3]);
+        float width = Vector2.Distance(bottomLeft, bottomRight);
+        float height = Vector2.Distance(bottomLeft, topLeft);
+        if (width < 1f || height < 1f) return false;
+        float aspect = width / height;
+        Vector2Int size = CalculateRenderResolution(isFullMapOpen ? fullResolution : miniResolution, aspect);
+        bool changed = Mathf.Abs(aspect - lastDisplayAspect) > 0.001f;
+        if (mapRenderTexture.width != size.x || mapRenderTexture.height != size.y ||
+            !mapRenderTexture.IsCreated())
+        {
+            mapRenderTexture.Release();
+            mapRenderTexture.width = size.x;
+            mapRenderTexture.height = size.y;
+            mapRenderTexture.Create();
+            changed = true;
+        }
+        // Explicit camera aspect also handles small RT rounding errors.
+        miniMap.miniMapCamera.aspect = aspect;
+        if (changed) lastDisplayAspect = aspect;
+        return changed;
     }
 
     // 마우스 클릭 시작 위치 저장
     public void OnPointerDown(PointerEventData eventData)
     {
-        if (!isFullMapOpen)
+        if (!isFullMapOpen || eventData.button != PointerEventData.InputButton.Left)
             return;
+        dragged = false;
 
         RectTransform rect = mapDisplay.rectTransform;
 
@@ -262,8 +316,9 @@ public class MiniMapDrag : MonoBehaviour,
     // 마우스 드래그
     public void OnDrag(PointerEventData eventData)
     {
-        if (!isFullMapOpen)
+        if (!isFullMapOpen || eventData.button != PointerEventData.InputButton.Left)
             return;
+        dragged = true;
 
         RectTransform rect = mapDisplay.rectTransform;
 

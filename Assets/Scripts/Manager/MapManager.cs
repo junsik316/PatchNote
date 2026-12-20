@@ -5,6 +5,26 @@ public class MapManager : MonoBehaviour
 {
     private List<MapTree.Node> mapNodes = new List<MapTree.Node>();
     public MapTree.Node currentNode;
+    public MapRoutePlanner RoutePlanner { get; } = new MapRoutePlanner();
+
+    public bool TryReserveMapNode(MapTree.Node node)
+    {
+        if (node == null || !mapNodes.Contains(node) || !RoutePlanner.Select(currentNode, node))
+            return false;
+        RefreshReservedRoute();
+        return true;
+    }
+
+    public void ClearReservedRoute()
+    {
+        RoutePlanner.Reset(currentNode);
+        RefreshReservedRoute();
+    }
+
+    private void RefreshReservedRoute()
+    {
+        if (mapMaker != null) mapMaker.SetReservedRoute(RoutePlanner.Nodes);
+    }
 
     [Header("맵 관리")]
     public MapTree mapTree;
@@ -88,6 +108,7 @@ public class MapManager : MonoBehaviour
         mapNodes = mapTree.GetRooms();
         Debug.Log($"[StageSeed] run={RunSeed} stage={stageNumber} seed={StageSeed} rooms={mapNodes.Count}", this);
         currentNode = mapTree.GetStartNode();
+        RoutePlanner.Reset(currentNode);
         PrepareRoomState();
 
         Playercontroller player = reusePlayer ? GetRegisteredPlayer() : null;
@@ -121,6 +142,7 @@ public class MapManager : MonoBehaviour
         SpawnCurrentRoomEnemies();
         if (mapMaker != null)
             mapMaker.GenerateMapUI(mapNodes, currentNode);
+        RefreshReservedRoute();
         nextDoorTravelTime = Time.unscaledTime + doorTravelCooldown;
     }
 
@@ -253,6 +275,8 @@ public class MapManager : MonoBehaviour
             player.TeleportForRoomTransition(spawnPos);
             Physics2D.SyncTransforms();
             SpawnCurrentRoomEnemies();
+            RoutePlanner.Arrive(currentNode);
+            RefreshReservedRoute();
             // MiniMap.LateUpdate already follows mapManager.currentNode.
             return true;
         }
