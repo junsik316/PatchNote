@@ -24,6 +24,10 @@ public sealed partial class SwordAttack
     [SerializeField, Min(0)] private int spearDashKillContinues;
     private int dashContinuesRemaining;
     private float dashChargeTime;
+    [Header("Hammer slam impact")]
+    [SerializeField, Min(.1f)] private float slamReferenceSpeed = 16f;
+    [SerializeField, Min(1f)] private float slamMaxImpactMultiplier = 4f;
+    private float slamDownwardSpeed;
     private readonly List<(Collider2D player, Collider2D enemy)> slamIgnored = new();
     public bool AllowsMotionJump => motion == Motion.Dash;
     private float visualStart, visualDuration;
@@ -172,6 +176,7 @@ public sealed partial class SwordAttack
         else if (hammer && !motor.isOnGround)
         {
             motion = Motion.Slam;
+            slamDownwardSpeed = Mathf.Max(0f, -GetComponent<Rigidbody2D>().linearVelocity.y);
             IgnoreSlamEnemyCollisions();
         }
         else
@@ -187,7 +192,10 @@ public sealed partial class SwordAttack
         if (motion == Motion.Slam)
         {
             IgnoreSlamEnemyCollisions();
-            body.linearVelocity = new Vector2(v.x * .8f, Mathf.Min(-16f, v.y));
+            // Sample before the physics solver removes the landing velocity.
+            float downwardVelocity = Mathf.Min(-16f, v.y);
+            slamDownwardSpeed = -downwardVelocity;
+            body.linearVelocity = new Vector2(v.x * .8f, downwardVelocity);
             return true;
         }
         if (Mouse.current == null || !Mouse.current.rightButton.isPressed ||
@@ -232,7 +240,12 @@ public sealed partial class SwordAttack
             landedAt = Time.fixedTime;
             motion = Motion.None;
             nextAttackTime = Mathf.Max(nextAttackTime, Time.time + .35f);
-            Strike(true);
+            // Ground is static; relative velocity also captures the final physics step.
+            float impactSpeed = Mathf.Max(slamDownwardSpeed, Mathf.Abs(collision.relativeVelocity.y));
+            float impactMultiplier = Mathf.Clamp(impactSpeed / Mathf.Max(.1f, slamReferenceSpeed),
+                1f, Mathf.Max(1f, slamMaxImpactMultiplier));
+            slamDownwardSpeed = 0f;
+            Strike(true, impactMultiplier);
             RestoreSlamEnemyCollisions();
             ShowWeapon(.3f, true);
             return;
@@ -268,6 +281,7 @@ public sealed partial class SwordAttack
         RestoreSlamEnemyCollisions();
         motion = Motion.None;
         landedAt = -1f;
+        slamDownwardSpeed = 0f;
         visualDuration = 0;
         if (shaft != null) shaft.enabled = head.enabled = false;
         HideDashWind();
@@ -297,7 +311,7 @@ public sealed partial class SwordAttack
         if (dashWindLower != null) dashWindLower.enabled = false;
     }
 
-    private void Strike(bool slam)
+    private void Strike(bool slam, float slamImpactMultiplier = 1f)
     {
         bool hammer = selected == Weapon.Hammer;
         bool dash = motion == Motion.Dash;
@@ -317,7 +331,7 @@ public sealed partial class SwordAttack
             if (enemy == null || enemy.IsDead || hitThisSwing.Contains(enemy) ||
                 IsBlockedByTerrain(origin, target.bounds.center)) continue;
             hitThisSwing.Add(enemy);
-            float factor = slam ? 1.25f : hammer ? .65f : dash ?
+            float factor = slam ? 1.25f * slamImpactMultiplier : hammer ? .65f : dash ?
                 (DashDamageFactor(enemy.MaxHealth, Mathf.Abs(origin.x - dashStartX)) * DashChargeDamageMultiplier()) : .8f;
             float push = slam ? Mathf.Sign(target.bounds.center.x - origin.x) : direction;
             enemy.TakeDamage(Mathf.Max(0, power) * factor);
@@ -337,7 +351,7 @@ public sealed partial class SwordAttack
             var controller = enemy.GetComponent<EnemyController>();
             if (controller != null)
                 controller.ReceiveKnockback(push, hammer ? 11f : 1.2f, slam ? 7f : hammer ? 4f : .4f,
-                    hammer ? .28f : .08f, hammer ? 3f : .65f);
+                    hammer ? .28f : .08f, slam ? 3f * slamImpactMultiplier : hammer ? 3f : .65f);
         }
     }
 

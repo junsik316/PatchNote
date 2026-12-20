@@ -60,10 +60,11 @@ public sealed partial class SwordAttack
         }
         if (!bowCharging) return;
 
-        Vector2 aim = GetBowAim(mouse);
+        float charge = BowCharge;
+        // Use the same charge and compensated direction for preview and release.
+        Vector2 aim = GetBowAim(mouse, charge);
         if (mouse.leftButton.wasReleasedThisFrame)
         {
-            float charge = BowCharge;
             CancelBowCharge();
             FireBow(aim, charge);
             return;
@@ -74,12 +75,11 @@ public sealed partial class SwordAttack
             CancelBowCharge();
             return;
         }
-        float previewCharge = BowCharge;
-        RenderBow(aim, previewCharge);
-        RenderBowPreview(aim, previewCharge);
+        RenderBow(aim, charge);
+        RenderBowPreview(aim, charge);
     }
 
-    private Vector2 GetBowAim(Mouse mouse)
+    private Vector2 GetBowAim(Mouse mouse, float charge)
     {
         Vector2 origin = bodyCollider.bounds.center;
         Camera cam = Camera.main;
@@ -90,7 +90,9 @@ public sealed partial class SwordAttack
             if (plane.Raycast(ray, out float distance))
             {
                 Vector2 delta = (Vector2)ray.GetPoint(distance) - origin;
-                if (delta.sqrMagnitude > .0001f) return delta.normalized;
+                if (delta.sqrMagnitude > .0001f)
+                    return BowCompensatedAim(delta, BowLaunchSpeed(charge), BowRoomGravity(),
+                        Mathf.Max(.1f, bowProjectileLifetime));
             }
         }
         return Vector2.right * facing;
@@ -138,11 +140,36 @@ public sealed partial class SwordAttack
             if (dash != null) dash.enabled = false;
     }
 
-    private Vector2 BowLaunchVelocity(Vector2 aim, float charge)
-    {
-        float speed = Mathf.Lerp(Mathf.Max(.1f, bowMinSpeed),
+    private float BowLaunchSpeed(float charge)
+        => Mathf.Lerp(Mathf.Max(.1f, bowMinSpeed),
             Mathf.Max(.1f, Mathf.Max(bowMinSpeed, bowMaxSpeed)), Mathf.Clamp01(charge));
-        return aim * speed;
+
+    private Vector2 BowLaunchVelocity(Vector2 aim, float charge)
+        => aim * BowLaunchSpeed(charge);
+
+    // Solve the in-game trajectory for the shortest positive flight time at
+    // the current charge speed, using the same constant gravity as BowStep.
+    // Unreachable targets receive a best-effort aim, never extra launch speed.
+    private static Vector2 BowCompensatedAim(Vector2 delta, float speed, Vector2 gravity,
+        float lifetime)
+    {
+        float distanceSquared = delta.sqrMagnitude;
+        float gravitySquared = gravity.sqrMagnitude;
+        if (gravitySquared < .000001f) return delta.normalized;
+
+        float a = speed * speed + Vector2.Dot(delta, gravity);
+        float discriminant = a * a - gravitySquared * distanceSquared;
+        float time = Mathf.Min(lifetime, Mathf.Sqrt(2f * Mathf.Sqrt(distanceSquared / gravitySquared)));
+        if (a > 0f && discriminant >= 0f)
+        {
+            // Equivalent to the smaller quadratic root, avoiding cancellation.
+            float denominator = a + Mathf.Sqrt(discriminant);
+            float interceptTime = Mathf.Sqrt(2f * distanceSquared / denominator);
+            time = Mathf.Min(lifetime, interceptTime);
+        }
+
+        Vector2 aim = delta - gravity * (.5f * time * time);
+        return aim.sqrMagnitude > .000001f ? aim.normalized : delta.normalized;
     }
 
     private Vector2 BowRoomGravity()
