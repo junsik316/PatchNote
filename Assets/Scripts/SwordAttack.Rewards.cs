@@ -53,6 +53,16 @@ public sealed partial class SwordAttack
             if (keys.digit2Key.wasPressedThisFrame && unlocked != Weapon.Sword) selected = Weapon.Spear;
             if (keys.digit3Key.wasPressedThisFrame && unlocked == Weapon.Hammer) selected = Weapon.Hammer;
         }
+        if (Mouse.current != null)
+        {
+            float scroll = Mouse.current.scroll.ReadValue().y;
+            if (Mathf.Abs(scroll) > .01f)
+            {
+                int count = UnlockedCount;
+                int step = scroll > 0f ? 1 : -1;
+                selected = (Weapon)(((int)selected + step + count) % count);
+            }
+        }
         if (selected == Weapon.Sword && Mouse.current != null &&
             Mouse.current.rightButton.wasPressedThisFrame && Time.time >= swordWaveReadyAt &&
             swordWaveRoutine == null)
@@ -493,6 +503,6 @@ public sealed partial class SwordAttack
         string slots = selected == Weapon.Sword ? "[1 Sword]" : "1 Sword";
         if (unlocked != Weapon.Sword) slots += selected == Weapon.Spear ? "   [2 Spear]" : "   2 Spear";
         if (unlocked == Weapon.Hammer) slots += selected == Weapon.Hammer ? "   [3 Hammer]" : "   3 Hammer";
-        GUI.Box(new Rect(Screen.width * .5f - 155, Screen.height - 57, 310, 48), slots + "\n" + hint);
+        GUI.Box(new Rect(Screen.width * .5f - 155, Screen.height - 57, 310, 48), slots + "   (Wheel)\n" + hint);
     }
 }
