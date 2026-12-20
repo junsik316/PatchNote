@@ -229,6 +229,11 @@ public class RoomMaker : MonoBehaviour
     [Min(8)] public int PreferredDoorSpacing = 36;
     private readonly List<RectInt> reservedStructures = new List<RectInt>();
 
+    [Header("Structure artwork (no collision)")]
+    public bool ShowCampStructures = true;
+    private GameObject campVisualRoot;
+    private readonly HashSet<int> renderedCampGroups = new HashSet<int>();
+
     [Header("Structure footprint preview (no collision)")]
     public bool ShowStructureFootprints = true;
     [Range(0.05f, 0.8f)] public float StructureFootprintOpacity = 0.32f;
@@ -330,6 +335,7 @@ public class RoomMaker : MonoBehaviour
         if (LogRoomGeneration) LogGeneratedRoom(data, restored);
         DrawRoomBoundary();
         DrawPlatforms();
+        DrawCampStructures();
         DrawStructureFootprints();
         CreateDoorsFromPlatforms();
 
@@ -1029,7 +1035,10 @@ public class RoomMaker : MonoBehaviour
     private bool TryPlaceStructure(string kind, int width, int group, out Platform anchor)
     {
         anchor = null;
-        int shelfWidth = Mathf.Max(6, width / 2);
+        if (kind == CampStructureTemplate.Kind)
+            width = Mathf.Max(CampStructureTemplate.MainMinWidth, width);
+        int shelfWidth = Mathf.Max(kind == CampStructureTemplate.Kind ?
+            CampStructureTemplate.SupplyMinWidth : 6, width / 2);
         int rise = Mathf.Max(1, Mathf.Min(MaximumSafeRise(), EffectiveMinPlatformRise() + 1));
         int gap = Mathf.Max(2, Mathf.Min(5, Mathf.FloorToInt(SafeHorizontalReach(rise) * 0.35f)));
         for (int attempt = 0; attempt < Mathf.Max(40, CandidateTries * 2); attempt++)
@@ -2206,6 +2215,45 @@ public class RoomMaker : MonoBehaviour
         return previewTile;
     }
 
+    private void DrawCampStructures()
+    {
+        if (!ShowCampStructures || currentNode.type == MapTree.NodeType.boss) return;
+        foreach (Platform anchor in platforms)
+        {
+            if (anchor.structureKind != CampStructureTemplate.Kind ||
+                anchor.structureGroup <= 0 || renderedCampGroups.Contains(anchor.structureGroup))
+                continue;
+            Platform supply = null;
+            foreach (Platform candidate in platforms)
+            {
+                if (candidate != anchor && candidate.structureGroup == anchor.structureGroup)
+                {
+                    supply = candidate;
+                    break;
+                }
+            }
+            if (supply == null) continue;
+            if (campVisualRoot == null)
+            {
+                campVisualRoot = new GameObject("CampStructureVisuals");
+                campVisualRoot.transform.SetParent(tilemap.transform, false);
+            }
+            if (CampStructureTemplate.TrySpawn(tilemap, campVisualRoot.transform, anchor, supply))
+                renderedCampGroups.Add(anchor.structureGroup);
+        }
+    }
+
+    private void ClearCampVisuals()
+    {
+        renderedCampGroups.Clear();
+        if (campVisualRoot == null) return;
+        // Destroy is deferred; prevent the previous room's props from showing
+        // during the current frame or receiving gameplay callbacks.
+        campVisualRoot.SetActive(false);
+        Destroy(campVisualRoot);
+        campVisualRoot = null;
+    }
+
     private void DrawStructureFootprints()
     {
         if (structurePreview != null) structurePreview.ClearAllTiles();
@@ -2214,6 +2262,9 @@ public class RoomMaker : MonoBehaviour
         foreach (Platform p in platforms)
         {
             if (string.IsNullOrEmpty(p.structureKind) || p.structureFootprint.width <= 0) continue;
+            // Keep the diagnostic overlay for unfinished types or missing art.
+            if (p.structureKind == CampStructureTemplate.Kind &&
+                renderedCampGroups.Contains(p.structureGroup)) continue;
             EnsureStructurePreview();
             RectInt bounds = GetStructureFootprint(p);
             Tile previewTile = GetStructurePreviewTile(p.structureKind);
@@ -2229,6 +2280,7 @@ public class RoomMaker : MonoBehaviour
 
     private void OnDestroy()
     {
+        ClearCampVisuals();
         if (structurePreview != null) Destroy(structurePreview.gameObject);
         foreach (Tile previewTile in structurePreviewTiles.Values)
             if (previewTile != null) Destroy(previewTile);
@@ -2239,6 +2291,7 @@ public class RoomMaker : MonoBehaviour
 
     private void ClearPreviousRoom()
     {
+        ClearCampVisuals();
         if (structurePreview != null) structurePreview.ClearAllTiles();
         tilemap.ClearAllTiles();
         foreach (GameObject door in spawnedDoors)
