@@ -30,6 +30,8 @@ public class Playercontroller : MonoBehaviour
     private readonly RaycastHit2D[] ledgeHits = new RaycastHit2D[16];
     private readonly Collider2D[] overlapHits = new Collider2D[16];
     private ContactFilter2D groundFilter;
+    private readonly RaycastHit2D[] enemyMoveHits = new RaycastHit2D[32];
+    private ContactFilter2D enemyMoveFilter = new ContactFilter2D { useTriggers = false };
 
     [Header("Movement")]
     public float speed = 5f; // Runtime value, kept for existing Inspector data.
@@ -40,10 +42,11 @@ public class Playercontroller : MonoBehaviour
     [SerializeField] private LayerMask groundLayers = ~0;
     [SerializeField, Range(0.5f, 0.95f)] private float minGroundNormalY = 0.65f;
     [SerializeField, Min(0.01f)] private float groundProbeDistance = 0.09f;
-    [SerializeField, Min(0f)] private float coyoteTime = 0.09f;
-    [SerializeField, Min(0f)] private float jumpBufferTime = 0.10f;
+    [SerializeField, Min(0f)] private float coyoteTime = 0.12f;
+    [SerializeField, Min(0f)] private float jumpBufferTime = 0.15f;
 
     public float MaxStepHeight => maxStepHeight;
+    public float RunSpeed => physicsEffects.MoveSpeed * runMultiplier;
 
     [Header("Short ledge assist")]
     [SerializeField, Range(0f, 0.5f)] private float maxStepHeight = 0.35f;
@@ -107,7 +110,9 @@ public class Playercontroller : MonoBehaviour
 
         if (weapons != null && weapons.isActiveAndEnabled && weapons.TickWeaponMotion(rb))
         {
-            pendingJump = false;
+            if (weapons.AllowsMotionJump && pendingJump && Time.time - pendingJumpAt <= jumpBufferTime)
+                ExecuteBufferedJump();
+            else pendingJump = false;
             return;
         }
 
@@ -122,8 +127,11 @@ public class Playercontroller : MonoBehaviour
         speed = physicsEffects.MoveSpeed * (isRunning ? runMultiplier : 1f);
         float targetX = Mathf.Clamp(moveVector.x, -1f, 1f) * speed;
 
-        if (maxStepHeight > 0f && isOnGround)
-            TryStepOverShortLedge(targetX);
+        if (HasEnemyInMoveDirection(targetX)) targetX = 0f;
+
+        bool stepped = maxStepHeight > 0f && isOnGround && TryStepOverShortLedge(targetX);
+        if (!stepped && HasWallInMoveDirection(targetX))
+            targetX = 0f;
 
         rb.linearVelocity = new Vector2(targetX, rb.linearVelocity.y);
     }
@@ -240,11 +248,53 @@ public class Playercontroller : MonoBehaviour
 
     // Short ledges only. Requires an actual side hit, a nearby upward-facing
     // ledge surface and unoccupied space at the raised destination.
-    private void TryStepOverShortLedge(float targetX)
+    // Ordinary locomotion must not push enemy bodies. Weapon motion and
+    // forced hit reactions are handled before this check.
+    private bool HasEnemyInMoveDirection(float targetX)
+    {
+        if (Mathf.Abs(targetX) < .05f) return false;
+        float dir = Mathf.Sign(targetX);
+        int count = playerCollider.Cast(Vector2.right * dir, enemyMoveFilter,
+            enemyMoveHits, Mathf.Abs(targetX) * Time.fixedDeltaTime + stepSkin);
+        for (int i = 0; i < count; i++)
+        {
+            var hit = enemyMoveHits[i];
+            if (hit.collider == null || hit.collider.isTrigger) continue;
+            var enemy = hit.collider.GetComponentInParent<EnemyLife>();
+            if (enemy != null && !enemy.IsDead &&
+                (hit.normal.x * dir < -.5f ||
+                 (hit.distance <= stepSkin && (hit.collider.bounds.center.x - playerCollider.bounds.center.x) * dir > 0f)))
+                return true;
+        }
+        return false;
+    }
+
+    private bool HasWallInMoveDirection(float targetX)
+    {
+        if (Mathf.Abs(targetX) < .05f) return false;
+        float dir = Mathf.Sign(targetX);
+        int contacts = playerCollider.GetContacts(groundContacts);
+        for (int i = 0; i < contacts; i++)
+            if (IsGroundCollider(groundContacts[i].otherCollider) &&
+                groundContacts[i].normal.x * dir < -.6f &&
+                Mathf.Abs(groundContacts[i].normal.y) < minGroundNormalY)
+                return true;
+
+        int count = playerCollider.Cast(Vector2.right * dir, groundFilter,
+            groundHits, Mathf.Abs(targetX) * Time.fixedDeltaTime + stepSkin);
+        for (int i = 0; i < count; i++)
+            if (IsGroundCollider(groundHits[i].collider) &&
+                groundHits[i].normal.x * dir < -.6f &&
+                Mathf.Abs(groundHits[i].normal.y) < minGroundNormalY)
+                return true;
+        return false;
+    }
+
+    private bool TryStepOverShortLedge(float targetX)
     {
         if (Mathf.Abs(targetX) < 0.05f ||
             Mathf.Abs(rb.linearVelocity.y) > 0.15f)
-            return;
+            return false;
 
         float dir = Mathf.Sign(targetX);
         float forward = Mathf.Abs(targetX) * Time.fixedDeltaTime + stepSkin;
@@ -263,7 +313,7 @@ public class Playercontroller : MonoBehaviour
         }
 
         if (!wallAhead)
-            return;
+            return false;
 
         Bounds box = playerCollider.bounds;
         float feetY = box.min.y;
@@ -290,7 +340,7 @@ public class Playercontroller : MonoBehaviour
         }
 
         if (float.IsPositiveInfinity(rise))
-            return;
+            return false;
 
         Vector2 delta = new Vector2(
             dir * Mathf.Min(forward, 0.15f), rise + stepSkin);
@@ -306,10 +356,11 @@ public class Playercontroller : MonoBehaviour
             Collider2D collider = overlapHits[i];
             if (collider != null && collider != playerCollider &&
                 !collider.transform.IsChildOf(transform))
-                return;
+                return false;
         }
 
         rb.MovePosition(rb.position + delta);
+        return true;
     }
 
     public void SetNearbyDoor(Door door)
@@ -378,6 +429,7 @@ public class Playercontroller : MonoBehaviour
     public void TeleportForRoomTransition(Vector3 destination)
     {
         weapons?.CancelWeaponMotion();
+        weapons?.ClearBowProjectiles();
         nearbyDoor = null;
         RefreshDoorPreview();
         moveVector = Vector2.zero;

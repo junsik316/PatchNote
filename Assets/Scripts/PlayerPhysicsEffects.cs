@@ -20,6 +20,19 @@ public class PlayerPhysicsEffects : MonoBehaviour, ICardEffectReceiver
 
     private int bonusJumpCount;
     private float baseGravityScale;
+    public float PendingGravityScale { get; private set; }
+
+    // Keep the current room's gravity until its replacement layout is ready.
+    public void ApplyPendingGravity()
+    {
+        if (rb != null) rb.gravityScale = PendingGravityScale;
+    }
+
+    public static float ValidRoomGravity(float value, float fallback)
+    {
+        if (float.IsNaN(value) || float.IsInfinity(value)) value = fallback;
+        return Mathf.Clamp(value, 0.1f, 10f);
+    }
     private float baseFriction;
     private float baseBounciness;
     private PhysicsMaterial2D runtimeMaterial;
@@ -44,6 +57,7 @@ public class PlayerPhysicsEffects : MonoBehaviour, ICardEffectReceiver
         MoveSpeed = baseMoveSpeed;
         JumpForce = baseJumpForce;
         baseGravityScale = rb.gravityScale;
+        PendingGravityScale = ValidRoomGravity(baseGravityScale, 1f);
         RefreshJumpCount();
 
         if (bodyCollider != null)
@@ -118,8 +132,8 @@ public class PlayerPhysicsEffects : MonoBehaviour, ICardEffectReceiver
             Modified(manager, PhysicsType.MoveSpeed, baseMoveSpeed));
         JumpForce = Mathf.Max(0f,
             Modified(manager, PhysicsType.JumpForce, baseJumpForce));
-        rb.gravityScale = Modified(manager, PhysicsType.GravityScale,
-            baseGravityScale);
+        PendingGravityScale = ValidRoomGravity(
+            Modified(manager, PhysicsType.GravityScale, baseGravityScale), baseGravityScale);
 
         // Special card count is intentionally not guessed from the current
         // CardManager API. It is supplied by SetBonusJumpCount once the card

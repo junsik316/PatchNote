@@ -6,16 +6,26 @@ public class RoomData
 {
     public MapTree.Node node;
 
+    // Immutable identity for this room during a run; layouts may be rebuilt.
+    public int roomSeed;
+
     // 방 생성 여부
     public bool isGenerated = false;
     public bool isCleared = false;
 
-    // 재방문 시 방 크기와 패턴을 다시 추첨하지 않는다.
+    // Cached layout for fast re-entry. The seed permits deterministic rebuilding.
     public Vector2Int roomSize;
+    public float generatedGravity;
 
     // Solid floor row after room compaction. Defaults to 0 for old rooms.
     public int floorTileY;
     public RoomMaker.RoomLayoutType layoutType;
+
+    // Content manifest, independent of the movement profile.
+    public bool contentPlanned;
+    public List<int> enemyContentRules = new List<int>();
+    public List<string> structureContentKinds = new List<string>();
+    public List<int> collectedRewardIds = new List<int>();
 
     // Stable platform indices in the saved room layout; collected once per run.
     public List<int> collectedRewardPlatforms = new List<int>();

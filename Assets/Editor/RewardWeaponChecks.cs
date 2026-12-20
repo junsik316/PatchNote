@@ -24,8 +24,11 @@ public static class RewardWeaponChecks
             weapon.GrantRoomWeapon();
             if (weapon.UnlockedCount != 2) throw new InvalidOperationException("Expected spear.");
             weapon.GrantRoomWeapon();
-            weapon.GrantRoomWeapon();
             if (weapon.UnlockedCount != 3) throw new InvalidOperationException("Expected hammer.");
+            weapon.GrantRoomWeapon();
+            if (weapon.UnlockedCount != 4) throw new InvalidOperationException("Expected bow.");
+            weapon.GrantRoomWeapon();
+            if (weapon.UnlockedCount != 4) throw new InvalidOperationException("Unlock cap failed.");
             weapon.ResetForNewRun();
             if (weapon.UnlockedCount != 1) throw new InvalidOperationException("Reward reset failed.");
         }

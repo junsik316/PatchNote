@@ -31,6 +31,10 @@ public class MapTree : MonoBehaviour
 
         public NodeType type;
 
+        // Stable within the stage graph, assigned in node creation order.
+        public int roomIndex = -1;
+        public int roomSeed;
+
         // 이제 트리가 아니라 그래프이므로
         // children보다는 connections라는 이름이 더 적절함
         public List<Node> connections = new List<Node>();
@@ -474,7 +478,25 @@ public class MapTree : MonoBehaviour
     // Start
     // =========================================================
 
-    public void GenerateMap()
+    public void GenerateMap() => GenerateMap(GenerationSeed.NewRunSeed());
+
+    public void GenerateMap(int stageSeed)
+    {
+        using (new GenerationSeed.Scope(
+            GenerationSeed.Derive(stageSeed, GenerationSeed.Stream.Graph)))
+        {
+            GenerateMapCore();
+        }
+
+        for (int i = 0; i < rooms.Count; i++)
+        {
+            rooms[i].roomIndex = i;
+            rooms[i].roomSeed = GenerationSeed.Derive(stageSeed,
+                GenerationSeed.Stream.Room, i);
+        }
+    }
+
+    private void GenerateMapCore()
     {
         // 새 스테이지를 생성할 때 이전 스테이지 노드 참조를 폐기한다.
         rooms.Clear();

@@ -62,6 +62,26 @@ public class RoomEnemySpawner : MonoBehaviour
         Tilemap tilemap,
         Transform player)
     {
+        if (node == null)
+        {
+            ClearEnemies();
+            Debug.LogWarning("적 생성에 필요한 정보가 없습니다.");
+            return;
+        }
+
+        using (new GenerationSeed.Scope(
+            GenerationSeed.Derive(node.roomSeed, GenerationSeed.Stream.EnemySpawn)))
+        {
+            SpawnEnemiesCore(node, platforms, tilemap, player);
+        }
+    }
+
+    private void SpawnEnemiesCore(
+        MapTree.Node node,
+        List<RoomMaker.Platform> platforms,
+        Tilemap tilemap,
+        Transform player)
+    {
         // 이전 방의 적 제거
         ClearEnemies();
 
@@ -242,19 +262,12 @@ public class RoomEnemySpawner : MonoBehaviour
 
         int spawnX;
 
-        if (minX <= maxX)
-        {
-            spawnX = UnityEngine.Random.Range(
-                minX,
-                maxX + 1
-            );
-        }
+        if (plannedX.HasValue)
+            spawnX = plannedX.Value;
+        else if (minX <= maxX)
+            spawnX = UnityEngine.Random.Range(minX, maxX + 1);
         else
-        {
             spawnX = platform.position.x;
-        }
-
-        if (plannedX.HasValue) spawnX = plannedX.Value;
 
         Vector3 spawnPosition =
             tilemap.GetCellCenterWorld(

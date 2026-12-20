@@ -21,6 +21,7 @@ public sealed partial class SwordAttack : MonoBehaviour
     [Header("Forward hit area")]
     [SerializeField, Min(0.1f)] private float reach = 1.5f;
     [SerializeField, Min(0.1f)] private float hitboxHeight = 1.35f;
+    [SerializeField, Min(1f)] private float swordVerticalReachMultiplier = 1.666667f;
     [SerializeField, Range(0f, 0.3f)] private float bodyOverlap = 0.12f;
 
     [Header("Temporary slash visual")]
@@ -83,6 +84,8 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private void OnDisable()
     {
+        StopSwordWave();
+        ClearBowProjectiles();
         CancelWeaponMotion();
         UnsubscribeInput();
 
@@ -121,6 +124,7 @@ public sealed partial class SwordAttack : MonoBehaviour
             return;
 
         if (motion != Motion.None || motor == null || motor.HitLocked) return;
+        if (selected == Weapon.Bow) return; // Bow owns press/release input in UpdateBow.
         if (selected != Weapon.Sword)
         {
             BeginRewardAttack(false);
@@ -134,12 +138,13 @@ public sealed partial class SwordAttack : MonoBehaviour
     {
         Bounds bounds = bodyCollider.bounds;
         float width = reach + bodyOverlap;
+        float height = hitboxHeight * swordVerticalReachMultiplier;
         float centerX = bounds.center.x +
             facing * (bounds.extents.x - bodyOverlap + width * 0.5f);
         return new Rect(
             centerX - width * 0.5f,
-            bounds.center.y - hitboxHeight * 0.5f,
-            width, hitboxHeight);
+            bounds.center.y - height * 0.5f,
+            width, height);
     }
 
     private void Swing()
@@ -269,8 +274,8 @@ public sealed partial class SwordAttack : MonoBehaviour
             float angle = Mathf.Lerp(
                 trailingAngle, leadingAngle, i / (float)(points - 1));
             float radians = angle * Mathf.Deg2Rad;
-            Vector2 point = origin + slashRadius *
-                new Vector2(facing * Mathf.Cos(radians), Mathf.Sin(radians));
+            Vector2 point = origin + new Vector2(slashRadius * facing * Mathf.Cos(radians),
+                    Mathf.Max(slashRadius, hitboxHeight * swordVerticalReachMultiplier * 0.5f) * Mathf.Sin(radians));
             slashLine.SetPosition(i, point);
         }
 
@@ -282,6 +287,9 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     public void ResetForNewRun()
     {
+        StopSwordWave();
+        swordWaveReadyAt = 0f;
+        ClearBowProjectiles();
         CancelWeaponMotion();
         selected = unlocked = Weapon.Sword;
         nextAttackTime = 0f;

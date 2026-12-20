@@ -36,6 +36,7 @@ public class RoomMaker : MonoBehaviour
         public List<int> enemyRuleSlots = new List<int>();
         public string structureKind;
         public int structureGroup;
+        public List<int> rewardIds = new List<int>();
         public RectInt structureFootprint;
         public List<int> mainRouteIds = new List<int>();
         public List<int> mainRouteOrders = new List<int>();
@@ -228,6 +229,11 @@ public class RoomMaker : MonoBehaviour
     [Min(8)] public int PreferredDoorSpacing = 36;
     private readonly List<RectInt> reservedStructures = new List<RectInt>();
 
+    [Header("Structure artwork (no collision)")]
+    public bool ShowCampStructures = true;
+    private GameObject campVisualRoot;
+    private readonly HashSet<int> renderedCampGroups = new HashSet<int>();
+
     [Header("Structure footprint preview (no collision)")]
     public bool ShowStructureFootprints = true;
     [Range(0.05f, 0.8f)] public float StructureFootprintOpacity = 0.32f;
@@ -240,6 +246,15 @@ public class RoomMaker : MonoBehaviour
 
     // Read BASE values from the player prefab rather than the player's current
     // card-modified stats. Optional extra jumps from cards are never mandatory.
+    private float? transitionGravityScale;
+
+    public Vector3 GenerateRoomForGravity(MapTree.Node node, float gravityScale)
+    {
+        transitionGravityScale = gravityScale;
+        try { return GenerateRoom(node); }
+        finally { transitionGravityScale = null; }
+    }
+
     private void CacheBaseMovementProfile()
     {
         movement = new BaseMovementProfile
@@ -272,7 +287,7 @@ public class RoomMaker : MonoBehaviour
         {
             movement.jumpVelocity /= Mathf.Max(0.01f, body.mass);
             movement.gravity = Mathf.Max(0.1f,
-                Mathf.Abs(Physics2D.gravity.y * body.gravityScale));
+                Mathf.Abs(Physics2D.gravity.y * (transitionGravityScale ?? body.gravityScale)));
         }
         if (box != null)
         {
@@ -283,7 +298,10 @@ public class RoomMaker : MonoBehaviour
         }
     }
 
-    public Vector3 GenerateRoom(MapTree.Node node)
+    public Vector3 GenerateRoom(MapTree.Node node) => GenerateRoom(node, false);
+
+    // Rebuild when the requested gravity differs from the cached layout.
+    public Vector3 GenerateRoom(MapTree.Node node, bool rebuildFromSeed)
     {
         if (node == null || mapManager == null || mapTree == null ||
             tilemap == null || tileset == null)
@@ -307,35 +325,17 @@ public class RoomMaker : MonoBehaviour
             (node.type == MapTree.NodeType.boss ||
                 (data.platforms != null && data.platforms.Count > 0));
 
-        if (hasUsableSnapshot)
-        {
+        bool restored = hasUsableSnapshot && !rebuildFromSeed &&
+            Mathf.Approximately(data.generatedGravity, movement.gravity);
+        if (restored)
             LoadRoomData(data);
-        }
         else
-        {
-            Mapsize = ChooseRoomSize(node.type);
-            RoomLayoutType layout = node.type == MapTree.NodeType.boss
-                ? RoomLayoutType.BossArena : ChooseLayout(node.type);
+            GenerateLayoutFromSeed(data);
 
-            if (layout != RoomLayoutType.BossArena)
-            {
-                // The entry route and every exit are valid BY CONSTRUCTION.
-                // Random platforms are added only after a safe link is found.
-                PlanEnemyRules();
-                GenerateNormalPlatforms(layout);
-                // Each door is assigned at its own route endpoint.
-                PlacePlatformElements();
-                CompactGeneratedBounds();
-            }
-
-            data.roomSize = Mapsize;
-            data.layoutType = layout;
-            SaveRoomData(data);
-        }
-
-        if (LogRoomGeneration) LogGeneratedRoom(data, hasUsableSnapshot);
+        if (LogRoomGeneration) LogGeneratedRoom(data, restored);
         DrawRoomBoundary();
         DrawPlatforms();
+        DrawCampStructures();
         DrawStructureFootprints();
         CreateDoorsFromPlatforms();
 
@@ -349,6 +349,64 @@ public class RoomMaker : MonoBehaviour
         Platform start = platforms[0];
         return tilemap.GetCellCenterWorld(new Vector3Int(
             start.position.x, start.position.y + 1, 0)) + Vector3.up * 1.5f;
+    }
+
+    // Generate only layout data in this generator's working buffers.
+    // No tilemap, doors or actors are created here. Use during a room transition
+    // (or on a detached RoomMaker for diagnostics), not while playing a room.
+    // The RoomData object retains its clear/reward state.
+    public void GenerateLayoutFromSeed(RoomData data)
+    {
+        if (data == null || data.node == null || mapManager == null || mapTree == null)
+            throw new System.ArgumentException("RoomMaker: missing seeded layout inputs.");
+
+        currentNode = data.node;
+        CacheBaseMovementProfile();
+        ResetLayoutState();
+        RoomLayoutType layout;
+        using (new GenerationSeed.Scope(
+            GenerationSeed.Derive(data.roomSeed, GenerationSeed.Stream.Layout)))
+        {
+            Mapsize = ChooseRoomSize(currentNode.type);
+            layout = currentNode.type == MapTree.NodeType.boss
+                ? RoomLayoutType.BossArena : ChooseLayout(currentNode.type);
+        }
+
+        if (layout != RoomLayoutType.BossArena)
+        {
+            // Random streams for the trunk/door routes, encounters and infill
+            // are separate, so changes in RNG consumption do not shift them.
+            PlanEnemyRules();
+            if (!data.contentPlanned)
+            {
+                data.enemyContentRules = new List<int>(pendingEnemyRules);
+                data.structureContentKinds.Clear();
+                for (int i = 0; i < (pendingEnemyRules.Count + 3) / 4; i++)
+                    using (new GenerationSeed.Scope(GenerationSeed.Derive(data.roomSeed,
+                        GenerationSeed.Stream.StructureContent, i)))
+                        data.structureContentKinds.Add(Random.value < StructureChance ? ChooseStructure() : "");
+                if (currentNode.type == MapTree.NodeType.reward)
+                    using (new GenerationSeed.Scope(GenerationSeed.Derive(data.roomSeed,
+                        GenerationSeed.Stream.StructureContent, data.structureContentKinds.Count)))
+                        data.structureContentKinds.Add(ChooseStructure());
+                data.contentPlanned = true;
+            }
+            pendingEnemyRules.Clear();
+            pendingEnemyRules.AddRange(data.enemyContentRules);
+            activeContent = data;
+            using (new GenerationSeed.Scope(
+                GenerationSeed.Derive(data.roomSeed, GenerationSeed.Stream.Terrain)))
+            {
+                GenerateNormalPlatforms(layout, data.roomSeed);
+                PlacePlatformElements();
+                CompactGeneratedBounds();
+            }
+        }
+
+        data.generatedGravity = movement.gravity;
+        data.roomSize = Mapsize;
+        data.layoutType = layout;
+        SaveRoomData(data);
     }
 
     private Vector2Int ChooseRoomSize(MapTree.NodeType type)
@@ -371,7 +429,7 @@ public class RoomMaker : MonoBehaviour
             ? RoomLayoutType.IntersectingRoutes : RoomLayoutType.SeparateRoutes;
     }
 
-    private void GenerateNormalPlatforms(RoomLayoutType layout)
+    private void GenerateNormalPlatforms(RoomLayoutType layout, int roomSeed)
     {
         platforms.Clear();
         reachablePlatforms.Clear();
@@ -411,7 +469,11 @@ public class RoomMaker : MonoBehaviour
             if (!TryGrowDoorStep(parent, goal, doors, false, out Platform next)) break;
             trunk.Add(next);
         }
-        AddEncounterTerrain();
+        using (new GenerationSeed.Scope(
+            GenerationSeed.Derive(roomSeed, GenerationSeed.Stream.Encounters)))
+        {
+            AddEncounterTerrain();
+        }
         // A reachable encounter can become a common junction, but only in the
         // intersecting mode. The route membership is assigned after acceptance.
         if (intersect && TryReuseRoutePlatform(trunk[trunk.Count-1], Vector2.up,
@@ -501,13 +563,21 @@ public class RoomMaker : MonoBehaviour
             doors.Add(end);
         }
         extraRouteCount = 0;
-        int targetRoutes = Random.Range(2, 4);
-        for (int i = 0; i < targetRoutes; i++)
-            if (TryAddLoop()) extraRouteCount++;
-        if (extraRouteCount < targetRoutes)
-            Debug.LogWarning("RoomMaker: generated " + extraRouteCount +
-                " of " + targetRoutes + " requested alternate routes.", this);
-        FillInteriorGaps();
+        using (new GenerationSeed.Scope(
+            GenerationSeed.Derive(roomSeed, GenerationSeed.Stream.AlternateRoutes)))
+        {
+            int targetRoutes = Random.Range(2, 4);
+            for (int i = 0; i < targetRoutes; i++)
+                if (TryAddLoop()) extraRouteCount++;
+            if (extraRouteCount < targetRoutes)
+                Debug.LogWarning("RoomMaker: generated " + extraRouteCount +
+                    " of " + targetRoutes + " requested alternate routes.", this);
+        }
+        using (new GenerationSeed.Scope(
+            GenerationSeed.Derive(roomSeed, GenerationSeed.Stream.Infill)))
+        {
+            FillInteriorGaps();
+        }
     }
 
     // The continuous floor is an actual landing surface. Use short proxy
@@ -965,7 +1035,10 @@ public class RoomMaker : MonoBehaviour
     private bool TryPlaceStructure(string kind, int width, int group, out Platform anchor)
     {
         anchor = null;
-        int shelfWidth = Mathf.Max(6, width / 2);
+        if (kind == CampStructureTemplate.Kind)
+            width = Mathf.Max(CampStructureTemplate.MainMinWidth, width);
+        int shelfWidth = Mathf.Max(kind == CampStructureTemplate.Kind ?
+            CampStructureTemplate.SupplyMinWidth : 6, width / 2);
         int rise = Mathf.Max(1, Mathf.Min(MaximumSafeRise(), EffectiveMinPlatformRise() + 1));
         int gap = Mathf.Max(2, Mathf.Min(5, Mathf.FloorToInt(SafeHorizontalReach(rise) * 0.35f)));
         for (int attempt = 0; attempt < Mathf.Max(40, CandidateTries * 2); attempt++)
@@ -1064,24 +1137,26 @@ public class RoomMaker : MonoBehaviour
             first.structureFootprint = area;
             reservedStructures.Add(area);
             protectedJumps.AddRange(arcs);
-            if (kind == "Stronghold" || kind == "Treasury")
-                second.elements.Add(Platform.PlatformElement.Item);
+
             anchor = first;
             return true;
         }
         return false;
     }
 
+    private RoomData activeContent;
+
     private void AddEncounterTerrain()
     {
-        int cursor = 0, group = 0;
+        int cursor = 0;
         while (cursor < pendingEnemyRules.Count)
         {
             int count = Mathf.Min(4, pendingEnemyRules.Count - cursor);
-            string kind = Random.value < StructureChance ? ChooseStructure() : null;
+            string kind = activeContent.structureContentKinds[cursor / 4];
             int width = Mathf.Max(10, count * 4 + 4);
             Platform p = null;
-            if (kind != null && !TryPlaceStructure(kind, width, ++group, out p))
+            int contentIndex = cursor / 4;
+            if (!string.IsNullOrEmpty(kind) && !TryPlaceStructure(kind, width, contentIndex + 1, out p))
                 Debug.LogWarning("RoomMaker: no valid footprint for " + kind + ".", this);
             if (p == null && !TryFieldPlatform(width, false, false, out p))
             {
@@ -1091,6 +1166,8 @@ public class RoomMaker : MonoBehaviour
                         candidate.enemyRuleSlots.Count == 0) { p = candidate; break; }
                 Debug.LogWarning("RoomMaker: encounter shelf fallback; spacing may be reduced.", this);
             }
+            if (kind == "Stronghold" || kind == "Treasury")
+                AssignReward(p, contentIndex + 1);
             if (!p.elements.Contains(Platform.PlatformElement.Enemy))
                 p.elements.Add(Platform.PlatformElement.Enemy);
             for (int i = 0; i < count; i++)
@@ -1099,10 +1176,11 @@ public class RoomMaker : MonoBehaviour
         if (currentNode.type == MapTree.NodeType.reward)
         {
             Platform reward;
-            if (TryPlaceStructure(ChooseStructure(), 10, ++group, out reward) ||
-                TryFieldPlatform(10, true, false, out reward))
-                if (!reward.elements.Contains(Platform.PlatformElement.Item))
-                    reward.elements.Add(Platform.PlatformElement.Item);
+            int index = activeContent.structureContentKinds.Count - 1;
+            if (!TryPlaceStructure(activeContent.structureContentKinds[index], 10, index + 1, out reward) &&
+                !TryFieldPlatform(10, true, false, out reward))
+                reward = mainPath[0];
+            AssignReward(reward, index + 1);
         }
     }
 
@@ -2009,13 +2087,22 @@ public class RoomMaker : MonoBehaviour
         }
     }
 
+    private void AssignReward(Platform p, int slot)
+    {
+        int id = GenerationSeed.Derive(activeContent.roomSeed, GenerationSeed.Stream.RewardContent, slot);
+        if (!p.rewardIds.Contains(id)) p.rewardIds.Add(id);
+        if (!activeContent.collectedRewardIds.Contains(id) &&
+            !p.elements.Contains(Platform.PlatformElement.Item))
+            p.elements.Add(Platform.PlatformElement.Item);
+    }
+
     private void PlacePlatformElements()
     {
         // Keep the existing reward markers. Ensure a non-start combat/reward room
         // also has a reachable exploration reward if no structure supplied one.
         if (currentNode == mapTree.GetStartNode() || currentNode.type == MapTree.NodeType.boss) return;
         foreach (Platform p in platforms)
-            if (p.elements.Contains(Platform.PlatformElement.Item)) return;
+            if (p.rewardIds.Count > 0) return;
         Platform best = null;
         float score = float.NegativeInfinity;
         foreach (Platform p in platforms)
@@ -2026,7 +2113,7 @@ public class RoomMaker : MonoBehaviour
                 Vector2Int.Distance(p.position, platforms[0].position) * 0.25f;
             if (value > score) { score = value; best = p; }
         }
-        if (best != null) best.elements.Add(Platform.PlatformElement.Item);
+        AssignReward(best ?? platforms[0], 0);
     }
 
     private void DrawRoomBoundary()
@@ -2128,6 +2215,45 @@ public class RoomMaker : MonoBehaviour
         return previewTile;
     }
 
+    private void DrawCampStructures()
+    {
+        if (!ShowCampStructures || currentNode.type == MapTree.NodeType.boss) return;
+        foreach (Platform anchor in platforms)
+        {
+            if (anchor.structureKind != CampStructureTemplate.Kind ||
+                anchor.structureGroup <= 0 || renderedCampGroups.Contains(anchor.structureGroup))
+                continue;
+            Platform supply = null;
+            foreach (Platform candidate in platforms)
+            {
+                if (candidate != anchor && candidate.structureGroup == anchor.structureGroup)
+                {
+                    supply = candidate;
+                    break;
+                }
+            }
+            if (supply == null) continue;
+            if (campVisualRoot == null)
+            {
+                campVisualRoot = new GameObject("CampStructureVisuals");
+                campVisualRoot.transform.SetParent(tilemap.transform, false);
+            }
+            if (CampStructureTemplate.TrySpawn(tilemap, campVisualRoot.transform, anchor, supply))
+                renderedCampGroups.Add(anchor.structureGroup);
+        }
+    }
+
+    private void ClearCampVisuals()
+    {
+        renderedCampGroups.Clear();
+        if (campVisualRoot == null) return;
+        // Destroy is deferred; prevent the previous room's props from showing
+        // during the current frame or receiving gameplay callbacks.
+        campVisualRoot.SetActive(false);
+        Destroy(campVisualRoot);
+        campVisualRoot = null;
+    }
+
     private void DrawStructureFootprints()
     {
         if (structurePreview != null) structurePreview.ClearAllTiles();
@@ -2136,6 +2262,9 @@ public class RoomMaker : MonoBehaviour
         foreach (Platform p in platforms)
         {
             if (string.IsNullOrEmpty(p.structureKind) || p.structureFootprint.width <= 0) continue;
+            // Keep the diagnostic overlay for unfinished types or missing art.
+            if (p.structureKind == CampStructureTemplate.Kind &&
+                renderedCampGroups.Contains(p.structureGroup)) continue;
             EnsureStructurePreview();
             RectInt bounds = GetStructureFootprint(p);
             Tile previewTile = GetStructurePreviewTile(p.structureKind);
@@ -2151,6 +2280,7 @@ public class RoomMaker : MonoBehaviour
 
     private void OnDestroy()
     {
+        ClearCampVisuals();
         if (structurePreview != null) Destroy(structurePreview.gameObject);
         foreach (Tile previewTile in structurePreviewTiles.Values)
             if (previewTile != null) Destroy(previewTile);
@@ -2161,6 +2291,7 @@ public class RoomMaker : MonoBehaviour
 
     private void ClearPreviousRoom()
     {
+        ClearCampVisuals();
         if (structurePreview != null) structurePreview.ClearAllTiles();
         tilemap.ClearAllTiles();
         foreach (GameObject door in spawnedDoors)
@@ -2171,8 +2302,19 @@ public class RoomMaker : MonoBehaviour
             Destroy(door);
         }
         spawnedDoors.Clear();
+        ResetLayoutState();
+    }
+
+    private void ResetLayoutState()
+    {
         floorTileY = 0;
+        entryTopY = 0;
+        entryRouteDirection = 1;
+        entryWalkwayBounds = default(RectInt);
+        densityNoiseOffsetX = densityNoiseOffsetY = 0f;
+        extraRouteCount = infillCount = floorRecoveryLinks = routeFallbackCount = 0;
         reservedStructures.Clear();
+        pendingEnemyRules.Clear();
         platforms.Clear();
         platformPositions.Clear();
         reachablePlatforms.Clear();
@@ -2191,6 +2333,7 @@ public class RoomMaker : MonoBehaviour
             copy.elements = new List<Platform.PlatformElement>(p.elements);
             copy.targetNode = p.targetNode;
             copy.enemyRuleSlots = new List<int>(p.enemyRuleSlots);
+            copy.rewardIds = new List<int>(p.rewardIds);
             copy.structureKind = p.structureKind;
             copy.structureGroup = p.structureGroup;
             copy.structureFootprint = p.structureFootprint;
@@ -2213,6 +2356,7 @@ public class RoomMaker : MonoBehaviour
             copy.elements = new List<Platform.PlatformElement>(saved.elements);
             copy.targetNode = saved.targetNode;
             copy.enemyRuleSlots = new List<int>(saved.enemyRuleSlots ?? new List<int>());
+            copy.rewardIds = new List<int>(saved.rewardIds ?? new List<int>());
             copy.structureKind = saved.structureKind;
             copy.structureGroup = saved.structureGroup;
             copy.structureFootprint = saved.structureFootprint;
@@ -2248,7 +2392,7 @@ public class RoomMaker : MonoBehaviour
         int reconnections = CountRouteReconnections();
         LogRouteTopologyMatch(data, topology, restored);
         var log = new System.Text.StringBuilder();
-        log.Append($"[RoomGen] {(restored ? "Restored" : "Generated")} type={currentNode.type} layout={data.layoutType} topology={topology} size={Mapsize} doors={doors} sharedPlatforms={shared} encounterPlatforms={encounters} onMainRoute={routeEncounters} structures={structures}");
+        log.Append($"[RoomGen] {(restored ? "Restored" : "Generated")} room={currentNode.roomIndex} seed={data.roomSeed} type={currentNode.type} layout={data.layoutType} topology={topology} size={Mapsize} doors={doors} sharedPlatforms={shared} encounterPlatforms={encounters} onMainRoute={routeEncounters} structures={structures}");
         log.Append($" aspect={Mapsize.x / (float)Mathf.Max(1, Mapsize.y - floorTileY):F2} reconnections={(restored && data.layoutType != RoomLayoutType.SingleRoute && data.layoutType != RoomLayoutType.SeparateRoutes && data.layoutType != RoomLayoutType.IntersectingRoutes ? "n/a" : reconnections.ToString())} routeFallbacks={(restored ? "n/a" : routeFallbackCount.ToString())}");
         log.Append($" infillPlatforms={(restored ? "n/a" : infillCount.ToString())} floorRecoveryLinks={(restored ? "n/a" : floorRecoveryLinks.ToString())}");
         log.Append($" minDoorDistance={(float.IsInfinity(separation) ? "n/a" : separation.ToString("F1"))} alternateRoutes={(restored ? "n/a" : extraRouteCount.ToString())}");
