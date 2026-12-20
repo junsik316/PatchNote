@@ -90,8 +90,12 @@ public class MapManager : MonoBehaviour
         currentNode = mapTree.GetStartNode();
         PrepareRoomState();
 
-        Vector3 startPos = roomMaker.GenerateRoom(currentNode);
         Playercontroller player = reusePlayer ? GetRegisteredPlayer() : null;
+        PlayerPhysicsEffects effects = player != null ? player.GetComponent<PlayerPhysicsEffects>() : null;
+        Vector3 startPos = effects != null
+            ? roomMaker.GenerateRoomForGravity(currentNode, effects.PendingGravityScale)
+            : roomMaker.GenerateRoom(currentNode);
+        if (effects != null) effects.ApplyPendingGravity();
         if (player == null)
         {
             if (playerPrefab == null)
@@ -229,7 +233,11 @@ public class MapManager : MonoBehaviour
 
             currentNode = destination;
             PrepareRoomState();
-            Vector3 spawnPos = roomMaker.GenerateRoom(currentNode);
+            PlayerPhysicsEffects effects = player.GetComponent<PlayerPhysicsEffects>();
+            Vector3 spawnPos = effects != null
+                ? roomMaker.GenerateRoomForGravity(currentNode, effects.PendingGravityScale)
+                : roomMaker.GenerateRoom(currentNode);
+            if (effects != null) effects.ApplyPendingGravity();
 
             // Target a door linking BACK to the origin, not the room's
             // arbitrary starting platform. Works for first visit and re-entry.

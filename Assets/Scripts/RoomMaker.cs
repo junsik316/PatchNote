@@ -241,6 +241,15 @@ public class RoomMaker : MonoBehaviour
 
     // Read BASE values from the player prefab rather than the player's current
     // card-modified stats. Optional extra jumps from cards are never mandatory.
+    private float? transitionGravityScale;
+
+    public Vector3 GenerateRoomForGravity(MapTree.Node node, float gravityScale)
+    {
+        transitionGravityScale = gravityScale;
+        try { return GenerateRoom(node); }
+        finally { transitionGravityScale = null; }
+    }
+
     private void CacheBaseMovementProfile()
     {
         movement = new BaseMovementProfile
@@ -273,7 +282,7 @@ public class RoomMaker : MonoBehaviour
         {
             movement.jumpVelocity /= Mathf.Max(0.01f, body.mass);
             movement.gravity = Mathf.Max(0.1f,
-                Mathf.Abs(Physics2D.gravity.y * body.gravityScale));
+                Mathf.Abs(Physics2D.gravity.y * (transitionGravityScale ?? body.gravityScale)));
         }
         if (box != null)
         {
@@ -286,8 +295,7 @@ public class RoomMaker : MonoBehaviour
 
     public Vector3 GenerateRoom(MapTree.Node node) => GenerateRoom(node, false);
 
-    // Only request a rebuild for identical generation conditions until
-    // collected rewards have stable IDs across different movement profiles.
+    // Rebuild when the requested gravity differs from the cached layout.
     public Vector3 GenerateRoom(MapTree.Node node, bool rebuildFromSeed)
     {
         if (node == null || mapManager == null || mapTree == null ||
@@ -312,7 +320,8 @@ public class RoomMaker : MonoBehaviour
             (node.type == MapTree.NodeType.boss ||
                 (data.platforms != null && data.platforms.Count > 0));
 
-        bool restored = hasUsableSnapshot && !rebuildFromSeed;
+        bool restored = hasUsableSnapshot && !rebuildFromSeed &&
+            Mathf.Approximately(data.generatedGravity, movement.gravity);
         if (restored)
             LoadRoomData(data);
         else
@@ -388,6 +397,7 @@ public class RoomMaker : MonoBehaviour
             }
         }
 
+        data.generatedGravity = movement.gravity;
         data.roomSize = Mapsize;
         data.layoutType = layout;
         SaveRoomData(data);
