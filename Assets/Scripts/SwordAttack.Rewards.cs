@@ -327,6 +327,7 @@ public sealed partial class SwordAttack
             CardManager.Instance.GetModifiedStatValue(EffectTarget.Player, StatType.AttackPower, baseAttackPower)
             : baseAttackPower;
         bool parryUsed=false;
+        if (!dash && !slam) V144Rock.BreakBox(origin,center,new Vector2(reachX+.24f,hammer?1.65f:.85f));
         if (!dash && !slam) System.Array.Sort(hits,(a,b)=>HitDistance(a,origin).CompareTo(HitDistance(b,origin)));
         foreach (var target in hits)
         {

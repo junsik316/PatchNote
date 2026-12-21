@@ -214,6 +214,9 @@ public sealed partial class SwordAttack
             if (dt <= 0f) break;
             Vector2 end = BowStep(position, velocity, gravity, dt);
             bool hit = TryGetBowCollision(position, end, out Vector2 point, out _);
+            var rock=V144Rock.FirstOnSegment(position,end,out Vector2 rockPoint);
+            if(rock && (!hit || (rockPoint-position).sqrMagnitude<(point-position).sqrMagnitude))
+            {point=rockPoint;hit=true;}
             total += Vector2.Distance(position, point);
             bowPreviewPoints.Add(point);
             bowPreviewDistances.Add(total);
@@ -297,7 +300,10 @@ public sealed partial class SwordAttack
             BowShot shot = bowShots[i];
             float dt = Mathf.Min(Time.fixedDeltaTime, shot.remaining);
             Vector2 end = BowStep(shot.position, shot.velocity, shot.gravity, dt);
-            bool collision = TryGetBowCollision(shot.position, end, out _, out EnemyLife target);
+            bool collision = TryGetBowCollision(shot.position, end, out Vector2 impactPoint, out EnemyLife target);
+            var rock=V144Rock.FirstOnSegment(shot.position,end,out Vector2 rockPoint,dt);
+            if(rock && (!collision || (rockPoint-shot.position).sqrMagnitude<(impactPoint-shot.position).sqrMagnitude))
+            { rock.Remove(); collision=true; target=null; }
 
             shot.remaining -= dt;
             if (collision || shot.remaining <= 0f)

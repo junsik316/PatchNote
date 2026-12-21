@@ -176,6 +176,7 @@ public sealed partial class SwordAttack : MonoBehaviour
         // cannot be damaged by the starting sword.
         Collider2D[] overlaps = Physics2D.OverlapBoxAll(center, size, 0f);
         Vector2 origin=bodyCollider.bounds.center;
+        V144Rock.BreakBox(origin,center,size);
         System.Array.Sort(overlaps,(a,b)=>HitDistance(a,origin).CompareTo(HitDistance(b,origin)));
         foreach (Collider2D target in overlaps)
         {

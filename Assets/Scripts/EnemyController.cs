@@ -236,6 +236,7 @@ public class EnemyController : MonoBehaviour
     public void StopFormation(bool died)
     {
         formationStopped = true;
+        CancelPressure();
         CloseParryWarning();
         CancelAttack();
         formation?.Remove(this, died, !died);
@@ -340,6 +341,7 @@ public class EnemyController : MonoBehaviour
 
     public virtual void Initialize(Transform target)
     {
+        CancelPressure();
         CancelAttack();
         ResetWindupPoise();
         player = target;
@@ -371,7 +373,7 @@ public class EnemyController : MonoBehaviour
             return;
 
         RecoverPoise();
-        bool active = IsAttackPoiseActive || (poiseOnly && ParryAttackActive);
+        bool active = pressurePending || IsAttackPoiseActive || (poiseOnly && ParryAttackActive);
         float effective = float.IsNaN(poiseImpact) || float.IsInfinity(poiseImpact)
             ? 0f : Mathf.Max(0f, poiseImpact) * (active ? activeWindupPoiseDamageMultiplier : 1f);
         bool poiseBroken = false;
@@ -384,7 +386,7 @@ public class EnemyController : MonoBehaviour
         // Pressure attacks have a separate one-point interrupt threshold;
         // switching formation roles never changes the permanent meter.
         bool pressureInterrupted = !IsPoiseStunned && active && v141 != null &&
-            v141.freeAttack && effective > 0f;
+            pressurePending && v141.freeAttack && effective > 0f;
         if (pressureInterrupted) v141.disrupted = true;
         if (!poiseBroken && !pressureInterrupted &&
             (poiseOnly || (active && (AllowAirborneAttackPoise || IsGrounded())))) return;
@@ -403,6 +405,7 @@ public class EnemyController : MonoBehaviour
                 opposingMomentum) * strength,
             Mathf.Max(0f, upwardSpeed) * liftMultiplier * strength
         );
+        CancelPressure();
         CloseParryWarning();
         CancelAttack();
         ResetWindupPoise();
@@ -428,9 +431,69 @@ public class EnemyController : MonoBehaviour
     // gravity remain in charge until the enemy really lands.
     [System.NonSerialized] public V141Battle.Agent v141;
     public virtual bool V141Busy => IsAttackWindup;
-    public bool V141Ready => player && Time.time>=nextAttackTime && !V141Busy &&
-        Time.time>=staggerUntil && !IsPoiseStunned && IsGrounded() &&
+    public bool V141Engaged => V141Busy || pressurePending;
+    private bool V141CanAct => player && !formationStopped && isActiveAndEnabled &&
+        Time.time>=nextAttackTime && !V141Engaged && Time.time>=staggerUntil &&
+        Time.time>=recoveryUntil && !needsLandingRecovery && !IsPoiseStunned &&
+        (v141==null || v141.timeout==0) && IsGrounded();
+    public bool V141Ready => V141CanAct &&
         CanStartAttack(Vector2.Distance(transform.position,player.position));
+
+    bool pressurePending;
+    float pressureFire;
+    Vector2 pressureOrigin, pressureAxis;
+    LineRenderer pressureWarning;
+    public bool PressureReady => V141CanAct && v141!=null && v141.Pool==0 &&
+        Vector2.Distance(FormationBody.center,player.position)<=v141.owner.PressureRange &&
+        V144Rock.ClearPath(FormationBody.center,player.position);
+    void BeginPressure()
+    {
+        pressureOrigin=FormationBody.center;
+        pressureAxis=((Vector2)player.position-pressureOrigin).normalized;
+        if(pressureAxis.sqrMagnitude<.001f) pressureAxis=Vector2.up;
+        pressurePending=true;
+        pressureFire=StartParryWarning(v141.owner.pressureWindup);
+        BeginWindupPoise();
+        if(!pressureWarning)
+        {
+            var obj=new GameObject("Pressure warning");
+            obj.transform.SetParent(transform,false);
+            pressureWarning=obj.AddComponent<LineRenderer>();
+            pressureWarning.sharedMaterial=V144Rock.VisualMaterial;
+            pressureWarning.positionCount=2;
+            pressureWarning.useWorldSpace=true;
+            pressureWarning.startWidth=pressureWarning.endWidth=.055f;
+            pressureWarning.sortingOrder=20;
+        }
+        pressureWarning.SetPosition(0,pressureOrigin);
+        pressureWarning.SetPosition(1,pressureOrigin+pressureAxis*v141.owner.PressureRange);
+        pressureWarning.enabled=WarningVisible;
+        pressureWarning.startColor=pressureWarning.endColor=WarningColor;
+    }
+    bool TickPressure()
+    {
+        if(!pressurePending) return false;
+        StopMoving();
+        if(Time.time<pressureFire)
+        {
+            if(pressureWarning)
+            {pressureWarning.enabled=WarningVisible;pressureWarning.startColor=pressureWarning.endColor=WarningColor;}
+            return true;
+        }
+        if(!parried && v141!=null && player)
+            V144Rock.Spawn(v141.owner,pressureOrigin,pressureAxis,EffectiveDamage,player);
+        CancelPressure();
+        return true;
+    }
+    protected void CancelPressure()
+    {
+        if(!pressurePending) return;
+        pressurePending=false;
+        nextAttackTime=Time.time+attackInterval;
+        if(pressureWarning) pressureWarning.enabled=false;
+        CloseParryWarning();
+        ResetWindupPoise();
+    }
 
     protected virtual void FixedUpdate()
     {
@@ -453,6 +516,7 @@ public class EnemyController : MonoBehaviour
         if (!IsGrounded())
         {
             needsLandingRecovery = true;
+            CancelPressure();
             CancelAttack();
             SetState(EnemyState.Airborne);
             CurrentState = IsPoiseStunned ? EnemyState.Stunned : EnemyState.Airborne;
@@ -505,6 +569,7 @@ public class EnemyController : MonoBehaviour
 
         if (player == null)
         {
+            CancelPressure();
             CancelAttack();
             CurrentState = EnemyState.Idle;
             StopMoving();
@@ -519,12 +584,12 @@ public class EnemyController : MonoBehaviour
                 SetState(V141Busy ? EnemyState.Attack : v141.alert ? EnemyState.Chase : EnemyState.Idle);
                 return;
             }
-            if (TickPendingAttack()) return;
-            if (v141.permit && V141Ready)
+            if (TickPressure() || TickPendingAttack()) return;
+            if (v141.permit && (v141.freeAttack ? PressureReady : V141Ready))
             {
                 SetState(EnemyState.Attack);
                 StopMoving();
-                TryAttack();
+                if(v141.freeAttack) BeginPressure(); else TryAttack();
                 v141.permit=false;
                 return;
             }

@@ -16,6 +16,39 @@ public class V14Preview : EditorWindow
     int testType=10,forceRare;
     bool allies=true;
 
+    [MenuItem("PatchNote/Diagnostics/Check V14.4 combat settings")]
+    public static void CheckV144()
+    {
+        for(int n=0;n<=100;n++)
+        {
+            Require(V141Battle.TemporaryCapacity(n)==(n+3)/4,"Temporary token ceiling");
+            Require(V141Battle.TemporaryCapacity(n,2)==(n+1)/2,"Configurable ratio");
+        }
+        Require(V144Rock.CircleBox(new Vector2(1.1f,0),.125f,Vector2.zero,new Vector2(2,2)),
+            "Rock touching attack edge");
+        Require(!V144Rock.CircleBox(new Vector2(1.2f,1.2f),.125f,Vector2.zero,new Vector2(2,2)),
+            "Rock outside attack corner");
+        Require(V144Rock.SegmentCircle(Vector2.zero,Vector2.right*5,Vector2.right*2,.125f,out float hit)
+            && Mathf.Abs(hit-1.875f)<.001f,"Swept arrow-rock hit");
+        Require(!V144Rock.SegmentCircle(Vector2.zero,Vector2.right*5,Vector2.right*2+Vector2.up,.125f,out _),
+            "Arrow miss");
+        Debug.Log("[V14.4] PASS token limits and projectile geometry");
+    }
+
+    [MenuItem("PatchNote/Diagnostics/V14.4 Formation & Pressure Test")]
+    public static void PressureTest()
+    {
+        const int width=48;
+        var island=new Island{width=width,bottom=new int[width]};
+        for(int x=0;x<width;x++) island.bottom[x]=-8;
+        // Twelve enemies start on one side; the other half is open.
+        for(int i=0;i<8;i++)
+            island.groups.Add(new V14Island.Group{index=i,module="Flat",x=i*6,width=6,
+                surface=new int[6],centers=new[]{1f,3f,5f},
+                enemies=i<4?new[]{"Chaser","Guardian",i%2==0?"Armored":"Chaser"}:new string[3]});
+        CreateScene(island,new V14Island.Slot{seed=144},new Settings(),"Formation & Pressure Test",-1,25f);
+    }
+
     [MenuItem("PatchNote/Diagnostics/V14.2.1 Enemy Test")]
     public static void OpenTest() => Open();
 
@@ -94,7 +127,7 @@ public class V14Preview : EditorWindow
             if(GUILayout.Button("Reset provisional settings")) settings=new Settings();
             roomNumber=EditorGUILayout.IntField("V14.1 room index (0 = first)",roomNumber);
             slotNumber=EditorGUILayout.IntField("Slot (-1 = building first)",slotNumber);
-            if(GUILayout.Button("V14.2.3 Create combat scene"))
+            if(GUILayout.Button("V14.4 Create combat scene"))
                 EditorApplication.delayCall+=()=>{if(this && !EditorApplication.isPlayingOrWillChangePlaymode) Combat();};
             testType=EditorGUILayout.Popup("Individual test",testType,V141Battle.Types);
             allies=EditorGUILayout.Toggle("Add two allies",allies);
@@ -189,19 +222,21 @@ public class V14Preview : EditorWindow
             testType==9?forceRare-1:-1);
     }
 
-    static void CreateScene(Island island,V14Island.Slot slot,Settings config,string title,int force)
+    static void CreateScene(Island island,V14Island.Slot slot,Settings config,string title,int force,float heroX=1f)
     {
         if(!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
         EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Single);
-        var root=new GameObject("V14.2.3 "+title);
+        var root=new GameObject("V14.4 "+title);
         var battle=root.AddComponent<V141Battle>();
         battle.island=island;
+        var rockPrefab=AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/V144PressureRock.prefab");
+        if(rockPrefab) battle.pressurePrefab=rockPrefab.GetComponent<V144Rock>();
         battle.seed=slot.seed;
         battle.roster=Array.ConvertAll(V141Battle.Types,role=>
             AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath(role)));
         Require(Array.TrueForAll(battle.roster,p=>p!=null),"Missing V14.2.1 roster prefab");
         battle.safeRise=config.safety*config.jumpSpeed*config.jumpSpeed/(2*config.gravity);
-        var hero=Spawn("Assets/Prefabs/Player",root.transform,1,1.5f);
+        var hero=Spawn("Assets/Prefabs/Player",root.transform,heroX,1.5f);
         battle.player=hero.transform;
         var physics=hero.GetComponent<PlayerPhysicsEffects>();
         physics.baseJumpForce=config.jumpSpeed;
@@ -215,7 +250,7 @@ public class V14Preview : EditorWindow
         Draw(root.transform,island,slot,ref decor,ref actors,battle);
         Selection.activeGameObject=root;
         if(force>=0) root.GetComponentInChildren<V142Elite>().forceFirstElite=force;
-        Debug.Log($"[V14.2.3] {title} seed={slot.seed} agents={battle.agents.Count}. Press Play.");
+        Debug.Log($"[V14.4] {title} seed={slot.seed} agents={battle.agents.Count}. Press Play.");
     }
 
     static void Require(bool ok,string message)
