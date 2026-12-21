@@ -41,6 +41,7 @@ public class V14Preview : EditorWindow
     [MenuItem("PatchNote/Diagnostics/Check V14.1 combat plans")]
     public static void CheckCombat()
     {
+
         for(int n=0;n<=100;n++) Require(V141Battle.Capacity(n)==Mathf.CeilToInt(n*.5f),"Token capacity");
         var config=new Settings();
         for(int seed=1;seed<=256;seed++)
@@ -66,6 +67,10 @@ public class V14Preview : EditorWindow
 
     void Combat()
     {
+        if (GUILayout.Button("V14.1 Create combat scene"))
+        {
+            EditorApplication.delayCall += Combat;
+        }
         var temp=new GameObject("Temporary map");
         temp.SetActive(false);
         MapTree.Node node;
