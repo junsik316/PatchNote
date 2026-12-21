@@ -171,6 +171,7 @@ public class V14Preview : EditorWindow
     public static void Open() => GetWindow<V14Preview>("V14 islands");
 
     [SerializeField] V15Room.Shape layout;
+    [SerializeField] bool useRoutes=true;
     [SerializeField] float growthShare=.7f;
     [MenuItem("PatchNote/Diagnostics/V15 Room Preview")]
     public static void OpenRoom()=>Open();
@@ -201,8 +202,17 @@ public class V14Preview : EditorWindow
                     }
                     for(int mode=1;mode<=4;mode++)
                     {
-                        var a=V15Room.Build(n,config,(V15Room.Shape)mode,growthShare);
-                        var b=V15Room.Build(n,config,(V15Room.Shape)mode,growthShare);
+                        var shape=(V15Room.Shape)mode;
+                        var one=useRoutes?new V152Room(n,config,shape,growthShare):null;
+                        var two=useRoutes?new V152Room(n,config,shape,growthShare):null;
+                        var a=one?.pieces??V15Room.Build(n,config,shape,growthShare);
+                        var b=two?.pieces??V15Room.Build(n,config,shape,growthShare);
+                        if(useRoutes)
+                        {
+                            Require(one.steps.Count==two.steps.Count && one.links.Count==two.links.Count,"V15.2 route count");
+                            for(int k=0;k<one.steps.Count;k++) Require(one.steps[k]==two.steps[k],"V15.2 replay");
+                            for(int k=0;k<one.links.Count;k++) Require(one.links[k]==two.links[k],"V15.2 link replay");
+                        }
                         Require(a.Count==n.plannedLargePlatformCount && a.Count==b.Count,"V15 count");
                         for(int i=0;i<a.Count;i++)
                         {
@@ -218,7 +228,8 @@ public class V14Preview : EditorWindow
         finally{DestroyImmediate(temp);}
         if(checkAll){Require(count>0,"No V15 rooms");Debug.Log($"[V15] PASS layouts={count}");return;}
         Require(chosen!=null,"Choose a room with large platforms");
-        var pieces=V15Room.Build(chosen,config,layout,growthShare);
+        var route=useRoutes?new V152Room(chosen,config,layout,growthShare):null;
+        var pieces=route?.pieces??V15Room.Build(chosen,config,layout,growthShare);
         Require(pieces.Count>0,"No V15 islands");
         if(!TryGetTestScene(out Scene scene,"Assets/Scenes/V15 Room Test.unity")) return;
         var old=Array.Find(scene.GetRootGameObjects(),o=>o.name=="V15 Room");
@@ -227,6 +238,18 @@ public class V14Preview : EditorWindow
         int decor=0,actors=0;
         try
         {
+            if(route!=null)
+            {
+                var block=new Island{width=4,bottom=new[]{-4,-4,-4,-4}};
+                block.groups.Add(new V14Island.Group{width=4,surface=new int[4]});
+                for(int k=0;k<route.steps.Count;k++)
+                {
+                    var step=Child(root.transform,(k<route.infillStart?"Route ":"Infill ")+k);
+                    step.localPosition=new Vector3(route.steps[k].xMin,route.steps[k].yMax,0);
+                    BuildTerrain(step,block,true);
+                }
+                Debug.Log($"[V15.2] route={route.infillStart} infill={route.steps.Count-route.infillStart} links={route.links.Count}");
+            }
             foreach(var p in pieces)
             {
                 Check(p.island,config);
@@ -252,6 +275,7 @@ public class V14Preview : EditorWindow
             if(GUILayout.Button("Check 64 stages (no scene changes)")) Run(stageSeed,64,settings);
             if(GUILayout.Button("Reset provisional settings")) settings=new Settings();
             roomNumber=EditorGUILayout.IntField("Room index (0 = first)",roomNumber);
+            useRoutes=EditorGUILayout.Toggle("V15.2 routes",useRoutes);
             layout=(V15Room.Shape)EditorGUILayout.EnumPopup("V15 layout",layout);
             growthShare=EditorGUILayout.Slider("Growth share",growthShare,.5f,1);
             if(GUILayout.Button("V15 Refresh room (0 = largest, static)"))
