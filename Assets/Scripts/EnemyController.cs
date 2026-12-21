@@ -436,8 +436,11 @@ public class EnemyController : MonoBehaviour
         Time.time>=nextAttackTime && !V141Engaged && Time.time>=staggerUntil &&
         Time.time>=recoveryUntil && !needsLandingRecovery && !IsPoiseStunned &&
         (v141==null || v141.timeout==0) && IsGrounded();
-    public bool V141Ready => V141CanAct &&
+    // Geometry only: a temporary-token dwell must survive cooldown and
+    // a pressure windup, but reset immediately when the player leaves.
+    public bool V141InAttackArea => player && isActiveAndEnabled && !formationStopped &&
         CanStartAttack(Vector2.Distance(transform.position,player.position));
+    public bool V141Ready => V141CanAct && V141InAttackArea;
 
     bool pressurePending;
     float pressureFire;

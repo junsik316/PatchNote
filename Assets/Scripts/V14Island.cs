@@ -161,6 +161,40 @@ public static class V14Island
         return Mathf.Clamp(Mathf.RoundToInt(4f*DoubleJumpHeight(s)*percent),4,max);
     }
 
+    // Q is a signed quarter-unit coordinate. Only finalized lower surfaces
+    // determine the underside; never shift or reroll the upper terrain.
+    public static int MinimumThicknessQ(Settings s)
+    {
+        float rise=s.jumpSpeed*s.jumpSpeed/(2*s.gravity);
+        int safe=Mathf.Max(1,Mathf.FloorToInt(4*rise*s.safety));
+        return Mathf.Max(safe,MaxTerrainRiseQ(s))+2;
+    }
+
+    public static void BuildUnderside(Island island,Settings s,int seed)
+    {
+        var top=new int[island.width];
+        int low=int.MaxValue;
+        foreach(var g in island.groups)
+        {
+            if(g.upper) continue;
+            for(int j=0;j<g.width;j++)
+            {
+                int h=g.surface[j];
+                top[g.x+j]=h;
+                low=Math.Min(low,h);
+            }
+        }
+        int thickness=MinimumThicknessQ(s);
+        island.bottom=new int[island.width];
+        for(int x=0;x<island.width;x++)
+        {
+            float t=1-Mathf.Abs((2*x+1f)/island.width-1);
+            float noise=Mathf.PerlinNoise(x*.19f,(seed&65535)*.01f)-.5f;
+            int raw=low-thickness-Math.Max(0,Mathf.RoundToInt(t*island.width*.65f+noise*12));
+            island.bottom[x]=Math.Min(raw,top[x]-thickness);
+        }
+    }
+
     public static Island Build(Slot slot,Settings s,int grade)
     {
         var island=new Island();
@@ -171,7 +205,7 @@ public static class V14Island
         int safe=Mathf.Max(1,Mathf.FloorToInt(4*rise*s.safety));
         if(s.pointWidth<2 || s.runSpeed<=0 || s.safety<=0 || s.safety>1)
             throw new ArgumentException("Invalid V14 movement or width");
-        int y=0,low=0;
+        int y=0;
         int Step()
         {
             double p=terrain.NextDouble()+.45*s.roughness;
@@ -226,7 +260,6 @@ public static class V14Island
                 bool upper=i==profile.Length;
                 int h=y+(upper?0:profile[i]*step);
                 groups.Add(new Group{module=kind,index=m+1,yQ=h,upper=upper});
-                low=Math.Min(low,h);
             }
             int previousY=y;
             y+=profile[profile.Length-1]*step;
@@ -317,18 +350,11 @@ public static class V14Island
                     int offset=height-groups[j].yQ;
                     groups[j].yQ=height;
                     for(int c=0;c<groups[j].width;c++) groups[j].surface[c]+=offset;
-                    low=Math.Min(low,height);
                 }
                 y=height;
             }
         }
-        island.bottom=new int[island.width];
-        for(int x=0;x<island.width;x++)
-        {
-            float t=1-Mathf.Abs((2*x+1f)/island.width-1);
-            float noise=Mathf.PerlinNoise(x*.19f,(slot.seed&65535)*.01f)-.5f;
-            island.bottom[x]=low-Mathf.Max(safe,MaxTerrainRiseQ(s))-2-Math.Max(0,Mathf.RoundToInt(t*island.width*.65f+noise*12));
-        }
+        BuildUnderside(island,s,slot.seed);
         return island;
     }
 }
