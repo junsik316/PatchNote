@@ -84,7 +84,7 @@ public class V141Battle : MonoBehaviour
             float dt=Time.fixedDeltaTime;
             float lift=-Physics2D.gravity.y*unit.rb.gravityScale*dt;
             unit.rb.linearVelocity=new Vector2(dy>.04f?0:Mathf.Clamp(dx/dt,-owner.climbSpeed,owner.climbSpeed),
-                Mathf.Clamp(dy/dt,0,owner.climbSpeed)+lift);
+                Mathf.Clamp(dy/dt,-owner.climbSpeed,owner.climbSpeed)+lift);
             state="Hop";
             return true;
         }
@@ -101,13 +101,13 @@ public class V141Battle : MonoBehaviour
             else if(Mathf.Abs(delta)>.08f)
             {
                 float diff=owner.floor[col]-Y;
-                if(diff>.08f)
+                if(diff>.025f)
                 {
                     if(diff<=Limit+.05f && (!FixedHome || col>=origin.x && col<origin.x+origin.width))
                     {
                         launch=owner.floor[col]+.25f;
-                        land=col+.5f+sign*half;
-                        timeout=Time.time+2;
+                        land=Mathf.Clamp(sign>0?col+half+.12f:col+1-half-.12f,half+.12f,owner.island.width-half-.12f);
+                        timeout=Time.time+Mathf.Max(2f,(Mathf.Abs(launch-Y)+Mathf.Abs(land-X))/owner.climbSpeed+1f);
                     }
                     vx=0;
                 }
@@ -147,7 +147,8 @@ public class V141Battle : MonoBehaviour
             a.label=new GameObject("Awareness").AddComponent<TextMesh>();
             a.label.anchor=TextAnchor.MiddleCenter;
             a.label.fontSize=40;
-            a.label.characterSize=.065f;
+            a.label.characterSize=.13f;
+            a.label.GetComponent<MeshRenderer>().sortingOrder=100;
             a.phase=Mathf.Repeat(a.start*1.73f,10);
             if(a.patrol)
             {
@@ -229,8 +230,9 @@ public class V141Battle : MonoBehaviour
             else if(a.until>now && Mathf.Abs(a.target-a.X)<.2f) a.state="Recovery";
             float t=Mathf.Repeat(now,1.6f);
             bool sleep=a.rest&&!a.seen;
-            a.label.text=active?(now-a.change<.5f?"!":""):t>1.3f?"":new string(sleep?'z':'.',1+(int)(t/.45f));
-            a.label.transform.position=new Vector3(a.X,a.unit.FormationBody.max.y+.4f+(sleep?t*.35f:0),-2);
+            a.label.text=a.timeout>0?"Hop":a.unit.IsPoiseStunned?"Stagger":a.state;
+            a.label.color=a.timeout>0?Color.cyan:active?new Color(1f,.65f,.25f):Color.white;
+            a.label.transform.position=new Vector3(a.X,a.unit.FormationBody.max.y+1.1f,-2);
             bool broke=a.unit.IsPoiseStunned && !a.broken;
             a.broken=a.unit.IsPoiseStunned;
             if(a.selected && (broke || a.held && !a.unit.V141Busy && a.Weak)) Swap(a);
