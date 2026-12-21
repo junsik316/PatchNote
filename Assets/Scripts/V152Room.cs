@@ -4,7 +4,7 @@ using UnityEngine;
 using Piece=V15Room.Piece;
 using Shape=V15Room.Shape;
 
-// Plan the small route and reserve the complete V14 footprint at each socket.
+// V15.4 places complete V14 islands before routing between their edge surfaces.
 // Positions use integer columns and quarter-unit elevations.
 public sealed class V152Room
 {
@@ -31,53 +31,233 @@ public sealed class V152Room
         rise=Mathf.Floor(V14Island.DoubleJumpHeight(s)*Mathf.Clamp(s.safety,.1f,.85f)*2)/4;
         span=Mathf.FloorToInt(Mathf.Min(18,s.runSpeed*s.jumpSpeed/s.gravity*1.6f*s.safety));
         if(span<6 || rise<.5f || s.fixedStep<=0 || s.gravity<=0 || s.jumpSpeed<=0)
-            throw new ArgumentException("V15.3 needs more jump clearance or horizontal speed");
+            throw new ArgumentException("V15.4 needs more jump clearance or horizontal speed");
         var slots=V14Island.Plan(node,s,true);
         var islands=slots.ConvertAll(slot=>V14Island.Build(slot,s,node.combatGrade));
-        int root=Add(new Vector2(0,0),-1);
-        int left=root,right=root;
-        // Split the closed skeleton before growing either lane. The spatial
-        // field is independent of the player's movement parameters.
-        int split=shape==Shape.Loop?(slots.Count+1)/2:slots.Count;
-        for(int i=0;i<split;i++)
+        if(slots.Count==0) throw new InvalidOperationException("No islands");
+        for(int attempt=0;attempt<4;attempt++)
         {
-            int dir=ChooseFront(left,right);
-            int tail=dir<0?left:right;
-            Vector2 goal=Top(steps[tail])+Field(Top(steps[tail]),dir)*34;
-            for(int j=0;j<5;j++)
+            reservations.Clear();steps.Clear();solids.Clear();links.Clear();
+            protectedFlight.Clear();connections.Clear();pieces.Clear();ports.Clear();
+            try
             {
-                tail=Grow(tail,dir,islands[i]);
-                if((Top(steps[tail]).x-goal.x)*dir>=0) break;
+                Layout(slots,islands,attempt);
+                // Build shared ascents before the lower side branches.
+                foreach(var e in connections) if(e.fromSide==e.toSide) Route(e);
+                foreach(var e in connections) if(e.fromSide!=e.toSide) Route(e);
+                if(steps.Count==0) Socket(0,1);
+                pieces.AddRange(reservations);
+                infillStart=steps.Count;
+                int extras=Mathf.Min(24,Mathf.RoundToInt(steps.Count*(1-Mathf.Clamp01(share))));
+                for(int i=0;i<extras;i++) if(!Fill()) break;
+                Validate();
+                return;
             }
-            int next=Dock(tail,dir,islands[i],slots[i]);
-            if(dir<0) left=next; else right=next;
-        }
-        if(shape==Shape.Loop && slots.Count>0)
-            CloseLoop(left,right,slots,islands,split);
-        if(shape==Shape.Branch && slots.Count>0)
-        {
-            // Split below the first connector, preserving its overhead flight.
-            foreach(int dx in new[]{5,6,7,-5,-6,-7})
+            catch(InvalidOperationException ex)
             {
-                Vector2 fork=new Vector2(dx,-rise);
-                if(!CanAdd(fork,root)) continue;
-                Add(fork,root);
-                break;
+                if(attempt==3) throw new InvalidOperationException($"V15.4 seed={node.roomSeed} shape={shape}",ex);
             }
         }
-        pieces.AddRange(reservations);
-        infillStart=steps.Count;
-        int extras=Mathf.Min(24,Mathf.RoundToInt(steps.Count*(1-Mathf.Clamp01(share))));
-        for(int i=0;i<extras;i++) if(!Fill()) break;
-        Validate();
     }
 
-    int ChooseFront(int left,int right)
+    public struct Connection
     {
-        if(shape==Shape.Loop || shape==Shape.Rising) return 1;
-        Vector2 l=Top(steps[left]),r=Top(steps[right]);
-        // Spatial balance only. No trajectory tests or jump stats here.
-        return -l.x+3*Mathf.Sin(phase)<r.x ? -1:1;
+        public int a,b,fromSide,toSide;
+        public Vector2 from,to;
+        public float cost;
+    }
+    public readonly List<Connection> connections=new List<Connection>();
+    readonly Dictionary<(int,int),int> ports=new Dictionary<(int,int),int>();
+    public int upperCount;
+    Vector2 Port(int i,int side)
+    {
+        var p=reservations[i];
+        return p.offset+new Vector2(side<0?1:p.island.width-1,End(p.island,side>0));
+    }
+    void Edge(int a,int b,int sa,int sb)
+    {
+        connections.Add(new Connection{a=a,b=b,fromSide=sa,toSide=sb});
+    }
+    void Move(int i,Vector2 offset)
+    {
+        var p=reservations[i];
+        Rect r=p.bounds;r.position+=offset-p.offset;p.bounds=r;p.offset=offset;
+    }
+    float Cost(Vector2 d)=>new Vector2(d.x/span,d.y/(rise*2)).magnitude;
+
+    void Layout(List<V14Island.Slot> slots,List<V14Island.Island> islands,int attempt)
+    {
+        int n=slots.Count;
+        bool loop=shape==Shape.Loop && n>=2;
+        bool branch=shape==Shape.Branch && n>=3;
+        int split=loop?(n+1)/2:branch?n-1:n;
+        upperCount=n-split;
+        int hub=branch && split>=3?1:0;
+        float margin=24+attempt*4;
+        float clearance=Mathf.Ceil(V14Island.DoubleJumpHeight(s))+8;
+        var goals=new Vector2[n];
+        for(int i=0;i<n;i++)
+        {
+            var a=islands[i];
+            float top=float.MinValue,low=Mathf.Min(a.bottom)*.25f;
+            foreach(var g in a.groups) top=Mathf.Max(top,Mathf.Max(g.surface)*.25f);
+            reservations.Add(new Piece{slot=slots[i],island=a,bounds=new Rect(0,low,a.width,top-low)});
+            bool first=i==0 || i==split;
+            float x=first?0:reservations[i-1].bounds.xMax+margin;
+            if(branch && i==hub && hub>0) x+=40;
+            if(branch && i==split) x=reservations[hub].offset.x;
+            float y=shape==Shape.Rising?x*.19f:12*Mathf.Sin(phase+x*.032f+attempt);
+            if(branch && i<split) y=Mathf.Abs(i-hub)*8;
+            if(first && i==split) y=0;
+            Move(i,new Vector2(x,y));
+            if(!first) Edge(i-1,i,1,-1);
+        }
+        if(upperCount>0)
+        {
+            float top=float.MinValue,low=float.MaxValue;
+            for(int i=0;i<split;i++) top=Mathf.Max(top,reservations[i].bounds.yMax);
+            for(int i=split;i<n;i++) low=Mathf.Min(low,reservations[i].bounds.yMin);
+            float center=loop?(reservations[split-1].bounds.xMax-reservations[n-1].bounds.xMax)*.5f:0;
+            for(int i=split;i<n;i++) Move(i,reservations[i].offset+new Vector2(center,top-low+clearance));
+            Edge(hub,split,-1,-1);
+            if(loop) Edge(split-1,n-1,1,1);
+        }
+        for(int i=0;i<n;i++) goals[i]=reservations[i].offset;
+        var force=new Vector2[n];
+        for(int pass=0;pass<64;pass++)
+        {
+            for(int i=0;i<n;i++) force[i]=(goals[i]-reservations[i].offset)*.24f;
+            foreach(var e in connections)
+            {
+                Vector2 d=Port(e.b,e.toSide)-Port(e.a,e.fromSide);
+                float cost=Cost(d);
+                Vector2 pull=d.normalized*((cost-Mathf.Clamp(cost,2.2f,3.6f))*1.5f);
+                if(e.fromSide!=e.toSide)
+                {
+                    // Keep an outward-facing corridor even on steep slopes.
+                    pull.x-=Mathf.Max(0,20+Mathf.Abs(d.y)*.9f-d.x)*.6f;
+                    pull.y+=d.y*.11f;
+                }
+                force[e.a]+=pull;force[e.b]-=pull;
+            }
+            for(int i=0;i<n;i++) for(int j=i+1;j<n;j++)
+            {
+                Rect a=reservations[i].bounds,b=reservations[j].bounds;
+                Vector2 push=Vector2.zero;
+                if(i<split && j>=split)
+                    push.y=Mathf.Max(0,clearance-(b.yMin-a.yMax))*.7f;
+                else push.x=Mathf.Max(0,17-(b.xMin-a.xMax))*.7f;
+                force[i]-=push;force[j]+=push;
+            }
+            float largest=0;
+            for(int i=0;i<n;i++)
+            {
+                var delta=Vector2.ClampMagnitude(force[i],5)*(.35f/(1+pass*.035f));
+                largest=Mathf.Max(largest,delta.magnitude);
+                Move(i,reservations[i].offset+delta);
+            }
+            if(largest<.01f) break;
+        }
+        // Project onto the grid and enforce corridor and overhead constraints.
+        float ceiling=float.MinValue;
+        for(int i=0;i<n;i++)
+        {
+            Vector2 p=reservations[i].offset;
+            p.x=Mathf.Round(p.x);p.y=Mathf.Round(p.y*4)*.25f;
+            Move(i,p);
+            if(i!=0 && i!=split)
+            {
+                float dy=Mathf.Abs(Port(i,-1).y-Port(i-1,1).y);
+                float gap=Mathf.Ceil(22+dy*1.25f);
+                if(branch && i==hub) gap=Mathf.Max(gap,90+attempt*32);
+                p.x=Mathf.Max(p.x,reservations[i-1].bounds.xMax+gap);
+            }
+            if(i>=split) p.y+=Mathf.Max(0,ceiling+clearance-reservations[i].bounds.yMin);
+            Move(i,p);
+            if(i<split) ceiling=Mathf.Max(ceiling,reservations[i].bounds.yMax);
+        }
+        if(branch)
+        {
+            var p=reservations[split].offset;
+            p.x=reservations[hub].offset.x;
+            Move(split,p);
+        }
+        for(int k=0;k<connections.Count;k++)
+        {
+            var e=connections[k];
+            e.from=Port(e.a,e.fromSide);e.to=Port(e.b,e.toSide);
+            e.cost=Cost(e.to-e.from);connections[k]=e;
+        }
+    }
+
+    int Socket(int island,int side)
+    {
+        if(ports.TryGetValue((island,side),out int existing)) return existing;
+        Vector2 p=Port(island,side);
+        int id=Add(p+Vector2.right*side*6,-1);
+        Protect(p,Top(steps[id]));
+        links.Add(new Vector2Int(-island-1,id));
+        ports.Add((island,side),id);
+        return id;
+    }
+
+    void Route(Connection edge)
+    {
+        int a=Socket(edge.a,edge.fromSide),b=Socket(edge.b,edge.toSide);
+        if(edge.fromSide==edge.toSide)
+        {
+            int sign=edge.fromSide;
+            Vector2 goal=Top(steps[b]);
+            float climb=Mathf.Floor(V14Island.DoubleJumpHeight(s)*2.4f)/4;
+            // Climb outside both envelopes, then turn onto the upper lane.
+            while((goal.x-Top(steps[a]).x)*sign>0)
+                a=Add(Top(steps[a])+Vector2.right*sign*6,a);
+            int run=Mathf.CeilToInt((V14Island.DoubleJumpHeight(s)+4)/climb);
+            float height=goal.y-Top(steps[a]).y;
+            int hops=Mathf.CeilToInt(height/climb);
+            if(hops<run) throw new InvalidOperationException("Insufficient turn clearance");
+            int skip=5*run+3;
+            while((Top(steps[a]).x-goal.x)*sign+hops*5<skip+5)
+                a=Add(Top(steps[a])+Vector2.right*sign*6,a);
+            for(int k=hops-1;k>=0;k--)
+                a=Add(new Vector2(Top(steps[a]).x+sign*5,goal.y-k*climb),a);
+            // A second edge from the same port reuses the climb to its crest.
+            if(shape==Shape.Branch && edge.a>0) ports[(edge.a,sign)]=a;
+            a=Add(Top(steps[a])-Vector2.right*sign*skip,a);
+            Bridge(a,b,false);
+        }
+        else Bridge(a,b,true);
+    }
+
+    void Bridge(int a,int b,bool vary)
+    {
+        Vector2 start=Top(steps[a]),goal=Top(steps[b]);
+        float dx=Mathf.Abs(goal.x-start.x);
+        int count=Mathf.Max(1,Mathf.CeilToInt(dx/Mathf.Max(7,span-1)),Mathf.CeilToInt(Mathf.Abs(goal.y-start.y)/(rise*1.5f)));
+        count=Mathf.Min(count,Mathf.Max(1,Mathf.FloorToInt(dx/5)));
+        for(int k=1;k<count;k++)
+        {
+            Vector2 target=Vector2.Lerp(start,goal,k/(float)count);
+            target.x=Mathf.Round(target.x);target.y=Mathf.Round(target.y*4)*.25f;
+            Vector2 prev=Top(steps[a]),best=target;
+            float score=float.NegativeInfinity;
+            foreach(int h in new[]{0,1,-1,2,-2})
+            {
+                if(!vary && h!=0) continue;
+                Vector2 p=target+Vector2.up*(rise*h);
+                if(!CanAdd(p,a) || Mathf.Abs(p.y-goal.y)>(count-k)*rise*1.75f) continue;
+                if(Mathf.Abs(p.y-prev.y)>rise*2) continue;
+                if(k==count-1 && !Both(p,goal)) continue;
+                float single=V14Island.DoubleJumpHeight(s)*.5f;
+                float jump=Mathf.Abs(p.y-prev.y);
+                float value=(jump>single?1:0)-Mathf.Abs(jump/single-1.25f)-.2f*Mathf.Abs(h)-.1f*Density(p);
+                if(value>score){score=value;best=p;}
+            }
+            if(float.IsNegativeInfinity(score)) throw new InvalidOperationException("No connector candidate");
+            a=Add(best,a);
+        }
+        Protect(Top(steps[a]),goal);
+        links.Add(new Vector2Int(a,b));
     }
 
     Vector2 Field(Vector2 p,int dir)
@@ -94,33 +274,6 @@ public sealed class V152Room
                 return new Vector2(dir*(.45f+Mathf.Abs((float)Math.Tanh(p.x/45))),1.1f+noise).normalized;
             default:return Vector2.right;
         }
-    }
-
-    int Dock(int tail,int dir,V14Island.Island a,V14Island.Slot slot)
-    {
-            int i=reservations.Count;
-            Vector2 start=Top(steps[tail]);
-            float edge=start.x+dir*5;
-            float near=End(a,dir<0),far=End(a,dir>0);
-            Vector2 offset=new Vector2(dir>0?edge:edge-a.width,start.y-near);
-            float high=float.MinValue;
-            foreach(var g in a.groups) high=Mathf.Max(high,Mathf.Max(g.surface)*.25f);
-            float low=Mathf.Min(a.bottom)*.25f;
-            var bounds=new Rect(offset.x,offset.y+low,a.width,high-low);
-            if(!Free(bounds)) throw new InvalidOperationException("V15.3 blocked reservation");
-            reservations.Add(new Piece{slot=slot,island=a,offset=offset,bounds=bounds});
-            // The solid envelope reserves space. Only actual end surfaces
-            // participate in the two inbound/outbound jump tests.
-            Vector2 entry=new Vector2(edge+dir,start.y);
-            Vector2 exit=new Vector2(edge+dir*(a.width-1),offset.y+far);
-            int next=Add(exit+Vector2.right*dir*6,-1);
-            Protect(start,entry);
-            Protect(exit,Top(steps[next]));
-            // Negative indices denote an island whose internal traversal is
-            // supplied by the V14 terrain generator.
-            links.Add(new Vector2Int(tail,-i-1));
-            links.Add(new Vector2Int(-i-1,next));
-            return next;
     }
 
     static float End(V14Island.Island a,bool right)
@@ -188,13 +341,13 @@ public sealed class V152Room
     void Protect(Vector2 a,Vector2 b)
     {
         if(!Arc(a,b,protectedFlight)||!Arc(b,a,protectedFlight))
-            throw new InvalidOperationException($"Blocked V15.3 jump {a} to {b}");
+            throw new InvalidOperationException($"Blocked V15.4 jump {a} to {b}");
     }
     bool CanAdd(Vector2 p,int parent)=>Free(Block(p)) && Both(Top(steps[parent]),p);
     int Add(Vector2 p,int parent)
     {
         var block=Block(p);
-        if(!Free(block)) throw new InvalidOperationException("V15.3 occupied step");
+        if(!Free(block)) throw new InvalidOperationException("V15.4 occupied step");
         int id=steps.Count;
         steps.Add(block);solids.Add(block);
         if(parent>=0)
@@ -232,100 +385,6 @@ public sealed class V152Room
         return 4*alignment+movement+.12f*Mathf.Min(3,connections);
     }
 
-    int Grow(int parent,int dir,V14Island.Island island)
-    {
-        Vector2 start=Top(steps[parent]);
-        var list=new List<(Vector2 point,float growth,float density)>();
-        for(int dx=6;dx<=span+6;dx+=2)
-        for(int k=-4;k<=4;k++)
-        {
-            float dy=Mathf.Round(k*rise*2)*.25f;
-            Vector2 p=start+new Vector2(dx*dir,dy);
-            if(!CanAdd(p,parent)) continue;
-            // Average over the projected terrain, so a long island cannot
-            // dominate just because it contributed more samples.
-            float agreement=0;
-            int samples=0;
-            Vector2 movement=(p-start).normalized;
-            float originX=p.x+dir*5-(dir<0?island.width:0);
-            float originY=p.y-End(island,dir<0);
-            foreach(var group in island.groups)
-            {
-                if(group.upper) continue;
-                for(int x=0;x<group.width;x+=4)
-                {
-                    Vector2 surface=new Vector2(originX+group.x+x+.5f,originY+group.surface[x]*.25f);
-                    agreement+=Vector2.Dot(movement,Field(surface,dir));
-                    samples++;
-                }
-            }
-            list.Add((p,Quality(start,p,dir)+agreement/Mathf.Max(1,samples),Density(p)));
-        }
-        if(list.Count==0) throw new InvalidOperationException("No V15.3 growth candidate");
-        list.Sort((a,b)=>b.growth.CompareTo(a.growth));
-        int best=0;
-        for(int j=1;j<Math.Min(4,list.Count);j++)
-            if(list[j].density<list[best].density) best=j;
-        return Add(list[best].point,parent);
-    }
-    public int upperCount;
-    void CloseLoop(int left,int right,List<V14Island.Slot> slots,List<V14Island.Island> islands,int split)
-    {
-        float roof=Mathf.Max(Top(steps[left]).y,Top(steps[right]).y);
-        foreach(var p in reservations) roof=Mathf.Max(roof,p.bounds.yMax);
-        float delta=0,depth=0;
-        int required=24;
-        for(int i=split;i<slots.Count;i++)
-        {
-            var island=islands[i];
-            required+=island.width+10;
-            depth=Mathf.Max(depth,End(island,false)-delta-Mathf.Min(island.bottom)*.25f);
-            delta+=End(island,true)-End(island,false);
-        }
-        while(Top(steps[right]).x-Top(steps[left]).x<required)
-            right=Add(Top(steps[right])+Vector2.right*6,right);
-        roof+=Mathf.Ceil(V14Island.DoubleJumpHeight(s))+5+depth;
-        int Ascend(int id,int dir,float target)
-        {
-            while(Top(steps[id]).y<target)
-            {
-                Vector2 p=Top(steps[id]);
-                id=Add(new Vector2(p.x+dir*6,Mathf.Min(target,p.y+rise)),id);
-            }
-            return id;
-        }
-        int l=Ascend(left,-1,roof),r=Ascend(right,1,roof+delta);
-        // Leave enough clearance above the ramps before bridging back.
-        // A direct jump skips the final ramp steps at either end.
-        float turnRise=Mathf.Floor(V14Island.DoubleJumpHeight(s)*2.4f)/4;
-        int run=Mathf.CeilToInt((V14Island.DoubleJumpHeight(s)+4)/turnRise);
-        int a=l,b=r;
-        for(int i=0;i<run;i++)
-        {
-            a=Add(Top(steps[a])+new Vector2(-5,turnRise),a);
-            b=Add(Top(steps[b])+new Vector2(5,turnRise),b);
-        }
-        int crossing=5*run+3;
-        a=Add(Top(steps[a])+Vector2.right*crossing,a);
-        b=Add(Top(steps[b])+Vector2.left*crossing,b);
-        // Distribute islands across the upper side instead of leaving an
-        // empty return bridge. Account for each island's actual exit height.
-        upperCount=slots.Count-split;
-        int spare=Mathf.RoundToInt(Top(steps[b]).x-Top(steps[a]).x)-required+24;
-        int gap=spare/(upperCount+1);
-        for(int i=split;i<slots.Count;i++)
-        {
-            int count=gap/7;
-            for(int k=0;k<count;k++) a=Add(Top(steps[a])+Vector2.right*7,a);
-            a=Dock(a,1,islands[i],slots[i]);
-        }
-        int distance=Mathf.RoundToInt(Top(steps[b]).x-Top(steps[a]).x);
-        int n=Mathf.CeilToInt(distance/(float)span);
-        Vector2 origin=Top(steps[a]);
-        for(int i=1;i<n;i++) a=Add(origin+Vector2.right*Mathf.Round(distance*i/(float)n),a);
-        Protect(Top(steps[a]),Top(steps[b]));
-        links.Add(new Vector2Int(a,b));
-    }
     bool Fill()
     {
         var pool=new List<(int parent,Vector2 p,float density)>();
@@ -363,6 +422,13 @@ public sealed class V152Room
     }
     public void Validate()
     {
+        foreach(var pair in ports)
+        {
+            // Shared junctions can be above the original socket.
+            var point=Port(pair.Key.Item1,pair.Key.Item2);
+            if(!steps.Contains(Block(point+Vector2.right*pair.Key.Item2*6)))
+                throw new InvalidOperationException("Missing port");
+        }
         var seen=new HashSet<int>{0};
         bool changed=true;
         while(changed)
@@ -376,9 +442,16 @@ public sealed class V152Room
         }
         foreach(var link in links)
         {
+            if(link.x<0)
+            {
+                var end=Top(steps[link.y]);
+                int id=-link.x-1;
+                if(!Both(Port(id,end.x<reservations[id].offset.x?-1:1),end))
+                    throw new InvalidOperationException("Obstructed island port");
+            }
             if(link.x>=0 && link.y>=0 && !Both(Top(steps[link.x]),Top(steps[link.y])))
-                throw new InvalidOperationException("V15.3 path obstructed after infill");
+                throw new InvalidOperationException("V15.4 path obstructed after infill");
         }
-        if(seen.Count!=steps.Count+pieces.Count) throw new InvalidOperationException("Disconnected V15.3 room");
+        if(seen.Count!=steps.Count+pieces.Count) throw new InvalidOperationException("Disconnected V15.4 room");
     }
 }
