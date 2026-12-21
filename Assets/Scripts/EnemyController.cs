@@ -61,7 +61,7 @@ public class EnemyController : MonoBehaviour
     public virtual bool IsAttackWindup => false;
     public virtual bool IsAttackPoiseActive => IsAttackWindup;
     protected virtual bool AllowAirborneAttackPoise => false;
-    public float PoiseThreshold => poiseThresholdOverride > 0f
+    public float PoiseThreshold => v141 != null && v141.freeAttack ? 1f : poiseThresholdOverride > 0f
         ? poiseThresholdOverride : DefaultPoiseThreshold(Archetype);
     public float AccumulatedPoiseDamage => accumulatedPoiseDamage;
     public float RemainingPoiseFraction => Mathf.Clamp01(
@@ -123,6 +123,7 @@ public class EnemyController : MonoBehaviour
 
     [Header("공격")]
     public int attackDamage = 10;
+    protected float EffectiveDamage => attackDamage * (v141?.DamageScale ?? 1f);
     public float attackInterval = 1.5f;
 
     protected Transform player;
@@ -290,6 +291,7 @@ public class EnemyController : MonoBehaviour
         float horizontalSpeed, float upwardSpeed, float staggerDuration,
         float poiseImpact = 1f)
     {
+        if (v141 != null && v141.Protected) return;
         if (formationStopped || rb == null || rb.bodyType != RigidbodyType2D.Dynamic)
             return;
 
@@ -425,6 +427,12 @@ public class EnemyController : MonoBehaviour
 
         if (v141!=null)
         {
+            if (v141.elite)
+            {
+                v141.elite.TickElite();
+                SetState(V141Busy ? EnemyState.Attack : v141.alert ? EnemyState.Chase : EnemyState.Idle);
+                return;
+            }
             if (TickPendingAttack()) return;
             if (v141.permit && V141Ready)
             {
@@ -770,7 +778,7 @@ public class EnemyController : MonoBehaviour
             player.GetComponentInParent<IDamagable>();
 
         if (target != null)
-            target.TryTakeDamage(attackDamage, transform.position);
+            target.TryTakeDamage(EffectiveDamage, transform.position);
     }
 
     private void OnValidate()

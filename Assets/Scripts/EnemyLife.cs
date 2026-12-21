@@ -69,6 +69,13 @@ public class EnemyLife : MonoBehaviour
 
     // Called by player weapons. Each weapon swing is responsible for
     // de-duplicating targets with multiple colliders.
+    public void HealFraction(float fraction)
+    {
+        if (isDead) return;
+        currentHealth = Mathf.Min(MaxHealth,currentHealth + MaxHealth * Mathf.Clamp01(fraction));
+        if (statusBars) statusBars.Refresh();
+    }
+
     public void TakeDamage(float amount)
     {
         if (isDead || float.IsNaN(amount) || amount <= 0f)
@@ -76,6 +83,8 @@ public class EnemyLife : MonoBehaviour
 
         float safeDamage = float.IsInfinity(amount)
             ? currentHealth : Mathf.Max(0f, amount);
+        if (enemy && enemy.v141 != null && !float.IsInfinity(amount))
+            safeDamage = enemy.v141.AbsorbShield(safeDamage);
         currentHealth = Mathf.Max(0f, currentHealth - safeDamage);
         if (statusBars != null) statusBars.Refresh();
 

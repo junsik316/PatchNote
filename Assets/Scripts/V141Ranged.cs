@@ -32,7 +32,7 @@ public sealed class V141Ranged : EnemyController
         foreach(var hit in Physics2D.LinecastAll(transform.position,aim))
             if(IsGround(hit.collider)) blocked=true;
         if(!blocked && Vector2.Distance(player.position,aim)<.75f)
-            player.GetComponentInChildren<IDamagable>()?.TryTakeDamage(attackDamage,transform.position);
+            player.GetComponentInChildren<IDamagable>()?.TryTakeDamage(EffectiveDamage,transform.position);
         CancelAttack();
         return true;
     }

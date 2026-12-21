@@ -10,6 +10,8 @@ public abstract class TelegraphedMeleeController : EnemyController
     [SerializeField, Min(0f)] private float attackLiftMultiplier = 1f;
     [SerializeField, Min(0f)] private float basicAttackPoiseDamageMultiplier = 1f;
     private bool pending;
+    internal Rect ComboShape(Bounds body) => BuildAttackArea(body,1f);
+    internal float ComboWindup => windup;
     public override bool IsAttackWindup => pending;
     private float fireAt, recoverAt;
     private Rect area;
@@ -171,7 +173,7 @@ public abstract class TelegraphedMeleeController : EnemyController
                     { blocked = true; break; }
             if (blocked) continue;
             IDamagable target = player.GetComponentInParent<IDamagable>();
-            if (target != null) { target.TryTakeDamage(attackDamage, bodyCollider.bounds.center, attackKnockbackMultiplier, attackLiftMultiplier); break; }
+            if (target != null) { target.TryTakeDamage(EffectiveDamage, bodyCollider.bounds.center, attackKnockbackMultiplier, attackLiftMultiplier); break; }
         }
         return true;
     }

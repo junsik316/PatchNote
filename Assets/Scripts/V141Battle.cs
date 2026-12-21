@@ -3,7 +3,7 @@ using UnityEngine;
 using G=V14Island.Group;
 
 [DefaultExecutionOrder(-50)]
-public class V141Battle : MonoBehaviour
+public partial class V141Battle : MonoBehaviour
 {
     public Transform player;
     public V14Island.Island island;
@@ -47,7 +47,20 @@ public class V141Battle : MonoBehaviour
         internal int side,rank;
         internal float X=>unit.FormationBody.center.x;
         internal float Y=>unit.FormationBody.min.y;
-        internal int Pool=>role=="Ranged"?2:role=="Skirmisher"||role=="Charger"?1:0;
+        internal V142Elite elite, summoner;
+        internal float boostEnd, guardEnd, shieldEnd, shield;
+        public bool Protected => Time.time < guardEnd;
+        public float DamageScale => Time.time < boostEnd ? 1.3f : 1f;
+        internal float AbsorbShield(float damage)
+        {
+            if(Time.time>=shieldEnd) return damage;
+            float used=Mathf.Min(shield,damage);
+            shield-=used;
+            return damage-used;
+        }
+        public int HomeModule => origin.index;
+        public int CurrentModule => owner.Nearest(this).index;
+        internal int Pool=>elite?-1:role=="Ranged"?2:role=="Skirmisher"||role=="Charger"?1:0;
         internal bool FixedHome=>origin.module=="Camp"||origin.module=="Storage";
         internal bool Weak=>hp.CurrentHealth<=owner.lowHealth*hp.MaxHealth || unit.IsPoiseStunned ||
             unit.RemainingPoiseFraction<=owner.lowPoise;
@@ -128,34 +141,52 @@ public class V141Battle : MonoBehaviour
         floor=new float[island.width];
         foreach(var g in island.groups) if(!g.upper)
             for(int i=0;i<g.width;i++) floor[g.x+i]=g.surface[i]*.25f;
-        var bodies=new List<Collider2D>(player.GetComponentsInChildren<Collider2D>());
-        foreach(var a in agents)
+        var initial=agents.ToArray();
+        agents.Clear();
+        foreach(var a in initial) RegisterEnemy(a,null);
+    }
+
+    void RegisterEnemy(Agent a,V142Elite source)
+    {
+        a.elite=a.unit as V142Elite;
+        a.summoner=source;
+        if(a.elite) a.elite.Seed(seed,++serial);
+        if(source)
         {
-            a.owner=this;
-            a.origin=a.anchor=island.groups[a.home];
-            a.unit.Initialize(player);
-            a.unit.v141=a;
-            a.hp=a.unit.GetComponent<EnemyLife>();
-            if(!a.hp) a.hp=a.unit.gameObject.AddComponent<EnemyLife>();
-            a.hp.Initialize(null,a.unit,a.unit.HealthMultiplier);
-            var c=a.unit.GetComponent<Collider2D>();
-            foreach(var other in bodies) Physics2D.IgnoreCollision(c,other);
-            bodies.Add(c);
-            a.start=a.target=a.X;
-            a.rest=a.origin.module=="Camp" && a.origin.enemies[1]=="Armored";
-            a.patrol=a.FixedHome && !a.rest && a.role=="Chaser";
-            a.label=new GameObject("Awareness").AddComponent<TextMesh>();
-            a.label.anchor=TextAnchor.MiddleCenter;
-            a.label.fontSize=40;
-            a.label.characterSize=.13f;
-            a.label.GetComponent<MeshRenderer>().sortingOrder=100;
-            a.phase=Mathf.Repeat(a.start*1.73f,10);
-            if(a.patrol)
-            {
-                Idle(a);
-                a.unit.rb.position+=Vector2.right*(a.target-a.X);
-            }
+            a.alert=a.seen=true;
+            a.last=a.change=Time.time;
+            next=0;
         }
+        a.owner=this;
+        a.origin=a.anchor=island.groups[a.home];
+        a.unit.Initialize(player);
+        a.unit.v141=a;
+        a.hp=a.unit.GetComponent<EnemyLife>();
+        if(!a.hp) a.hp=a.unit.gameObject.AddComponent<EnemyLife>();
+        a.hp.Initialize(null,a.unit,a.unit.HealthMultiplier);
+        var c=a.unit.GetComponent<Collider2D>();
+        foreach(var other in player.GetComponentsInChildren<Collider2D>()) Physics2D.IgnoreCollision(c,other);
+        foreach(var other in agents) if(other.unit) Physics2D.IgnoreCollision(c,other.unit.GetComponent<Collider2D>());
+        agents.Add(a);
+        a.start=a.target=a.X;
+        a.rest=a.origin.module=="Camp" && a.origin.enemies[1]=="Armored";
+        a.patrol=a.FixedHome && !a.rest && a.role=="Chaser";
+        a.label=new GameObject("Awareness").AddComponent<TextMesh>();
+        a.label.anchor=TextAnchor.MiddleCenter;
+        a.label.fontSize=40;
+        a.label.characterSize=.13f;
+        a.label.GetComponent<MeshRenderer>().sortingOrder=100;
+        a.phase=Mathf.Repeat(a.start*1.73f,10);
+        if(a.patrol && !source)
+        {
+            Idle(a);
+            a.unit.rb.position+=Vector2.right*(a.target-a.X);
+        }
+    }
+
+    void OnDestroy()
+    {
+        foreach(var a in agents) if(a.label) Destroy(a.label.gameObject);
     }
 
     G Nearest(Agent a)
@@ -231,6 +262,10 @@ public class V141Battle : MonoBehaviour
             float t=Mathf.Repeat(now,1.6f);
             bool sleep=a.rest&&!a.seen;
             a.label.text=a.timeout>0?"Hop":a.unit.IsPoiseStunned?"Stagger":a.state;
+            if(a.elite) a.label.text=a.role+" "+a.label.text;
+            if(a.Protected) a.label.text+=" Guard";
+            if(a.DamageScale>1) a.label.text+=" +30%";
+            if(a.shieldEnd>now && a.shield>0) a.label.text+=" Shield";
             a.label.color=a.timeout>0?Color.cyan:active?new Color(1f,.65f,.25f):Color.white;
             a.label.transform.position=new Vector3(a.X,a.unit.FormationBody.max.y+1.1f,-2);
             bool broke=a.unit.IsPoiseStunned && !a.broken;
@@ -288,7 +323,7 @@ public class V141Battle : MonoBehaviour
         }
         foreach(var a in agents)
         {
-            if(!a.alert || a.selected || a.until>Time.time) continue;
+            if(a.elite || !a.alert || a.selected || a.until>Time.time) continue;
             if(a.Pool==0)
             {
                 int i=a.side<0?0:1;

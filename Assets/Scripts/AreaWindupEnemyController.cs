@@ -25,6 +25,8 @@ public abstract class AreaWindupEnemyController : EnemyController
     private Material material;
     private Sprite fillSprite;
 
+    internal Rect ComboShape(Bounds body) => BuildAttackArea(body,1f);
+    internal float ComboWindup => windup;
     public override bool IsAttackWindup => pending;
     protected override bool AvoidPlatformEdges => true;
     protected abstract Rect BuildAttackArea(Bounds body, float direction);
@@ -182,7 +184,7 @@ public abstract class AreaWindupEnemyController : EnemyController
         nextAttackTime = Time.time + Mathf.Max(attackInterval, attackRecovery);
         IDamagable target = FindPlayerTarget();
         if (target != null)
-            target.TryTakeDamage(attackDamage, source, hitHorizontalMultiplier,
+            target.TryTakeDamage(EffectiveDamage, source, hitHorizontalMultiplier,
                 hitLiftMultiplier, hitControlMultiplier);
         return true;
     }

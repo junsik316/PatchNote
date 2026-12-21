@@ -13,6 +13,31 @@ public class V14Preview : EditorWindow
     [SerializeField] int stageSeed=14;
     [SerializeField] Settings settings=new Settings();
     int roomNumber,slotNumber;
+    int testType=10,forceRare;
+    bool allies=true;
+
+    [MenuItem("PatchNote/Diagnostics/V14.2.1 Enemy Test")]
+    public static void OpenTest() => Open();
+
+    [MenuItem("PatchNote/Diagnostics/Check V14.2.1 roster")]
+    public static void CheckRoster()
+    {
+        foreach(string role in V141Battle.Types)
+        {
+            var asset=AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath(role));
+            Require(asset && asset.GetComponent<Collider2D>(),"Missing body: "+role);
+        }
+        for(int draw=0;draw<100;draw++)
+        {
+            Require(V142Elite.Pick(-1,draw)==0,"First summon must be Chaser");
+            for(int i=0;i<6;i++) Require(V142Elite.Pick(i,draw)<6,"Invalid transition");
+        }
+        Debug.Log("[V14.2.1] PASS roster and summon draws");
+    }
+
+    static string PrefabPath(string role) =>
+        "Assets/Prefabs/"+(Array.IndexOf(V141Battle.Types,role)>=5?"V14Dummy":"")+role+".prefab";
+
     Vector2 scroll;
     Scene preview;
 
@@ -29,7 +54,14 @@ public class V14Preview : EditorWindow
             if(GUILayout.Button("Reset provisional settings")) settings=new Settings();
             roomNumber=EditorGUILayout.IntField("V14.1 room index (0 = first)",roomNumber);
             slotNumber=EditorGUILayout.IntField("Slot (-1 = building first)",slotNumber);
-            if(GUILayout.Button("V14.1 Create combat scene")) Combat();
+            if(GUILayout.Button("V14.2.1 Create combat scene"))
+                EditorApplication.delayCall+=()=>{if(this && !EditorApplication.isPlayingOrWillChangePlaymode) Combat();};
+            testType=EditorGUILayout.Popup("Individual test",testType,V141Battle.Types);
+            allies=EditorGUILayout.Toggle("Add two allies",allies);
+            if(testType==9) forceRare=EditorGUILayout.Popup("First rare summon",forceRare,
+                new[]{"Random","Hybrid","Healer","Barrier","Summoner","Commander"});
+            if(GUILayout.Button("Create individual test scene"))
+                EditorApplication.delayCall+=()=>{if(this && !EditorApplication.isPlayingOrWillChangePlaymode) Individual();};
             scroll=EditorGUILayout.BeginScrollView(scroll);
             var serialized=new SerializedObject(this);
             EditorGUILayout.PropertyField(serialized.FindProperty("settings"),true);
@@ -91,11 +123,30 @@ public class V14Preview : EditorWindow
         config.enhancedRelief=true;
         var island=V14Island.Build(slot,config,node.combatGrade);
         Check(island,config);
+        CreateScene(island,slot,config,$"room {node.roomIndex} slot {i}",-1);
+    }
+
+    void Individual()
+    {
+        var island=new Island{width=24,bottom=new int[24]};
+        for(int x=0;x<24;x++) island.bottom[x]=-8;
+        island.groups.Add(new V14Island.Group{module="Flat",width=24,surface=new int[24],
+            centers=new[]{8f,12f,16f},enemies=new[]{V141Battle.Types[testType],allies?"Chaser":null,allies?"Guardian":null}});
+        CreateScene(island,new V14Island.Slot{seed=stageSeed},settings,"Test "+V141Battle.Types[testType],
+            testType==9?forceRare-1:-1);
+    }
+
+    static void CreateScene(Island island,V14Island.Slot slot,Settings config,string title,int force)
+    {
         if(!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
         EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Single);
-        var root=new GameObject($"V14.1 room {node.roomIndex} slot {i}");
+        var root=new GameObject("V14.2.1 "+title);
         var battle=root.AddComponent<V141Battle>();
         battle.island=island;
+        battle.seed=slot.seed;
+        battle.roster=Array.ConvertAll(V141Battle.Types,role=>
+            AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath(role)));
+        Require(Array.TrueForAll(battle.roster,p=>p!=null),"Missing V14.2.1 roster prefab");
         battle.safeRise=config.safety*config.jumpSpeed*config.jumpSpeed/(2*config.gravity);
         var hero=Spawn("Assets/Prefabs/Player",root.transform,1,1.5f);
         battle.player=hero.transform;
@@ -110,7 +161,8 @@ public class V14Preview : EditorWindow
         int decor=0,actors=0;
         Draw(root.transform,island,slot,ref decor,ref actors,battle);
         Selection.activeGameObject=root;
-        Debug.Log($"[V14.1] room={node.roomIndex} slots={plan.Count} seed={slot.seed} building={slot.building} agents={battle.agents.Count}. Press Play.");
+        if(force>=0) root.GetComponentInChildren<V142Elite>().forceFirstElite=force;
+        Debug.Log($"[V14.2.1] {title} seed={slot.seed} agents={battle.agents.Count}. Press Play.");
     }
 
     static void Require(bool ok,string message)
@@ -385,20 +437,10 @@ public class V14Preview : EditorWindow
                 if(string.IsNullOrEmpty(actor)) continue;
                 bool dummy=Array.IndexOf(V14Island.Elites,actor)>=0 || actor=="Ranged";
                 var obj=Spawn("Assets/Prefabs/"+(dummy?"V14Dummy":"")+actor,marker,0,0);
-                bool live=battle && (!dummy || actor=="Ranged");
+                bool live=battle!=null;
                 if(live)
                 {
-                    if(actor=="Ranged")
-                    {
-                        var rb=obj.AddComponent<Rigidbody2D>();
-                        rb.freezeRotation=true;
-                        var shooter=obj.AddComponent<V141Ranged>();
-                        shooter.attackRange=10;
-                        shooter.detectionRange=12;
-                        shooter.loseRange=16;
-                        obj.AddComponent<EnemyLife>();
-                    }
-                    var controller=obj.GetComponent<EnemyController>();
+                    var controller=V141Battle.Attach(obj,actor);
                     Require(controller!=null,"No controller for "+actor);
                     battle.agents.Add(new V141Battle.Agent{unit=controller,home=a.groups.IndexOf(g),role=actor});
                 }
@@ -406,7 +448,6 @@ public class V14Preview : EditorWindow
                 {
                 foreach(var script in obj.GetComponentsInChildren<MonoBehaviour>()) if(script) script.enabled=false;
                 foreach(var body in obj.GetComponentsInChildren<Rigidbody2D>()) body.bodyType=RigidbodyType2D.Static;
-                if(battle && dummy) obj.GetComponent<Collider2D>().isTrigger=true;
                 }
                 var collider=obj.GetComponentInChildren<Collider2D>();
                 Require(collider!=null,"Missing collider "+actor);

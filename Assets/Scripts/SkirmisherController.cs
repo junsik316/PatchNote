@@ -264,7 +264,7 @@ public sealed class SkirmisherController : EnemyController
             if (target == null) continue;
             hitPlayer = true;
             ResetWindupPoise();
-            target.TryTakeDamage(attackDamage, b.center);
+            target.TryTakeDamage(EffectiveDamage, b.center);
             break;
         }
     }

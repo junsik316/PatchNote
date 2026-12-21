@@ -189,7 +189,7 @@ public sealed class ChargerController : EnemyController
         {
             Vector2 source = b.center;
             FinishCharge(); // latch before the damage callback (which can change rooms)
-            target.TryTakeDamage(attackDamage, source, chargeHitHorizontalMultiplier);
+            target.TryTakeDamage(EffectiveDamage, source, chargeHitHorizontalMultiplier);
             return true;
         }
 

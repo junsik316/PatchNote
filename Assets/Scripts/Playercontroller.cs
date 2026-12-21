@@ -46,7 +46,10 @@ public class Playercontroller : MonoBehaviour
     [SerializeField, Min(0f)] private float jumpBufferTime = 0.15f;
 
     public float MaxStepHeight => maxStepHeight;
-    public float RunSpeed => physicsEffects.MoveSpeed * runMultiplier;
+    float slowUntil;
+    public void ApplyEliteSlow(float seconds) => slowUntil = Mathf.Max(slowUntil,Time.time+seconds);
+    float SlowFactor => Time.time < slowUntil ? .75f : 1f;
+    public float RunSpeed => physicsEffects.MoveSpeed * runMultiplier * SlowFactor;
 
     [Header("Short ledge assist")]
     [SerializeField, Range(0f, 0.5f)] private float maxStepHeight = 0.35f;
@@ -124,7 +127,7 @@ public class Playercontroller : MonoBehaviour
                 pendingJump = false;
         }
 
-        speed = physicsEffects.MoveSpeed * (isRunning ? runMultiplier : 1f);
+        speed = physicsEffects.MoveSpeed * SlowFactor * (isRunning ? runMultiplier : 1f);
         float targetX = Mathf.Clamp(moveVector.x, -1f, 1f) * speed;
 
         if (HasEnemyInMoveDirection(targetX)) targetX = 0f;
