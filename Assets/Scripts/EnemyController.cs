@@ -441,6 +441,9 @@ public class EnemyController : MonoBehaviour
     public bool V141InAttackArea => player && isActiveAndEnabled && !formationStopped &&
         CanStartAttack(Vector2.Distance(transform.position,player.position));
     public bool V141Ready => V141CanAct && V141InAttackArea;
+    public bool V141OpportunityReady => V141CanAct;
+    public bool V141InFullAttackArea => player && isActiveAndEnabled && !formationStopped &&
+        InAttackEnvelope(Vector2.Distance(transform.position,player.position),1f);
 
     bool pressurePending;
     float pressureFire;
@@ -588,6 +591,22 @@ public class EnemyController : MonoBehaviour
                 return;
             }
             if (TickPressure() || TickPendingAttack()) return;
+            if (v141.TickOpportunity())
+            {
+                if (V141Ready && v141.AtIntercept)
+                {
+                    v141.BeginOpportunityAttack();
+                    SetState(EnemyState.Attack);
+                    StopMoving();
+                    TryAttack();
+                }
+                else
+                {
+                    SetState(EnemyState.Chase);
+                    v141.Walk(v141.intercept);
+                }
+                return;
+            }
             if (v141.permit && (v141.freeAttack ? PressureReady : V141Ready))
             {
                 SetState(EnemyState.Attack);
@@ -715,7 +734,8 @@ public class EnemyController : MonoBehaviour
             collider.CompareTag("Ground");
     }
 
-    protected virtual bool CanStartAttack(float distance) => distance <= attackRange * AttackStartFraction;
+    protected virtual bool CanStartAttack(float distance) => InAttackEnvelope(distance,AttackStartFraction);
+    protected virtual bool InAttackEnvelope(float distance,float fraction) => distance <= attackRange * fraction;
 
     private void UpdateState(float distance)
     {

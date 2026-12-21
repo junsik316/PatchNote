@@ -73,13 +73,13 @@ public abstract class AreaWindupEnemyController : EnemyController
         fill.enabled = false;
     }
 
-    protected override bool CanStartAttack(float distance)
+    protected override bool InAttackEnvelope(float distance,float fraction)
     {
         if (player == null || bodyCollider == null) return false;
         Bounds body = bodyCollider.bounds;
         Rect shape = BuildAttackArea(body, 1f);
         float originalCenter = shape.center.x;
-        shape.width *= AttackStartFraction;
+        shape.width *= fraction;
         // Armored is symmetric; keep its center. Guardian is forward-facing.
         if (Mathf.Abs(originalCenter - body.center.x) < .01f)
             shape.x = body.center.x - shape.width * .5f;

@@ -10,7 +10,6 @@ public partial class V141Battle : MonoBehaviour
     public float safeRise=3.5f, relay=8, lostDelay=3, refresh=.5f, spacing=1.65f;
     public float patrolPause=5, climbSpeed=7, retreatTime=3, reservationTime=3;
     [Min(1f)] public float gatherMultiplier=1.5f, retreatMultiplier=1.3f;
-    [Min(0f)] public float predictionSeconds=.2f;
     [Min(.05f)] public float arrivalTolerance=.4f;
     public float lowHealth=.3f, lowPoise=.2f, heavyWeight=1.5f, chaserWeight=.75f;
     [Header("V14.4 pressure and token relay")]
@@ -26,8 +25,14 @@ public partial class V141Battle : MonoBehaviour
     [Range(0f,1f)] public float chaserMin=.5f,chaserGoal=.7f,guardianMin=.6f,guardianGoal=.75f,
         armoredMin=.5f,armoredGoal=.7f,skirmisherMin=.6f,skirmisherGoal=.9f,
         chargerMin=.8f,chargerGoal=1f,rangedMin=.7f,rangedGoal=.9f;
+    [Header("V14.4.2 formation approach and opportunity")]
+    [Range(0f,1f)] public float formationMinFraction=.15f, formationGoalFraction=.60f;
+    [Min(.1f)] public float opportunitySeconds=1f, fallPredictionSeconds=1f;
+    [Min(0f)] public float opportunityRearmDelay=.15f;
     public V144Rock pressurePrefab;
     Collider2D playerBody;
+    Rigidbody2D playerRb;
+    Vector2 forecastFeet;
     Vector3 respawnPosition;
     Bounds PlayerBounds=>playerBody?playerBody.bounds:new Bounds(player.position,Vector3.one);
     public static float NextDwell(float elapsed,bool inside,float dt,float required)
@@ -64,6 +69,10 @@ public partial class V141Battle : MonoBehaviour
         }
     }
     public static int Capacity(int participants)=>(participants+1)/2;
+    public static bool OpportunityMayRearm(bool inside,float outside,float delay,bool active)
+        =>!inside && !active && outside>=Mathf.Max(0,delay);
+    public static bool CanFillFormationVacancy(bool selected,float lockUntil,float now)
+        =>selected || lockUntil<=now;
 
     [System.Serializable]
     public class Agent
@@ -85,6 +94,43 @@ public partial class V141Battle : MonoBehaviour
         internal bool retiring,tokenOwner,promoted;
         internal Agent donor;
         internal bool pressurePlaced,pressureRole;
+        internal bool slotValid,opportunitySpent,opportunityAttack;
+        internal float formationGoal,opportunityUntil,intercept,opportunityOutside;
+        internal bool OpportunityPending=>opportunityUntil>Time.time;
+        internal bool FormationComplete=>selected && slotValid && timeout==0 &&
+            Mathf.Abs(X-formationGoal)<=owner.arrivalTolerance &&
+            (X-owner.PlayerBounds.center.x)*side>=owner.Distances(this).x-.05f &&
+            unit.V141InAttackArea;
+        public int FormationSide=>selected?side:0;
+        public int FormationRank=>selected?rank:-1;
+        public bool FormationArrived=>FormationComplete;
+        internal bool AtIntercept=>Mathf.Abs(X-intercept)<=owner.arrivalTolerance;
+        internal void ClearOpportunity()
+        {
+            opportunityUntil=0;
+        }
+        internal bool TickOpportunity()
+        {
+            if(Pool!=0 || !alert || !selected || retiring || promoted ||
+                until>Time.time || unit.IsPoiseStunned || !unit.V141OpportunityReady)
+            {
+                opportunityUntil=0;return false;
+            }
+            if(!OpportunityPending)
+            {
+                if(opportunitySpent || FormationComplete || permit || !unit.V141InFullAttackArea ||
+                    !owner.TryIntercept(this,out intercept)) return false;
+                opportunitySpent=true;
+                opportunityUntil=Time.time+Mathf.Max(.1f,owner.opportunitySeconds);
+            }
+            else if(!owner.TryIntercept(this,out intercept))
+            { opportunityUntil=0;return false; }
+            state="Intercept";permit=false;return true;
+        }
+        internal void BeginOpportunityAttack()
+        {
+            opportunityUntil=0;opportunityAttack=true;permit=false;state="Opportunity";
+        }
         internal float X=>unit.FormationBody.center.x;
         internal float Y=>unit.FormationBody.min.y;
         internal V142Elite elite, summoner;
@@ -142,12 +188,13 @@ public partial class V141Battle : MonoBehaviour
             return true;
         }
 
-        public void Walk()
+        public void Walk()=>Walk(target);
+        internal void Walk(float destination)
         {
-            float walkTarget=owner.SafeWalkTarget(this,target);
+            float walkTarget=owner.SafeWalkTarget(this,destination);
             float delta=walkTarget-X;
             float factor=!alert && patrol?.5f : until>Time.time?owner.retreatMultiplier :
-                state=="Gather" || state=="Position" || state=="Hop"?owner.gatherMultiplier:1f;
+                state=="Gather" || state=="Position" || state=="Hop" || state=="Intercept"?owner.gatherMultiplier:1f;
             float speed=unit.moveSpeed*factor;
             float vx=Mathf.Clamp(delta/Time.fixedDeltaTime,-speed,speed);
             vx=owner.LimitAllyApproach(this,vx,walkTarget);
@@ -195,6 +242,7 @@ public partial class V141Battle : MonoBehaviour
     void Start()
     {
         respawnPosition=player.position;
+        playerRb=player.GetComponent<Rigidbody2D>();
         playerBody=player.GetComponent<Collider2D>();
         if(!playerBody) playerBody=player.GetComponentInChildren<Collider2D>();
         deathY=Mathf.Min(island.bottom)*.25f-3;
@@ -282,13 +330,22 @@ public partial class V141Battle : MonoBehaviour
             player.GetComponent<Rigidbody2D>().linearVelocity=Vector2.zero;
         }
         float now=Time.time;
+        forecastFeet=PredictFallFeet();
         agents.RemoveAll(a=>{if(a.unit && a.hp && !a.hp.IsDead) return false; if(a.label) Destroy(a.label.gameObject);return true;});
         var queue=new Queue<Agent>();
         var detected=new HashSet<Agent>();
         foreach(var a in agents)
         {
             a.permit=false;
-            if(!a.unit.V141Engaged) {a.freeAttack=false;if(!a.retiring) a.tokenOwner=false;}
+            if(!a.unit.V141Engaged) {a.freeAttack=false;a.opportunityAttack=false;if(!a.retiring) a.tokenOwner=false;}
+            if(a.Pool==0 && a.opportunitySpent)
+            {
+                bool inside=a.unit.V141InFullAttackArea;
+                a.opportunityOutside=inside?0:a.opportunityOutside+Time.fixedDeltaTime;
+                if(OpportunityMayRearm(inside,a.opportunityOutside,opportunityRearmDelay,
+                    a.OpportunityPending || a.opportunityAttack)) a.opportunitySpent=false;
+                if(a.unit.IsPoiseStunned || !a.alert || a.until>now) a.ClearOpportunity();
+            }
             if(a.Distance<=(a.alert?a.unit.loseRange:a.unit.detectionRange))
             { queue.Enqueue(a);detected.Add(a); }
             if(a.Y < deathY){Destroy(a.label.gameObject);a.hp.Die();}
@@ -315,7 +372,7 @@ public partial class V141Battle : MonoBehaviour
                 next=0;
                 if(!active)
                 {
-                    a.selected=false;a.reserved=0;a.tokenOwner=false;a.promoted=false;a.pressurePlaced=false;a.pressureRole=false;a.dwell=0;
+                    a.selected=false;a.slotValid=false;a.ClearOpportunity();a.reserved=0;a.tokenOwner=false;a.promoted=false;a.pressurePlaced=false;a.pressureRole=false;a.dwell=0;
                     if(!a.FixedHome){a.anchor=Nearest(a);a.start=Mathf.Clamp(a.X,a.anchor.x,a.anchor.x+a.anchor.width);}
                 }
             }
@@ -325,9 +382,11 @@ public partial class V141Battle : MonoBehaviour
             bool sleep=a.rest&&!a.seen;
             a.label.text=a.timeout>0?"Hop":a.unit.IsPoiseStunned?"Stagger":
                 a.retiring?"Yield":a.unit.V141Engaged && a.freeAttack?"Throw":a.state;
-            if(a.donor!=null) a.label.text+=" Temp";
+            if(a.OpportunityPending || a.opportunityAttack) a.label.text+=" O";
+            else if(a.donor!=null) a.label.text+=" Temp";
             else if(a.tokenOwner) a.label.text+=" T";
             else if(a.pressureRole && a.dwell>0) a.label.text+=$" {a.dwell:F1}s";
+            if(a.selected && a.Pool==0) a.label.text+=$" {(a.side<0?"L":"R")}{a.rank+1}";
             if(a.elite) a.label.text=a.role+" "+a.label.text;
             if(a.Protected) a.label.text+=" Guard";
             if(a.DamageScale>1) a.label.text+=" +30%";
@@ -340,6 +399,7 @@ public partial class V141Battle : MonoBehaviour
             if(a.disrupted)
             {
                 a.disrupted=false;
+                a.ClearOpportunity();
                 a.pressurePlaced=false;
                 a.timeout=0;
                 a.until=now+retreatTime;
@@ -374,20 +434,57 @@ public partial class V141Battle : MonoBehaviour
         if(best!=null)
         {
             best.selected=true;best.side=old.side;best.rank=old.rank;
-            best.Aim(old.target);
+            best.Aim(old.target);best.formationGoal=old.formationGoal;best.slotValid=old.slotValid;
             best.reserved=Time.time+reservationTime;best.pressurePlaced=false;best.pressureRole=false;best.dwell=0;
         }
         else if(!old.unit.IsPoiseStunned) return;
         next=0;
-        old.selected=false;old.tokenOwner=false;old.promoted=false;old.pressurePlaced=false;old.pressureRole=true;old.dwell=0;old.reserved=0;old.until=Time.time+retreatTime;
+        old.selected=false;old.slotValid=false;old.ClearOpportunity();old.tokenOwner=false;old.promoted=false;old.pressurePlaced=false;old.pressureRole=true;old.dwell=0;old.reserved=0;old.until=Time.time+retreatTime;
         old.Aim(old.X+old.side*spacing*2);
         old.state="Retreat";
     }
 
-    float PredictedPlayerX()
+    // No horizontal input extrapolation: only the current X and downward
+    // physics are used. Sweep the player body to the first solid landing.
+    float PredictedPlayerX()=>PlayerBounds.center.x;
+    public static float FallDistance(float velocityY,float gravityY,float seconds)
     {
-        var body=player.GetComponent<Rigidbody2D>();
-        return player.position.x+(body?Mathf.Clamp(body.linearVelocity.x*predictionSeconds,-2f,2f):0f);
+        if(velocityY>=0 || seconds<=0) return 0;
+        return Mathf.Max(0,-velocityY*seconds-.5f*gravityY*seconds*seconds);
+    }
+    Vector2 PredictFallFeet()
+    {
+        Bounds body=PlayerBounds;
+        Vector2 feet=new Vector2(body.center.x,body.min.y);
+        if(!playerRb || !playerBody) return feet;
+        float drop=FallDistance(playerRb.linearVelocity.y,Physics2D.gravity.y*playerRb.gravityScale,fallPredictionSeconds);
+        if(drop<=.01f) return feet;
+        float nearest=drop+1;
+        foreach(var hit in Physics2D.BoxCastAll(body.center,body.size,0,Vector2.down,drop))
+            if(hit.collider && !hit.collider.isTrigger && hit.collider.CompareTag("Ground") &&
+                hit.normal.y>.5f && hit.distance<nearest) nearest=hit.distance;
+        return nearest<=drop?feet+Vector2.down*nearest:feet;
+    }
+    bool TryIntercept(Agent a,out float target)
+    {
+        target=a.X;
+        float side=Mathf.Abs(a.X-forecastFeet.x)>.03f?Mathf.Sign(a.X-forecastFeet.x):a.side;
+        Vector2 d=Distances(a);
+        float ideal=forecastFeet.x+side*d.y;
+        float best=float.PositiveInfinity;
+        float reach=a.unit.attackRange+a.unit.FormationBody.extents.x+PlayerBounds.extents.x;
+        // The predicted landing must be reachable along this enemy's terrain.
+        // Try the exact offset as well as supported column centers.
+        for(int col=-2;col<floor.Length;col++)
+        {
+            float x=col==-2?ideal:col==-1?a.X:col+.5f;
+            if((x-forecastFeet.x)*side<d.x-.01f || !ValidPosition(a,x)) continue;
+            float height=SurfaceY(a,x)-forecastFeet.y;
+            if(Vector2.Distance(new Vector2(x,SurfaceY(a,x)),forecastFeet)>reach) continue;
+            float score=Mathf.Abs(x-ideal)+2*Mathf.Abs(height)+.1f*Mathf.Abs(a.X-x);
+            if(score<best){best=score;target=x;}
+        }
+        return best<float.PositiveInfinity;
     }
 
     Vector2 Distances(Agent a)
@@ -403,6 +500,7 @@ public partial class V141Battle : MonoBehaviour
         }
         float bodyDistance=a.unit.FormationBody.extents.x+PlayerBounds.extents.x+playerBodyGap;
         bool melee=a.Pool==0 || a.elite && a.role=="Commander";
+        if(a.Pool==0){min=formationMinFraction;goal=formationGoalFraction;}
         return EngagementDistances(a.unit.attackRange,a.unit.AttackStartFraction,min,goal,
             bodyDistance,distanceDeadband,melee);
     }
@@ -421,7 +519,7 @@ public partial class V141Battle : MonoBehaviour
             (a.side!=0?a.side:Mathf.Sign(desired-px));
         // Explicit opposite-side slots may be crossed; never stop inside the
         // gap. This keeps the existing non-solid enemy traversal functional.
-        bool crossing=!a.elite && Mathf.Abs(desired-px)>=distances.y &&
+        bool crossing=!a.elite && Mathf.Abs(desired-px)>=distances.x &&
             (desired-px)*side<0 && ValidPosition(a,desired);
         if(crossing) return desired;
         if(Mathf.Abs(dx)<distances.x)
@@ -438,7 +536,8 @@ public partial class V141Battle : MonoBehaviour
             return a.X;
         }
         float target=desired;
-        if((desired-px)*side<distances.y) target=px+side*distances.y;
+        float minimum=a.Pool==0 && a.selected?distances.x:distances.y;
+        if((desired-px)*side<minimum) target=px+side*minimum;
         if(!ValidPosition(a,target)) return a.X;
         if(Mathf.Abs(target-a.X)<=distanceDeadband) return a.X;
         return target;
@@ -508,7 +607,7 @@ public partial class V141Battle : MonoBehaviour
         foreach(var a in agents)
             if(a.alert && a.selected && !a.retiring && a.Pool==0 && !a.unit.V141Engaged &&
                 a.until<=Time.time && !a.unit.IsPoiseStunned)
-                a.state=Mathf.Abs(a.target-a.X)<arrivalTolerance?"Surround":"Gather";
+                a.state=a.OpportunityPending?"Intercept":a.FormationComplete?"Surround":"Gather";
     }
 
     void Assign()
@@ -518,54 +617,82 @@ public partial class V141Battle : MonoBehaviour
         var occupied=new List<OccupiedStation>();
         agents.Sort((a,b)=>Score(b).CompareTo(Score(a)));
         var locked=new HashSet<Agent>();
+        var slotKeys=new HashSet<(int side,int rank)>();
         // Reserve the actual locations of committed attacks, hops and retreats.
         foreach(var a in agents)
         {
             if(!a.alert || a.elite) continue;
-            if(a.retiring || a.unit.V141Engaged || a.until>now || a.timeout>0 || a.unit.IsPoiseStunned ||
+            if(a.retiring || a.unit.V141Engaged || a.OpportunityPending || a.until>now || a.timeout>0 || a.unit.IsPoiseStunned ||
                 (a.selected && (a.reserved>now || a.promoted && (a.exchangeUntil>now || a.donor!=null))))
             {
                 locked.Add(a);
-                float x=a.unit.V141Engaged || a.unit.IsPoiseStunned?a.X:a.target;
+                float x=a.unit.V141Engaged || a.unit.IsPoiseStunned?a.X:a.OpportunityPending?a.intercept:a.target;
                 Occupy(a,x,occupied);
+                if(a.selected && !a.retiring && a.slotValid && Mathf.Abs(x-a.formationGoal)>.1f)
+                    Occupy(a,a.formationGoal,occupied);
                 if(a.Pool==0)
                 {
-                    a.side=x<px?-1:1;
+                    if(!a.selected || a.side==0) a.side=x<px?-1:1;
                     counts[a.side<0?0:1]++;
+                    if(a.selected && !a.retiring) slotKeys.Add((a.side,a.rank));
                 }
             }
         }
-        // Both sides are candidates for every eligible melee unit. Hard
-        // reachability and spacing checks precede the balance preference.
+        // Reserve a logical side/rank before checking arrival. A temporary
+        // height mismatch is not a reason to send a participant to pressure.
+        // Only actual exchange lockout prevents a reserve filling a vacancy.
         foreach(var a in agents)
         {
             if(!a.alert || a.Pool!=0 || locked.Contains(a)) continue;
-            if(!a.selected && (a.exchangeUntil>now || a.pressureRole && a.dwell+.0001f<temporaryDwell)) continue;
+            if(!CanFillFormationVacancy(a.selected,a.exchangeUntil,now)) continue;
             if(a.donor==null && a.exchangeUntil<=now) a.promoted=false;
-            float best=float.PositiveInfinity,goal=a.X;
-            int chosen=-1,rank=0;
+            float best=float.PositiveInfinity,goal=a.X,waypoint=a.X;
+            int chosen=0,rank=0;
+            bool exact=false;
+            Vector2 distances=Distances(a);
+            float reach=Mathf.Max(distances.y,a.unit.attackRange*a.unit.AttackStartFraction+
+                a.unit.FormationBody.extents.x+PlayerBounds.extents.x);
             for(int i=0;i<2;i++)
             {
                 int side=i==0?-1:1;
-                float reach=a.unit.attackRange*a.unit.AttackStartFraction+a.unit.FormationBody.extents.x+.5f;
                 for(int r=0;r<=agents.Count;r++)
                 {
-                    float x=SlotX(a,px,side,r);
-                    if(Mathf.Abs(x-px)>reach) break;
-                    if(!ValidPosition(a,x) || Mathf.Abs(x-PlayerBounds.center.x)<Distances(a).x || Mathf.Abs(SurfaceY(a,x)-player.position.y)>=safeRise ||
-                        !Available(a,PositionAt(a,x),occupied,spacing)) continue;
-                    float cost=counts[i]*100f+Mathf.Abs(a.X-x)+(a.side!=0 && a.side!=side ? .6f:0);
-                    if(cost<best){best=cost;goal=x;chosen=i;rank=r;}
-                    break;
+                    float ideal=SlotX(a,px,side,r);
+                    if(Mathf.Abs(ideal-px)>reach+.001f) break;
+                    if(slotKeys.Contains((side,r))) continue;
+                    // Slot is defined in player-relative space; find a safe
+                    // reachable destination, including intermediate columns.
+                    float localBest=float.PositiveInfinity,localGoal=ideal,localWalk=a.X;
+                    bool localExact=false;
+                    for(int col=-2;col<floor.Length;col++)
+                    {
+                        float x=col==-2?ideal:col==-1?a.X:col+.5f;
+                        float signed=(x-px)*side;
+                        if(Mathf.Abs(x-px)<distances.x-.001f || !ValidPosition(a,x) ||
+                            !Available(a,PositionAt(a,x),occupied,spacing)) continue;
+                        bool fits=signed>=distances.x-.001f && signed<=reach+.001f &&
+                            Mathf.Abs(x-ideal)<=Mathf.Max(.5f,spacing*.45f);
+                        // If the intended slot cannot yet be reached, advance
+                        // along the supported terrain toward it, not away.
+                        if(!fits && (Mathf.Abs(x-ideal)>=Mathf.Abs(a.X-ideal)-arrivalTolerance ||
+                            Mathf.Abs(x-px)<=reach || Mathf.Abs(x-ideal)<arrivalTolerance)) continue;
+                        float value=(fits?0:100f)+Mathf.Abs(x-ideal)*4f+
+                            Mathf.Abs(SurfaceY(a,x)-forecastFeet.y)*.4f+Mathf.Abs(a.X-x)*.05f;
+                        if(value<localBest){localBest=value;localGoal=fits?x:ideal;localWalk=x;localExact=fits;}
+                    }
+                    if(float.IsPositiveInfinity(localBest)) continue;
+                    float cost=counts[i]*100f+localBest+Mathf.Abs(a.X-localWalk)*.2f+
+                        (a.selected && a.side!=side?200f:0)+(a.selected && a.rank!=r?10f:0);
+                    if(cost<best){best=cost;goal=localGoal;waypoint=localWalk;chosen=side;rank=r;exact=localExact;}
                 }
             }
-            // A recently promoted unit may attack from its current point
-            // without waiting for a slot; after the lock it rejoins normally.
-            a.selected=chosen>=0;
-            if(!a.selected){a.reserved=0;a.tokenOwner=false;a.promoted=false;continue;}
-            a.side=chosen==0?-1:1;a.rank=rank;counts[chosen]++;
-            a.pressurePlaced=false;a.pressureRole=false;a.dwell=0;a.Aim(goal);
-            a.state=Mathf.Abs(a.X-a.target)<arrivalTolerance?"Surround":"Gather";
+            a.selected=chosen!=0;
+            if(!a.selected){a.slotValid=false;a.ClearOpportunity();a.reserved=0;a.tokenOwner=false;a.promoted=false;continue;}
+            a.side=chosen;a.rank=rank;counts[chosen<0?0:1]++;
+            slotKeys.Add((chosen,rank));
+            a.formationGoal=goal;a.slotValid=exact;
+            a.pressurePlaced=false;a.pressureRole=false;a.dwell=0;a.Aim(waypoint);
+            a.state=a.FormationComplete?"Surround":"Gather";
             Occupy(a,a.target,occupied);
         }
         // Keep existing pressure stations until their independent refresh.
@@ -635,7 +762,7 @@ public partial class V141Battle : MonoBehaviour
     bool Alive(Agent a)=>a!=null && a.unit && a.hp && !a.hp.IsDead;
     void Yield(Agent a)
     {
-        a.retiring=false;a.selected=false;a.tokenOwner=false;a.promoted=false;
+        a.retiring=false;a.selected=false;a.slotValid=false;a.ClearOpportunity();a.tokenOwner=false;a.promoted=false;
         a.reserved=0;a.pressurePlaced=false;a.pressureRole=true;a.dwell=0;a.pressureNext=0;
         a.exchangeUntil=Time.time+exchangeLock;
         a.state="Pressure";a.Aim(a.X);next=0;
@@ -690,7 +817,7 @@ public partial class V141Battle : MonoBehaviour
             foreach(var a in agents)
             {
                 if(a.Pool!=0 || !a.alert || !a.selected || a.retiring || a.donor!=null ||
-                    a.exchangeUntil>now || a.until>now || a.freeAttack) continue;
+                    a.exchangeUntil>now || a.until>now || a.freeAttack || a.OpportunityPending || a.opportunityAttack) continue;
                 // Require actual proximity improvement; prevents stationary
                 // direction changes and ping-pong exchanges.
                 float improvement=Mathf.Abs(a.X-px)-Mathf.Abs(incoming.X-px);
@@ -702,14 +829,14 @@ public partial class V141Battle : MonoBehaviour
             donor.retiring=true;donor.permit=false;donor.state="Yield";
             incoming.selected=true;incoming.promoted=true;incoming.pressurePlaced=false;incoming.pressureRole=false;incoming.dwell=0;
             incoming.exchangeUntil=now+exchangeLock;incoming.reserved=0;
-            incoming.side=incoming.X<px?-1:1;incoming.Aim(incoming.X);
+            incoming.side=donor.side;incoming.rank=donor.rank;incoming.Aim(incoming.X);incoming.slotValid=false;incoming.formationGoal=donor.formationGoal;
             incoming.state="Surround";incoming.donor=donor;
             if(!donor.unit.V141Engaged){Yield(donor);incoming.donor=null;}
             headroom--;next=0;
         }
     }
 
-    float Score(Agent a)=> (a.unit.V141Engaged && a.selected?200:0)+(a.reserved>Time.time?100:0)+(a.selected? .15f:0)+
+    float Score(Agent a)=> (a.unit.V141Engaged && a.selected?200:0)+(a.reserved>Time.time?100:0)+(a.selected? 10f:0)+
         a.Priority/(1+a.Distance/10);
 
     void Grant(int pool)
@@ -718,14 +845,14 @@ public partial class V141Battle : MonoBehaviour
         foreach(var member in agents)
         {
             if(member.Pool!=pool || member.retiring) continue;
-            if(member.unit.V141Engaged && !member.freeAttack) used++;
+            if(member.unit.V141Engaged && !member.freeAttack && !member.opportunityAttack) used++;
             if(member.alert && member.until<=Time.time && (pool!=0 || member.selected)) count++;
         }
         var ready=new List<Agent>();
         foreach(var a in agents)
         {
             if(a.Pool!=pool) continue;
-            if(!a.alert || a.retiring || a.until>Time.time) continue;
+            if(!a.alert || a.retiring || a.until>Time.time || a.OpportunityPending || a.opportunityAttack) continue;
             if(pool==0 && !a.selected)
             {
                 if(a.unit.PressureReady)
@@ -734,10 +861,10 @@ public partial class V141Battle : MonoBehaviour
             }
             if(a.reserved>Time.time && !a.promoted)
             {
-                if(Mathf.Abs(a.X-a.target)<.45f && a.unit.V141Ready) ready.Add(a);
+                if(a.FormationComplete && a.unit.V141Ready) ready.Add(a);
                 continue;
             }
-            if(!a.unit.V141Ready || (pool==0 && !a.promoted && Mathf.Abs(a.X-SafeWalkTarget(a,a.target))>arrivalTolerance)) continue;
+            if(!a.unit.V141Ready || (pool==0 && !a.promoted && !a.FormationComplete)) continue;
             a.wait+=Time.fixedDeltaTime;
             ready.Add(a);
         }

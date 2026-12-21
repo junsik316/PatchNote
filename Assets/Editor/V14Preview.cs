@@ -61,6 +61,30 @@ public class V14Preview : EditorWindow
         Debug.Log("[V14.4.1] PASS dwell, spacing, signed underside");
     }
 
+    [MenuItem("PatchNote/Diagnostics/Check V14.4.2 formation & opportunity")]
+    public static void CheckV1442()
+    {
+        Require(V141Battle.CanFillFormationVacancy(false,0,1),"Vacant slot cannot require dwell");
+        Require(!V141Battle.CanFillFormationVacancy(false,2,1),"Exchange lock respected");
+        Require(V141Battle.CanFillFormationVacancy(true,2,1),"Existing slot retained");
+        Require(!V141Battle.OpportunityMayRearm(true,2,.15f,false),"Same encounter cannot rearm");
+        Require(!V141Battle.OpportunityMayRearm(false,.1f,.15f,false),"Brief exit cannot rearm");
+        Require(!V141Battle.OpportunityMayRearm(false,.2f,.15f,true),"Pending attack cannot rearm");
+        Require(V141Battle.OpportunityMayRearm(false,.2f,.15f,false),"Exit rearms");
+        Require(V141Battle.FallDistance(4,-10,1)==0,"Rising player not predicted");
+        Require(V141Battle.FallDistance(0,-10,1)==0,"Standing player not predicted");
+        Require(Mathf.Abs(V141Battle.FallDistance(-2,-10,1)-7)<.001f,"Actual gravity used");
+        Require(Mathf.Abs(V141Battle.FallDistance(-2,-20,1)-12)<.001f,"Gravity modifier used");
+        var gap=V141Battle.EngagementDistances(10,.75f,.15f,.60f,1,.2f,true);
+        Require(Mathf.Abs(gap.x-1.5f)<.001f && Mathf.Abs(gap.y-6f)<.001f,"Formation spacing");
+        for(int n=0;n<=100;n++)
+        {
+            Require(V141Battle.Capacity(n)==(n+1)/2,"Normal token formula unchanged");
+            Require(V141Battle.TemporaryCapacity(n)==(n+3)/4,"Temporary token formula unchanged");
+        }
+        Debug.Log("[V14.4.2] PASS formation vacancy, opportunity rearm, fall prediction and token formulas");
+    }
+
     [MenuItem("PatchNote/Diagnostics/V14.4 Formation & Pressure Test")]
     public static void PressureTest()
     {

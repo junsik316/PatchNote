@@ -94,12 +94,12 @@ public abstract class TelegraphedMeleeController : EnemyController
             height / Mathf.Max(0.0001f, Mathf.Abs(parentScale.y)), 1f);
     }
 
-    protected override bool CanStartAttack(float distance)
+    protected override bool InAttackEnvelope(float distance,float fraction)
     {
         if (player == null || bodyCollider == null) return false;
         Bounds body = bodyCollider.bounds;
         Rect shape = BuildAttackArea(body, 1f);
-        shape.width *= AttackStartFraction;
+        shape.width *= fraction;
         Vector2 aim = (Vector2)player.position - (Vector2)body.center;
         if (aim.sqrMagnitude < .0001f) aim = Vector2.right;
         aim.Normalize();
