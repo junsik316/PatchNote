@@ -170,6 +170,80 @@ public class V14Preview : EditorWindow
     [MenuItem("PatchNote/Diagnostics/V14 island preview")]
     public static void Open() => GetWindow<V14Preview>("V14 islands");
 
+    [SerializeField] V15Room.Shape layout;
+    [SerializeField] float growthShare=.7f;
+    [MenuItem("PatchNote/Diagnostics/V15 Room Preview")]
+    public static void OpenRoom()=>Open();
+
+    void RoomPreview(bool checkAll)
+    {
+        if(EditorApplication.isPlayingOrWillChangePlaymode) return;
+        var temp=new GameObject("V15 planning");
+        temp.SetActive(false);
+        MapTree.Node chosen=null;
+        var config=JsonUtility.FromJson<Settings>(JsonUtility.ToJson(settings));
+        config.enhancedRelief=true;
+        int count=0;
+        try
+        {
+            var tree=temp.AddComponent<MapTree>();
+            for(int seed=0;seed<(checkAll?16:1);seed++)
+            {
+                tree.GenerateMap(stageSeed+seed);
+                foreach(var n in tree.GetRooms())
+                {
+                    if(n.plannedLargePlatformCount<=0) continue;
+                    if(!checkAll)
+                    {
+                        if(roomNumber!=0 && n.roomIndex!=roomNumber) continue;
+                        if(chosen==null || roomNumber==0 && n.plannedLargePlatformCount>chosen.plannedLargePlatformCount) chosen=n;
+                        continue;
+                    }
+                    for(int mode=1;mode<=4;mode++)
+                    {
+                        var a=V15Room.Build(n,config,(V15Room.Shape)mode,growthShare);
+                        var b=V15Room.Build(n,config,(V15Room.Shape)mode,growthShare);
+                        Require(a.Count==n.plannedLargePlatformCount && a.Count==b.Count,"V15 count");
+                        for(int i=0;i<a.Count;i++)
+                        {
+                            Require(a[i].bounds==b[i].bounds,"V15 replay");
+                            Require(n.type==MapTree.NodeType.common || a[i].slot.building==null,"V15 building");
+                            for(int j=0;j<i;j++) Require(V15Room.Clear(a[i].bounds,a[j].bounds,2),"V15 overlap");
+                        }
+                        count++;
+                    }
+                }
+            }
+        }
+        finally{DestroyImmediate(temp);}
+        if(checkAll){Require(count>0,"No V15 rooms");Debug.Log($"[V15] PASS layouts={count}");return;}
+        Require(chosen!=null,"Choose a room with large platforms");
+        var pieces=V15Room.Build(chosen,config,layout,growthShare);
+        Require(pieces.Count>0,"No V15 islands");
+        if(!TryGetTestScene(out Scene scene,"Assets/Scenes/V15 Room Test.unity")) return;
+        var old=Array.Find(scene.GetRootGameObjects(),o=>o.name=="V15 Room");
+        var root=new GameObject("V15 Room");
+        SceneManager.MoveGameObjectToScene(root,scene);
+        int decor=0,actors=0;
+        try
+        {
+            foreach(var p in pieces)
+            {
+                Check(p.island,config);
+                var group=Child(root.transform,$"Island {p.slot.id} {(p.infill?"Infill":"Growth")}");
+                group.localPosition=p.offset;
+                Draw(group,p.island,p.slot,ref decor,ref actors);
+            }
+        }
+        catch{DestroyImmediate(root);throw;}
+        if(old) DestroyImmediate(old);
+        EditorSceneManager.MarkSceneDirty(scene);
+        Require(EditorSceneManager.SaveScene(scene),"V15 save failed");
+        Selection.activeGameObject=root;
+        if(SceneView.lastActiveSceneView) SceneView.lastActiveSceneView.FrameSelected();
+        Debug.Log($"[V15] room={chosen.roomIndex} {chosen.type} seed={chosen.roomSeed} shape={V15Room.Resolve(layout,chosen.roomSeed)} islands={pieces.Count} structures={decor} actors={actors}");
+    }
+
     void OnGUI()
     {
         using(new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
@@ -178,6 +252,11 @@ public class V14Preview : EditorWindow
             if(GUILayout.Button("Check 64 stages (no scene changes)")) Run(stageSeed,64,settings);
             if(GUILayout.Button("Reset provisional settings")) settings=new Settings();
             roomNumber=EditorGUILayout.IntField("Room index (0 = first)",roomNumber);
+            layout=(V15Room.Shape)EditorGUILayout.EnumPopup("V15 layout",layout);
+            growthShare=EditorGUILayout.Slider("Growth share",growthShare,.5f,1);
+            if(GUILayout.Button("V15 Refresh room (0 = largest, static)"))
+                EditorApplication.delayCall+=()=>{if(this) RoomPreview(false);};
+            if(GUILayout.Button("Check V15 layouts (16 stages)")) RoomPreview(true);
             slotNumber=EditorGUILayout.IntField("Slot (-1 = building first)",slotNumber);
             if(GUILayout.Button("Refresh selected island"))
                 EditorApplication.delayCall+=()=>{if(this && !EditorApplication.isPlayingOrWillChangePlaymode) Combat();};
@@ -276,24 +355,24 @@ public class V14Preview : EditorWindow
 
     // Create the dedicated scene only once. Every subsequent button refresh
     // reuses the saved scene, root, player and light, even after domain reload.
-    static bool TryGetTestScene(out Scene scene)
+    static bool TryGetTestScene(out Scene scene,string path=TestScenePath)
     {
-        scene=SceneManager.GetSceneByPath(TestScenePath);
+        scene=SceneManager.GetSceneByPath(path);
         if(scene.IsValid() && scene.isLoaded)
         {
             SceneManager.SetActiveScene(scene);
             return true;
         }
         if(!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return false;
-        if(AssetDatabase.LoadAssetAtPath<SceneAsset>(TestScenePath))
+        if(AssetDatabase.LoadAssetAtPath<SceneAsset>(path))
         {
-            scene=EditorSceneManager.OpenScene(TestScenePath,OpenSceneMode.Single);
+            scene=EditorSceneManager.OpenScene(path,OpenSceneMode.Single);
             return true;
         }
         if(!AssetDatabase.IsValidFolder("Assets/Scenes"))
             AssetDatabase.CreateFolder("Assets","Scenes");
         scene=EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Single);
-        Require(EditorSceneManager.SaveScene(scene,TestScenePath),"Could not save V14 test scene");
+        Require(EditorSceneManager.SaveScene(scene,path),"Could not save V14 test scene");
         return true;
     }
 

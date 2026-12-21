@@ -64,7 +64,7 @@ public static class V14Island
         throw new InvalidOperationException("V14 draw overflow");
     }
 
-    public static List<Slot> Plan(MapTree.Node n,Settings s)
+    public static List<Slot> Plan(MapTree.Node n,Settings s,bool commonOnly=false)
     {
         var room=new RoomData{node=n,roomSeed=n.roomSeed};
         RoomPlatformPlanner.EnsurePlan(room);
@@ -83,8 +83,8 @@ public static class V14Island
             a.buildingCost=cost;
             left-=cost;
         }
-        if(n.type==MapTree.NodeType.reward) Building("Storage",1,s.storageShare);
-        if(n.type==MapTree.NodeType.common || n.type==MapTree.NodeType.hard)
+        if(!commonOnly && n.type==MapTree.NodeType.reward) Building("Storage",1,s.storageShare);
+        if(n.type==MapTree.NodeType.common || !commonOnly && n.type==MapTree.NodeType.hard)
         {
             float ratio=left/(n.type==MapTree.NodeType.common?75f:150f);
             Building("Camp",s.campChance*ratio,s.campShare);
@@ -356,5 +356,120 @@ public static class V14Island
         }
         BuildUnderside(island,s,slot.seed);
         return island;
+    }
+}
+
+// V15 layout pass. Coordinates are local to the room, in world units.
+public static class V15Room
+{
+    public enum Shape { Seeded, Horizontal, Rising, Branch, Loop }
+    public class Piece
+    {
+        public V14Island.Slot slot;
+        public V14Island.Island island;
+        public Rect bounds;
+        public Vector2 offset;
+        public bool infill;
+    }
+    struct Candidate
+    {
+        public Rect box;
+        public float growth,density,links;
+    }
+    public static Shape Resolve(Shape shape,int seed) =>
+        shape==Shape.Seeded?(Shape)new Rng(seed).Next(1,5):shape;
+
+    public static bool Clear(Rect a,Rect b,float gap) =>
+        a.xMax+gap<=b.xMin || b.xMax+gap<=a.xMin ||
+        a.yMax+gap<=b.yMin || b.yMax+gap<=a.yMin;
+
+    public static List<Piece> Build(MapTree.Node node,V14Island.Settings settings,Shape shape,float fraction)
+    {
+        var slots=V14Island.Plan(node,settings,true);
+        var result=new List<Piece>();
+        shape=Resolve(shape,node.roomSeed);
+        int minimum=shape==Shape.Loop?4:shape==Shape.Branch?3:2;
+        int skeleton=Mathf.Max(minimum,Mathf.RoundToInt(slots.Count*Mathf.Clamp01(fraction)));
+        float rise=Mathf.Max(1,Mathf.Floor(V14Island.DoubleJumpHeight(settings)*settings.safety*4)/4);
+        float stride=Mathf.Clamp(settings.runSpeed*settings.jumpSpeed/Mathf.Max(.01f,settings.gravity)*settings.safety,2,20);
+        Rect envelope=default;
+        foreach(var slot in slots)
+        {
+            var island=V14Island.Build(slot,settings,node.combatGrade);
+            float bottom=Mathf.Min(island.bottom)*.25f,top=float.MinValue;
+            foreach(var group in island.groups) top=Mathf.Max(top,Mathf.Max(group.surface)*.25f);
+            int i=result.Count;
+            var box=new Rect(0,bottom,island.width,top-bottom);
+            bool fill=i>=skeleton;
+            if(i>0)
+            {
+                Vector2 target=Vector2.right;
+                int parent=i-1;
+                if(shape==Shape.Rising) target=new Vector2(1,.65f);
+                if(shape==Shape.Branch)
+                {
+                    parent=i<=2?0:i-2;
+                    target=new Vector2(i%2==1?1:-1,.45f);
+                }
+                if(shape==Shape.Loop)
+                {
+                    float angle=2*Mathf.PI*(i-1f)/skeleton;
+                    target=new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
+                }
+                var choices=new List<Candidate>();
+                for(int j=0;j<i;j++)
+                {
+                    var anchor=result[j].bounds;
+                    for(int sign=-1;sign<=1;sign+=2)
+                    for(int k=-4;k<=4;k++)
+                    for(int gap=0;gap<3;gap++)
+                    {
+                        float dx=sign*(.5f*(anchor.width+box.width)+Mathf.Max(2,Mathf.Round(stride*(.5f+.25f*gap))));
+                        float dy=Mathf.Round(k*rise*2)*.25f;
+                        Add(anchor.center+new Vector2(dx,dy),j);
+                        float vertical=sign*((anchor.height+box.height)*.5f+4+gap*2);
+                        Add(anchor.center+new Vector2(Mathf.Round(k*box.width*.2f),vertical),j);
+                    }
+                }
+                void Add(Vector2 center,int j)
+                {
+                    Rect b=box;
+                    b.position=new Vector2(Mathf.Round(center.x-b.width*.5f),Mathf.Round((center.y-b.height*.5f)*4)*.25f);
+                    float density=0,links=0;
+                    foreach(var other in result)
+                    {
+                        Rect r=other.bounds;
+                        if(!Clear(b,r,2)) return;
+                        float x=Mathf.Max(0,Mathf.Max(r.xMin-b.xMax,b.xMin-r.xMax));
+                        float y=Mathf.Max(0,Mathf.Max(r.yMin-b.yMax,b.yMin-r.yMax));
+                        float distance=new Vector2(x/stride,y/rise).magnitude;
+                        density+=1/(1+distance*distance);
+                        if(distance<=1.25f) links++;
+                    }
+                    Vector2 delta=b.center-result[j].bounds.center;
+                    float growth=Vector2.Dot(delta.normalized,target.normalized)-(j==parent?0:2);
+                    if(shape==Shape.Loop && i==skeleton-1)
+                        growth-=Vector2.Distance(b.center,result[0].bounds.center)/box.width;
+                    float expand=Mathf.Max(0,envelope.xMin-b.xMin)+Mathf.Max(0,b.xMax-envelope.xMax)
+                        +Mathf.Max(0,envelope.yMin-b.yMin)+Mathf.Max(0,b.yMax-envelope.yMax);
+                    // Prefer internal vacancies. If none fit, expand as little as possible.
+                    if(fill) density+=expand*10;
+                    choices.Add(new Candidate{box=b,growth=growth,density=density,links=links});
+                }
+                choices.Sort((a,b)=>fill?a.density.CompareTo(b.density):b.growth.CompareTo(a.growth));
+                if(choices.Count==0) throw new InvalidOperationException("No clear V15 placement");
+                float best=float.NegativeInfinity;
+                for(int k=0;k<Mathf.Min(10,choices.Count);k++)
+                {
+                    var c=choices[k];
+                    float score=fill?c.links-.001f*c.density:-Mathf.Abs(c.density-.65f);
+                    if(score>best){best=score;box=c.box;}
+                }
+            }
+            result.Add(new Piece{slot=slot,island=island,bounds=box,offset=new Vector2(box.x,box.y-bottom),infill=fill});
+            envelope=i==0?box:Rect.MinMaxRect(Mathf.Min(envelope.xMin,box.xMin),Mathf.Min(envelope.yMin,box.yMin),
+                Mathf.Max(envelope.xMax,box.xMax),Mathf.Max(envelope.yMax,box.yMax));
+        }
+        return result;
     }
 }
