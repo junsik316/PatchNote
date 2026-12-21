@@ -130,6 +130,8 @@ public sealed partial class SwordAttack
                     IsBlockedByTerrain(pos, hit.collider.bounds.center)) continue;
                 waveHits.Add(enemy);
                 enemy.TakeDamage(swordWaveDamage);
+                if (enemy != null && !enemy.IsDead && swordWaveDamage > 0f)
+                    enemy.GetComponent<EnemyController>()?.ReceivePoiseDamage(poiseImpact);
             }
             if (stopped) break;
             pos += axis * step;
@@ -337,6 +339,8 @@ public sealed partial class SwordAttack
             enemy.TakeDamage(Mathf.Max(0, power) * factor);
             if (dash)
             {
+                if (enemy != null && !enemy.IsDead && power > 0f)
+                    enemy.GetComponent<EnemyController>()?.ReceivePoiseDamage(.65f);
                 if (motion != Motion.Dash) return;
                 if (enemy.IsDead && dashContinuesRemaining > 0)
                 {

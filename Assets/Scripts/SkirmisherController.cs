@@ -65,13 +65,13 @@ public sealed class SkirmisherController : EnemyController
 
     // The base state machine uses radial detection/attack ranges. Inside that
     // envelope, ground positioning is governed by horizontal launch distance.
-    protected override bool CanStartAttack(float distance) => distance <= LaunchMax + contactRange;
+    protected override bool CanStartAttack(float distance) => distance <= LaunchMax * AttackStartFraction + contactRange;
 
     protected override void ChasePlayer()
     {
         if (player == null || bodyCollider == null) return;
         Vector2 delta = (Vector2)player.position - (Vector2)bodyCollider.bounds.center;
-        if (delta.magnitude <= LaunchMax)
+        if (CanStartAttack(delta.magnitude))
         {
             TryAttack();
             return;
@@ -114,7 +114,7 @@ public sealed class SkirmisherController : EnemyController
         }
         // Keep backing away even during cooldown. On a short platform,
         // a blocked retreat permits a shorter, still safety-checked leap.
-        if (Mathf.Abs(delta.y) < 1.6f && distance < LaunchMin && TryWalk(-toward)) return;
+        if (v141 == null && Mathf.Abs(delta.y) < 1.6f && distance < Mathf.Min(LaunchMin,LaunchMax*AttackStartFraction) && TryWalk(-toward)) return;
         StopMoving();
         if (Time.time < nextAttackTime || Time.time < readyAt) return;
         if (!TryAimLeap(delta, out Vector2 plannedImpulse, out Vector2 landing))
@@ -126,7 +126,7 @@ public sealed class SkirmisherController : EnemyController
         lockedLaunchVelocity = rb.linearVelocity + plannedImpulse / rb.mass;
         BeginWindupPoise(leapPoiseDamageMultiplier);
         windingUp = true;
-        fireAt = Time.time + windup;
+        fireAt = StartParryWarning(windup);
         if (warning != null)
         {
             Vector2 origin = bodyCollider.bounds.center;
@@ -134,7 +134,8 @@ public sealed class SkirmisherController : EnemyController
             warning.SetPosition(0, origin);
             warning.SetPosition(1, player.position);
             warning.startColor = warning.endColor = new Color(1f, 0.55f, 0.15f, 0.9f);
-            warning.enabled = true;
+            warning.enabled = WarningVisible;
+            warning.startColor = warning.endColor = WarningColor;
         }
     }
 
@@ -213,7 +214,7 @@ public sealed class SkirmisherController : EnemyController
         // Terrain or physics may have changed since the warning began.
         Vector2 impulse = (lockedLaunchVelocity - rb.linearVelocity) * rb.mass;
         if (!TryPredictImpulseLanding(impulse, out _, out _))
-        { ResetWindupPoise(); readyAt = Time.time + retreatRecovery; return true; }
+        { CloseParryWarning(); ResetWindupPoise(); readyAt = Time.time + retreatRecovery; return true; }
         hitPlayer = false;
         Launch(impulse, Flight.Attack);
         return true;
@@ -235,8 +236,10 @@ public sealed class SkirmisherController : EnemyController
             return false; // ordinary airborne/landing handling owns the body again
         }
         if (flight == Flight.Attack && !hitPlayer) TryContactAttack();
+        if (flight == Flight.None) return true;
         // Do not treat the launch tick's old grounded contact as a landing.
         if (Time.time - launchAt < Time.fixedDeltaTime || !IsGrounded()) return true;
+        CloseParryWarning();
         Flight completed = flight;
         flight = Flight.None;
         ResetWindupPoise();
@@ -264,7 +267,8 @@ public sealed class SkirmisherController : EnemyController
             if (target == null) continue;
             hitPlayer = true;
             ResetWindupPoise();
-            target.TryTakeDamage(EffectiveDamage, b.center);
+            DealParryableDamage(target, EffectiveDamage, b.center);
+            CloseParryWarning();
             break;
         }
     }
@@ -275,8 +279,16 @@ public sealed class SkirmisherController : EnemyController
         retreatQueued = true;
     }
 
+    private void Update()
+    {
+        if (warning == null || !windingUp) return;
+        warning.enabled = WarningVisible;
+        warning.startColor = warning.endColor = WarningColor;
+    }
+
     protected override void CancelAttack()
     {
+        CloseParryWarning();
         if (windingUp || flight != Flight.None)
             nextAttackTime = Time.time + attackInterval;
         if (flight == Flight.Attack) retreatQueued = true;

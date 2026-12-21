@@ -20,6 +20,7 @@ public sealed class ChargerController : EnemyController
     private Phase phase;
     public override bool V141Busy => phase != Phase.Idle;
     public override bool IsAttackWindup => phase == Phase.Windup;
+    public override bool IsAttackPoiseActive => phase == Phase.Windup || phase == Phase.Charging;
     private float fireAt, finishAt, recoverAt, direction, endX;
     private Vector2 previousCenter;
     private Rect lane;
@@ -92,7 +93,7 @@ public sealed class ChargerController : EnemyController
         scale.x = Mathf.Abs(scale.x) * direction;
         transform.localScale = scale;
         phase = Phase.Windup;
-        fireAt = Time.time + Mathf.Max(0.1f, chargeWindup);
+        fireAt = StartParryWarning(chargeWindup);
         BeginWindupPoise(chargePoiseDamageMultiplier);
         SetWarning();
         StopMoving();
@@ -169,7 +170,6 @@ public sealed class ChargerController : EnemyController
         {
             StopMoving();
             if (Time.time < fireAt) return true;
-            ResetWindupPoise();
             HideWarning();
             phase = Phase.Charging;
             previousCenter = bodyCollider.bounds.center;
@@ -188,8 +188,9 @@ public sealed class ChargerController : EnemyController
         if (target != null)
         {
             Vector2 source = b.center;
-            FinishCharge(); // latch before the damage callback (which can change rooms)
-            target.TryTakeDamage(EffectiveDamage, source, chargeHitHorizontalMultiplier);
+            FinishCharge(false); // latch before the damage callback
+            DealParryableDamage(target, EffectiveDamage, source, chargeHitHorizontalMultiplier);
+            CloseParryWarning();
             return true;
         }
 
@@ -211,8 +212,9 @@ public sealed class ChargerController : EnemyController
         return true;
     }
 
-    private void FinishCharge()
+    private void FinishCharge(bool closeWarning = true)
     {
+        if (closeWarning) CloseParryWarning();
         phase = Phase.Recovery;
         recoverAt = Time.time + Mathf.Max(0f, chargeRecovery);
         nextAttackTime = Time.time + Mathf.Max(attackInterval, chargeRecovery);
@@ -223,6 +225,7 @@ public sealed class ChargerController : EnemyController
 
     protected override void CancelAttack()
     {
+        CloseParryWarning();
         if (phase == Phase.Windup || phase == Phase.Charging)
             nextAttackTime = Time.time + attackInterval;
         phase = Phase.Idle;
@@ -252,8 +255,14 @@ public sealed class ChargerController : EnemyController
     private void UpdateFill(float progress)
     {
         if (fill == null) return;
-        float width = lane.width * progress;
-        fill.enabled = phase == Phase.Windup && width > 0f;
+        bool visible = phase == Phase.Windup && WarningVisible;
+        outline.enabled = visible;
+        outline.startColor = outline.endColor = WarningColor;
+        Color color = WarningColor;
+        color.a = .32f;
+        fill.color = color;
+        float width = lane.width;
+        fill.enabled = visible;
         if (!fill.enabled) return;
         Transform t = fill.transform;
         float x = direction > 0f ? lane.xMin + width * 0.5f : lane.xMax - width * 0.5f;

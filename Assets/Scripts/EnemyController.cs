@@ -44,13 +44,16 @@ public class EnemyController : MonoBehaviour
     protected virtual bool AvoidPlatformEdges => true;
     public float HealthMultiplier { get; private set; } = 1f;
 
-    // Poise protects an attack windup, not health. Zero uses the archetype
+    // Persistent poise is independent of health. Zero uses the archetype
     // default; a positive override is useful for individual prefab tuning.
-    [Header("Attack windup poise")]
+    [Header("Persistent poise")]
     [SerializeField, Min(0f)] private float poiseThresholdOverride = 0f;
     [SerializeField, Min(1f)] private float poiseBreakHorizontalMultiplier = 1.5f;
     [SerializeField, Min(1f)] private float poiseBreakLiftMultiplier = 1.15f;
-    [SerializeField, Min(0f)] private float poiseBreakStunDuration = 0.6f;
+    [SerializeField, Min(0f)] private float poiseBreakStunDuration = 1.5f;
+    [SerializeField, Min(0f)] private float poiseRecoveryDelay = 3f;
+    [SerializeField, Range(0f, 1f)] private float poiseRecoveryPerSecond = .2f;
+    private float poiseRecoveryAt;
     private bool pendingPoiseStun;
     private float poiseStunUntil;
     public bool IsPoiseStunned => pendingPoiseStun || Time.time < poiseStunUntil;
@@ -61,7 +64,7 @@ public class EnemyController : MonoBehaviour
     public virtual bool IsAttackWindup => false;
     public virtual bool IsAttackPoiseActive => IsAttackWindup;
     protected virtual bool AllowAirborneAttackPoise => false;
-    public float PoiseThreshold => v141 != null && v141.freeAttack ? 1f : poiseThresholdOverride > 0f
+    public float PoiseThreshold => poiseThresholdOverride > 0f
         ? poiseThresholdOverride : DefaultPoiseThreshold(Archetype);
     public float AccumulatedPoiseDamage => accumulatedPoiseDamage;
     public float RemainingPoiseFraction => Mathf.Clamp01(
@@ -84,7 +87,6 @@ public class EnemyController : MonoBehaviour
     // windup starts. The value is locked for that attack, not for the enemy.
     protected void BeginWindupPoise(float damageMultiplier = 1f)
     {
-        accumulatedPoiseDamage = 0f;
         activeWindupPoiseDamageMultiplier =
             float.IsNaN(damageMultiplier) || float.IsInfinity(damageMultiplier)
                 ? 1f : Mathf.Max(0f, damageMultiplier);
@@ -92,20 +94,67 @@ public class EnemyController : MonoBehaviour
 
     protected void ResetWindupPoise()
     {
-        accumulatedPoiseDamage = 0f;
         activeWindupPoiseDamageMultiplier = 1f;
     }
 
-    private bool AbsorbWindupHit(float impact)
+    // Warning and reservation survive the launch of a contact attack, but
+    // never survive its completion or cancellation. Each combo swing has its own id.
+    [Header("V14.2.2 attack warning")]
+    [SerializeField, Min(.01f)] private float warningSeconds = .2f;
+    [SerializeField, Min(.01f)] private float parrySeconds = .2f;
+    [SerializeField, Range(.1f, 1f)] private float attackStartFraction = .75f;
+    public float AttackStartFraction => Mathf.Clamp(attackStartFraction, .1f, 1f);
+    private float warningEnd = float.NegativeInfinity;
+    private bool parryActive;
+    public int ParryAttackId { get; private set; }
+    public bool ParryAttackActive => parryActive && isActiveAndEnabled && !formationStopped;
+    protected float StartParryWarning(float preparation)
     {
-        if (!IsAttackPoiseActive) return false;
-        // Invalid impact must not poison the meter with NaN.
-        if (float.IsNaN(impact) || impact <= 0f ||
-            activeWindupPoiseDamageMultiplier <= 0f) return true;
-        float effectiveImpact = impact * activeWindupPoiseDamageMultiplier;
-        accumulatedPoiseDamage = Mathf.Min(PoiseThreshold,
-            accumulatedPoiseDamage + effectiveImpact);
-        return accumulatedPoiseDamage < PoiseThreshold;
+        unchecked { ParryAttackId++; }
+        parryActive = true;
+        warningEnd = Time.time + Mathf.Max(preparation, warningSeconds + parrySeconds);
+        return warningEnd;
+    }
+    protected void CloseParryWarning() { parryActive = false; }
+    // 0 = preparation, 1 = yellow, 2 = green, 3 = strike/flight.
+    public static int WarningPhase(float remaining, float warning, float parry)
+        => remaining <= 0f ? 3 : remaining <= parry ? 2 :
+            remaining <= warning + parry ? 1 : 0;
+    private int CurrentWarningPhase => WarningPhase(warningEnd-Time.time,warningSeconds,parrySeconds);
+    protected bool WarningVisible => parryActive && CurrentWarningPhase >= 1 && CurrentWarningPhase <= 2;
+    protected Color WarningColor => CurrentWarningPhase == 2
+        ? new Color(.15f, 1f, .4f, 1f) : new Color(1f, .78f, .08f, 1f);
+    public bool CanReserveParry(Playercontroller target)
+    {
+        return ParryAttackActive && player != null && target != null &&
+            player.GetComponentInParent<Playercontroller>() == target &&
+            CurrentWarningPhase == 2 &&
+            Vector2.Distance(transform.position, target.transform.position) <=
+                Mathf.Max(attackRange, 1f) + 2f;
+    }
+    protected void DealParryableDamage(IDamagable target, float damage, Vector2 source,
+        float horizontal = 1f, float lift = 1f, float control = 1f)
+    {
+        if (target == null || target.IsDead) return;
+        var defender = target.GetComponentInParent<Playercontroller>();
+        if (defender != null && defender.TryResolveParry(this)) return;
+        target.TryTakeDamage(damage, source, horizontal, lift, control);
+    }
+
+    public static float RecoveredPoiseDamage(float accumulated,float maximum,float fractionPerSecond,float elapsed)
+        => Mathf.Max(0f, accumulated - maximum * fractionPerSecond * elapsed);
+
+    private void RecoverPoise()
+    {
+        if (IsPoiseStunned) return;
+        if (poiseStunUntil > 0f)
+        {
+            poiseStunUntil = 0f;
+            accumulatedPoiseDamage = 0f;
+        }
+        else if (Time.time >= poiseRecoveryAt)
+            accumulatedPoiseDamage = RecoveredPoiseDamage(accumulatedPoiseDamage,
+                PoiseThreshold, poiseRecoveryPerSecond, Time.fixedDeltaTime);
     }
 
     [Header("Hit reaction")]
@@ -170,6 +219,7 @@ public class EnemyController : MonoBehaviour
     public void StopFormation(bool died)
     {
         formationStopped = true;
+        CloseParryWarning();
         CancelAttack();
         formation?.Remove(this, died, !died);
         formation = null;
@@ -276,6 +326,9 @@ public class EnemyController : MonoBehaviour
         CancelAttack();
         ResetWindupPoise();
         player = target;
+        CloseParryWarning();
+        accumulatedPoiseDamage = 0f;
+        poiseRecoveryAt = 0f;
         staggerUntil = 0f;
         pendingPoiseStun = false;
         poiseStunUntil = 0f;
@@ -289,24 +342,36 @@ public class EnemyController : MonoBehaviour
     // Cancel opposing chase momentum so a hit can actually push the enemy away.
     public void ReceiveKnockback(float horizontalDirection,
         float horizontalSpeed, float upwardSpeed, float staggerDuration,
-        float poiseImpact = 1f)
+        float poiseImpact = 1f) => ApplyImpact(horizontalDirection, horizontalSpeed, upwardSpeed, staggerDuration, poiseImpact, false);
+
+    public void ReceivePoiseDamage(float amount) => ApplyImpact(0f, 0f, 0f, 0f, amount, true);
+
+    private void ApplyImpact(float horizontalDirection, float horizontalSpeed, float upwardSpeed,
+        float staggerDuration, float poiseImpact, bool poiseOnly)
     {
         if (v141 != null && v141.Protected) return;
         if (formationStopped || rb == null || rb.bodyType != RigidbodyType2D.Dynamic)
             return;
 
-        // Damage was applied by the weapon before this call. While grounded
-        // and winding up, sub-threshold hits do not move or stagger the enemy.
-        // Losing ground still cancels the attack via the normal state machine.
+        RecoverPoise();
+        bool active = IsAttackPoiseActive || (poiseOnly && ParryAttackActive);
+        float effective = float.IsNaN(poiseImpact) || float.IsInfinity(poiseImpact)
+            ? 0f : Mathf.Max(0f, poiseImpact) * (active ? activeWindupPoiseDamageMultiplier : 1f);
         bool poiseBroken = false;
-        if (IsAttackPoiseActive && (AllowAirborneAttackPoise || IsGrounded()))
+        if (!IsPoiseStunned && effective > 0f)
         {
-            if (AbsorbWindupHit(poiseImpact)) return;
-            poiseBroken = true;
+            accumulatedPoiseDamage = Mathf.Min(PoiseThreshold, accumulatedPoiseDamage + effective);
+            poiseRecoveryAt = Time.time + poiseRecoveryDelay;
+            poiseBroken = accumulatedPoiseDamage >= PoiseThreshold;
         }
+        // Pressure attacks have a separate one-point interrupt threshold;
+        // switching formation roles never changes the permanent meter.
+        bool pressureInterrupted = !IsPoiseStunned && active && v141 != null &&
+            v141.freeAttack && effective > 0f;
+        if (pressureInterrupted) v141.disrupted = true;
+        if (!poiseBroken && !pressureInterrupted &&
+            (poiseOnly || (active && (AllowAirborneAttackPoise || IsGrounded())))) return;
 
-        // Only a hit breaking active attack poise gets the bonus. Voluntary
-        // attack flight can opt in; ordinary falling/retreating cannot.
         float horizontalMultiplier = poiseBroken
             ? Mathf.Max(1f, poiseBreakHorizontalMultiplier) : 1f;
         float liftMultiplier = poiseBroken
@@ -321,13 +386,16 @@ public class EnemyController : MonoBehaviour
                 opposingMomentum) * strength,
             Mathf.Max(0f, upwardSpeed) * liftMultiplier * strength
         );
+        CloseParryWarning();
         CancelAttack();
         ResetWindupPoise();
+        if (v141 != null) v141.timeout = 0f;
         rb.AddForce(impulse, ForceMode2D.Impulse);
         if (poiseBroken)
         {
             pendingPoiseStun = poiseBreakStunDuration > 0f;
             poiseStunUntil = 0f;
+            if (!pendingPoiseStun) accumulatedPoiseDamage = 0f;
             OnPoiseBroken();
         }
 
@@ -352,6 +420,7 @@ public class EnemyController : MonoBehaviour
         if (rb == null || formationStopped)
             return;
 
+        RecoverPoise();
         if (Time.time < staggerUntil)
         {
             SetState(EnemyState.Stagger);
@@ -362,7 +431,7 @@ public class EnemyController : MonoBehaviour
         // Only an active, deliberately launched attack/retreat owns its flight.
         // Weapon hits cancel that state before the normal airborne recovery.
         if (TickVoluntaryAirborne()) return;
-        if (v141!=null && v141.Traverse()) return;
+        if (v141!=null && !IsPoiseStunned && v141.Traverse()) return;
 
         if (!IsGrounded())
         {
@@ -561,7 +630,7 @@ public class EnemyController : MonoBehaviour
             collider.CompareTag("Ground");
     }
 
-    protected virtual bool CanStartAttack(float distance) => distance <= attackRange;
+    protected virtual bool CanStartAttack(float distance) => distance <= attackRange * AttackStartFraction;
 
     private void UpdateState(float distance)
     {

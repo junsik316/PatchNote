@@ -308,7 +308,7 @@ MonoBehaviour:
   groundProbeDistance: 0.09
   coyoteTime: 0.12
   jumpBufferTime: 0.15
-  maxStepHeight: 0.35
+  maxStepHeight: 0.25
   stepSkin: 0.025
   isOnGround: 1
   isJumping: 0

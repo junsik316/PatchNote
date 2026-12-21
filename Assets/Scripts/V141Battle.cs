@@ -9,6 +9,9 @@ public partial class V141Battle : MonoBehaviour
     public V14Island.Island island;
     public float safeRise=3.5f, relay=8, lostDelay=3, refresh=.5f, spacing=1.65f;
     public float patrolPause=5, climbSpeed=7, retreatTime=3, reservationTime=3;
+    [Min(1f)] public float gatherMultiplier=1.5f, retreatMultiplier=1.3f;
+    [Min(0f)] public float predictionSeconds=.2f;
+    [Min(.05f)] public float arrivalTolerance=.4f;
     public float lowHealth=.3f, lowPoise=.2f, heavyWeight=1.5f, chaserWeight=.75f;
     public List<Agent> agents=new List<Agent>();
     float next,deathY;
@@ -43,7 +46,7 @@ public partial class V141Battle : MonoBehaviour
         internal G origin,anchor;
         internal TextMesh label;
         internal float target,start,last,wait,change,until,reserved,launch,land,timeout,phase;
-        internal bool freeAttack,seen,held,broken,patrol,rest;
+        internal bool freeAttack,seen,held,broken,patrol,rest,disrupted;
         internal int side,rank;
         internal float X=>unit.FormationBody.center.x;
         internal float Y=>unit.FormationBody.min.y;
@@ -105,7 +108,9 @@ public partial class V141Battle : MonoBehaviour
         public void Walk()
         {
             float delta=target-X;
-            float speed=unit.moveSpeed*(!alert && patrol? .5f:1);
+            float factor=!alert && patrol?.5f : until>Time.time?owner.retreatMultiplier :
+                state=="Gather" || state=="Position" || state=="Hop"?owner.gatherMultiplier:1f;
+            float speed=unit.moveSpeed*factor;
             float vx=Mathf.Clamp(delta/Time.fixedDeltaTime,-speed,speed);
             int sign=delta>0?1:-1;
             float half=unit.FormationBody.extents.x;
@@ -271,10 +276,20 @@ public partial class V141Battle : MonoBehaviour
             bool broke=a.unit.IsPoiseStunned && !a.broken;
             a.broken=a.unit.IsPoiseStunned;
             if(a.selected && (broke || a.held && !a.unit.V141Busy && a.Weak)) Swap(a);
+            if(a.disrupted)
+            {
+                a.disrupted=false;
+                a.timeout=0;
+                a.until=now+retreatTime;
+                a.Aim(a.X+(a.X<player.position.x?-1:1)*spacing*2);
+                a.state="Retreat";
+                next=0;
+            }
             if(!a.alert) a.until=0;
             a.held=a.unit.V141Busy;
         }
         if(now>=next){next=now+refresh;Assign();}
+        TrackSlots();
         for(int pool=0;pool<3;pool++) Grant(pool);
     }
 
@@ -289,33 +304,64 @@ public partial class V141Battle : MonoBehaviour
             float v=a.Priority/(1+Mathf.Abs(a.X-old.target));
             if(v>score){best=a;score=v;}
         }
-        if(best==null) return;
-        best.selected=true;best.side=old.side;best.rank=old.rank;
-        best.Aim(old.target);
-        best.reserved=Time.time+reservationTime;
+        if(best!=null)
+        {
+            best.selected=true;best.side=old.side;best.rank=old.rank;
+            best.Aim(old.target);
+            best.reserved=Time.time+reservationTime;
+        }
+        else if(!old.unit.IsPoiseStunned) return;
+        next=0;
         old.selected=false;old.reserved=0;old.until=Time.time+retreatTime;
         old.Aim(old.X+old.side*spacing*2);
         old.state="Retreat";
     }
 
+    float PredictedPlayerX()
+    {
+        var body=player.GetComponent<Rigidbody2D>();
+        return player.position.x+(body?Mathf.Clamp(body.linearVelocity.x*predictionSeconds,-2f,2f):0f);
+    }
+
+    float SlotX(Agent a,float px,int rank)
+    {
+        float inner=Mathf.Min(1.15f,Mathf.Max(.65f,a.unit.attackRange*a.unit.AttackStartFraction));
+        return px+a.side*(inner+spacing*rank);
+    }
+
+    void TrackSlots()
+    {
+        float px=PredictedPlayerX();
+        foreach(var a in agents)
+        {
+            if(!a.alert || !a.selected || a.Pool!=0 || a.unit.V141Busy ||
+                a.until>Time.time || a.unit.IsPoiseStunned) continue;
+            float x=SlotX(a,px,a.rank);
+            if(x>.7f && x<island.width-.7f && a.CanReach(x)) a.Aim(x);
+            a.state=Mathf.Abs(a.target-a.X)<arrivalTolerance?"Surround":"Gather";
+        }
+    }
+
     void Assign()
     {
-        float px=player.position.x;
+        float px=PredictedPlayerX();
         int[] counts={0,0};
         var occupied=new List<float>();
         agents.Sort((a,b)=>Score(b).CompareTo(Score(a)));
         foreach(var a in agents)
         {
-            if(!a.alert || a.Pool!=0 || a.until>Time.time) continue;
+            if(!a.alert || a.Pool!=0 || a.until>Time.time || a.unit.IsPoiseStunned) continue;
             if(!a.selected && a.unit.V141Busy) continue;
-            if(!a.selected || !a.unit.V141Busy && a.reserved<=Time.time && !a.broken)
+            if(!a.selected || !a.unit.V141Busy && a.reserved<=Time.time && !a.broken && (a.X-px)*a.side<-.5f)
                 a.side=a.X<px?-1:1;
             int i=a.side<0?0:1;
-            float x=px+a.side*(1.15f+spacing*counts[i]);
+            float x=SlotX(a,px,counts[i]);
             bool keep=a.selected && (a.unit.V141Busy || a.reserved>Time.time || a.broken);
-            a.selected=keep || (x>.7f && x<island.width-.7f && a.CanReach(x) &&
+            float meleeReach=a.unit.attackRange*a.unit.AttackStartFraction+
+                a.unit.FormationBody.extents.x+.5f;
+            a.selected=keep || (Mathf.Abs(x-px)<=meleeReach && x>.7f && x<island.width-.7f && a.CanReach(x) &&
                 Mathf.Abs(floor[(int)x]-player.position.y)<safeRise);
-            if(!a.selected) continue;
+            if(!a.selected) { a.reserved=0; continue; }
             a.rank=counts[i]++;
             if(!keep) a.Aim(x);
             a.state=Mathf.Abs(a.target-a.X)<.25f?"Surround":"Gather";
@@ -341,7 +387,7 @@ public partial class V141Battle : MonoBehaviour
                 {
                     float x=g.x+c;
                     if(!a.CanReach(x)) continue;
-                    float range=a.Pool==2?6:a.role=="Charger"?3:4;
+                    float range=Mathf.Min(a.unit.attackRange*a.unit.AttackStartFraction*.9f,a.Pool==2?6:a.role=="Charger"?3:4);
                     float value=-Mathf.Abs(Mathf.Abs(px-x)-range)-.2f*Mathf.Abs(a.X-x)
                         +(a.Pool==2?g.yQ*.12f:a.role=="Charger"?g.width*.12f:0);
                     foreach(float location in occupied) if(Mathf.Abs(location-x)<1) value-=3;
@@ -352,7 +398,7 @@ public partial class V141Battle : MonoBehaviour
         }
     }
 
-    float Score(Agent a)=> (a.reserved>Time.time?100:0)+(a.selected? .15f:0)+
+    float Score(Agent a)=> (a.unit.V141Busy && a.selected?200:0)+(a.reserved>Time.time?100:0)+(a.selected? .15f:0)+
         a.Priority/(1+a.Distance/10);
 
     void Grant(int pool)
@@ -382,7 +428,7 @@ public partial class V141Battle : MonoBehaviour
                 used++;
                 continue;
             }
-            if(!a.unit.V141Ready) continue;
+            if(!a.unit.V141Ready || (pool==0 && Mathf.Abs(a.X-a.target)>arrivalTolerance)) continue;
             a.wait+=Time.fixedDeltaTime;
             ready.Add(a);
         }

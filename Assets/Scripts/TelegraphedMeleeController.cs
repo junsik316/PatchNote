@@ -74,8 +74,17 @@ public abstract class TelegraphedMeleeController : EnemyController
     private void UpdateFill(float progress)
     {
         if (fill == null) return;
-        float height = area.height * progress;
-        fill.enabled = pending && height > 0f;
+        bool visible = pending && WarningVisible;
+        if (outline != null)
+        {
+            outline.enabled = visible;
+            outline.startColor = outline.endColor = WarningColor;
+        }
+        Color color = WarningColor;
+        color.a = .32f;
+        fill.color = color;
+        float height = area.height;
+        fill.enabled = visible;
         if (!fill.enabled) return;
         Transform t = fill.transform;
         t.position = AttackPoint(new Vector2(0f, -area.height * .5f + height * .5f));
@@ -90,6 +99,7 @@ public abstract class TelegraphedMeleeController : EnemyController
         if (player == null || bodyCollider == null) return false;
         Bounds body = bodyCollider.bounds;
         Rect shape = BuildAttackArea(body, 1f);
+        shape.width *= AttackStartFraction;
         Vector2 aim = (Vector2)player.position - (Vector2)body.center;
         if (aim.sqrMagnitude < .0001f) aim = Vector2.right;
         aim.Normalize();
@@ -119,7 +129,7 @@ public abstract class TelegraphedMeleeController : EnemyController
         aim.Normalize();
         attackAngle = Mathf.Atan2(aim.y, aim.x) * Mathf.Rad2Deg;
         attackCenter = (Vector2)body.center + aim * (Mathf.Min(body.extents.x, body.extents.y) + area.width * .5f - .12f);
-        fireAt = Time.time + windup;
+        fireAt = StartParryWarning(windup);
         BeginWindupPoise(basicAttackPoiseDamageMultiplier);
         pending = true;
         if (outline != null)
@@ -173,13 +183,15 @@ public abstract class TelegraphedMeleeController : EnemyController
                     { blocked = true; break; }
             if (blocked) continue;
             IDamagable target = player.GetComponentInParent<IDamagable>();
-            if (target != null) { target.TryTakeDamage(EffectiveDamage, bodyCollider.bounds.center, attackKnockbackMultiplier, attackLiftMultiplier); break; }
+            if (target != null) { DealParryableDamage(target, EffectiveDamage, bodyCollider.bounds.center, attackKnockbackMultiplier, attackLiftMultiplier); break; }
         }
+        CloseParryWarning();
         return true;
     }
 
     protected override void CancelAttack()
     {
+        CloseParryWarning();
         if (pending) nextAttackTime = Time.time + attackInterval;
         pending = false;
         ResetWindupPoise();

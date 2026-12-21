@@ -99,7 +99,7 @@ public sealed class V142Elite : EnemyController
             if(Time.time>=nextAttackTime) Shield();
             return;
         }
-        if(v141.Distance>attackRange)
+        if(v141.Distance>attackRange*(Role=="Commander"?AttackStartFraction:1f))
         {
             v141.state="Chase";
             v141.Aim(player.position.x);
@@ -174,9 +174,10 @@ public sealed class V142Elite : EnemyController
         float offset=chase?Mathf.Min(body.extents.x,body.extents.y)+size.x*.5f-.12f:
             shape.center.x-body.center.x;
         center=Origin+direction*offset;
-        end=Time.time+(chase?chase.ComboWindup:area.ComboWindup);
+        end=StartParryWarning((chase?chase.ComboWindup:area.ComboWindup));
         v141.state=V141Battle.Types[type]+" "+(step+1)+"/3";
-        Draw(center-direction*size.x*.5f,center+direction*size.x*.5f,size.y,new Color(1,.15f,0,.32f));
+        Draw(center-direction*size.x*.5f,center+direction*size.x*.5f,size.y,WarningColor);
+        line.enabled=WarningVisible;
     }
 
     void Advance()
@@ -186,16 +187,18 @@ public sealed class V142Elite : EnemyController
             if(Time.time<end) return;
             foreach(var hit in Physics2D.OverlapBoxAll(center,size,angle))
             {
-                if(hit.isTrigger || !hit.transform.IsChildOf(player)) continue;
+                if(hit.isTrigger || (hit.transform!=player && !hit.transform.IsChildOf(player))) continue;
                 bool blocked=false;
                 foreach(var wall in Physics2D.LinecastAll(Origin,hit.bounds.center))
                     if(IsGround(wall.collider)){blocked=true;break;}
                 if(blocked) continue;
                 bool shove=order[step]==1;
-                player.GetComponentInChildren<IDamagable>()?.TryTakeDamage(damage*v141.DamageScale,
+                DealParryableDamage(player.GetComponentInChildren<IDamagable>(), damage*v141.DamageScale,
                     Origin,shove?2.5f:1,shove?1.3f:1);
                 break;
             }
+            CloseParryWarning();
+            if(phase==Phase.Idle) return;
             if(++step<3) Swing(); else CancelAttack();
             return;
         }
@@ -224,8 +227,16 @@ public sealed class V142Elite : EnemyController
             player.GetComponent<Playercontroller>()?.ApplyEliteSlow(slowDuration);
     }
 
+    void Update()
+    {
+        if(phase!=Phase.Swing || !line) return;
+        line.enabled=WarningVisible;
+        line.startColor=line.endColor=WarningColor;
+    }
+
     protected override void CancelAttack()
     {
+        CloseParryWarning();
         if(V141Busy) nextAttackTime=Time.time+(Role=="Commander"?2:3);
         phase=Phase.Idle;
         if(line) line.enabled=false;

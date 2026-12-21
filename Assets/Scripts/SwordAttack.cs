@@ -17,6 +17,8 @@ public sealed partial class SwordAttack : MonoBehaviour
     [SerializeField, Min(0f)] private float knockbackLift = 1.5f;
     [SerializeField, Min(0f)] private float staggerDuration = 0.16f;
     [SerializeField, Min(0f)] private float poiseImpact = 1f;
+    public float BaseParryPoiseDamage => selected == Weapon.Hammer ? 3f :
+        selected == Weapon.Spear ? .65f : selected == Weapon.Bow ? 1f : poiseImpact;
 
     [Header("Forward hit area")]
     [SerializeField, Min(0.1f)] private float reach = 1.5f;

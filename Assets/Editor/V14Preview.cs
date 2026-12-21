@@ -19,6 +19,39 @@ public class V14Preview : EditorWindow
     [MenuItem("PatchNote/Diagnostics/V14.2.1 Enemy Test")]
     public static void OpenTest() => Open();
 
+    [MenuItem("PatchNote/Diagnostics/V14.2.2 Enemy Test")]
+    public static void OpenParryTest() => Open();
+
+    [MenuItem("PatchNote/Diagnostics/Check V14.2.2 combat settings")]
+    public static void CheckParrySettings()
+    {
+        Require(EnemyController.WarningPhase(.41f,.2f,.2f)==0,"Preparation");
+        Require(EnemyController.WarningPhase(.4f,.2f,.2f)==1,"Yellow starts at .4s");
+        Require(EnemyController.WarningPhase(.21f,.2f,.2f)==1,"Yellow");
+        Require(EnemyController.WarningPhase(.2f,.2f,.2f)==2,"Green starts at .2s");
+        Require(EnemyController.WarningPhase(.01f,.2f,.2f)==2,"Green");
+        Require(EnemyController.WarningPhase(0f,.2f,.2f)==3,"Strike is not a new parry window");
+        Require(Mathf.Approximately(EnemyController.RecoveredPoiseDamage(4f,5f,.2f,1f),3f),
+            "20% max poise per second");
+        Require(EnemyController.RecoveredPoiseDamage(.5f,5f,.2f,1f)==0f,"Poise capped at full");
+        var player=AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Player.prefab");
+        Require(player && Mathf.Approximately(player.GetComponent<Playercontroller>().MaxStepHeight,.25f),
+            "Quarter-unit player step");
+        Debug.Log("[V14.2.2] PASS warning phases, recovery and step configuration");
+    }
+
+    [MenuItem("PatchNote/Diagnostics/V14.2.2 Step Test")]
+    public static void StepTest()
+    {
+        // Three .25-unit rises followed by descending stairs and a .5 wall.
+        var top=new[]{0,0,0,0,1,1,2,2,3,3,2,2,1,1,0,0,0,2,2,2,2,2,2,2};
+        var island=new Island{width=top.Length,bottom=new int[top.Length]};
+        for(int x=0;x<top.Length;x++) island.bottom[x]=-8;
+        island.groups.Add(new V14Island.Group{module="Flat",width=top.Length,
+            surface=top,centers=new[]{5f,12f,20f},enemies=new string[3]});
+        CreateScene(island,new V14Island.Slot{seed=1422},new Settings(),"Step Test",-1);
+    }
+
     [MenuItem("PatchNote/Diagnostics/Check V14.2.1 roster")]
     public static void CheckRoster()
     {
@@ -54,7 +87,7 @@ public class V14Preview : EditorWindow
             if(GUILayout.Button("Reset provisional settings")) settings=new Settings();
             roomNumber=EditorGUILayout.IntField("V14.1 room index (0 = first)",roomNumber);
             slotNumber=EditorGUILayout.IntField("Slot (-1 = building first)",slotNumber);
-            if(GUILayout.Button("V14.2.1 Create combat scene"))
+            if(GUILayout.Button("V14.2.2 Create combat scene"))
                 EditorApplication.delayCall+=()=>{if(this && !EditorApplication.isPlayingOrWillChangePlaymode) Combat();};
             testType=EditorGUILayout.Popup("Individual test",testType,V141Battle.Types);
             allies=EditorGUILayout.Toggle("Add two allies",allies);
@@ -140,7 +173,7 @@ public class V14Preview : EditorWindow
     {
         if(!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
         EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Single);
-        var root=new GameObject("V14.2.1 "+title);
+        var root=new GameObject("V14.2.2 "+title);
         var battle=root.AddComponent<V141Battle>();
         battle.island=island;
         battle.seed=slot.seed;
@@ -162,7 +195,7 @@ public class V14Preview : EditorWindow
         Draw(root.transform,island,slot,ref decor,ref actors,battle);
         Selection.activeGameObject=root;
         if(force>=0) root.GetComponentInChildren<V142Elite>().forceFirstElite=force;
-        Debug.Log($"[V14.2.1] {title} seed={slot.seed} agents={battle.agents.Count}. Press Play.");
+        Debug.Log($"[V14.2.2] {title} seed={slot.seed} agents={battle.agents.Count}. Press Play.");
     }
 
     static void Require(bool ok,string message)

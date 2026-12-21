@@ -39,7 +39,7 @@ public sealed class EnemyStatusBars : MonoBehaviour
         hpBack = CreateBar("HealthBack", new Color32(30, 33, 39, 235), main, 10);
         hpFill = CreateBar("HealthFill", new Color32(226, 78, 85, 255), main, 11);
         poiseBack = CreateBar("PoiseBack", new Color32(30, 33, 39, 235), main, 10);
-        poiseFill = CreateBar("PoiseFill", Color.white, main, 11);
+        poiseFill = CreateBar("PoiseFill", new Color32(255, 219, 105, 255), main, 11);
         starSprite = CreateStarSprite();
         for (int i = 0; i < 3; i++)
         {
@@ -133,10 +133,10 @@ public sealed class EnemyStatusBars : MonoBehaviour
         bool alive = !life.IsDead;
         hpBack.enabled = alive;
         hpFill.enabled = alive;
-        bool windingUp = alive && enemy != null && enemy.IsAttackPoiseActive;
+        bool hasPoise = alive && enemy != null;
         bool stunned = alive && enemy != null && enemy.IsPoiseStunned;
-        poiseBack.enabled = alive && !stunned;
-        poiseFill.enabled = alive && windingUp && !stunned;
+        poiseBack.enabled = hasPoise && !stunned;
+        poiseFill.enabled = hasPoise && !stunned;
         if (stunned && !wasStunned) stunStartedAt = Time.time;
         wasStunned = stunned;
         foreach (var piece in fragments) piece.enabled = stunned;
@@ -157,7 +157,7 @@ public sealed class EnemyStatusBars : MonoBehaviour
         if (!stunned)
         {
             PositionBar(poiseBack, x, py, z, width, ph);
-            if (windingUp) SetFill(poiseFill, x, py, z, width, ph, enemy.RemainingPoiseFraction);
+            if (hasPoise) SetFill(poiseFill, x, py, z, width, ph, enemy.RemainingPoiseFraction);
             return;
         }
 

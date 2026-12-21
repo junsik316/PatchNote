@@ -20,6 +20,57 @@ public class Playercontroller : MonoBehaviour
     public bool HitLocked => Time.time < hitControlUntil;
     private float hitControlUntil;
 
+    [Header("V14.2.2 Parry (middle mouse)")]
+    [SerializeField, Min(0f)] private float failedParryCooldown = .6f;
+    [SerializeField, Min(0f)] private float parryPoiseMultiplier = 3f;
+    private EnemyController parryTarget;
+    private int parryId;
+    private float reservedPoise, parryReadyAt;
+
+    private void ClearParry(bool failed)
+    {
+        parryTarget = null;
+        parryReadyAt = failed ? Time.time + failedParryCooldown : Time.time;
+    }
+
+    private void TickParry()
+    {
+        if (Time.timeScale <= 0f) return;
+        if (!ReferenceEquals(parryTarget, null) &&
+            (!parryTarget || !parryTarget.ParryAttackActive || parryTarget.ParryAttackId != parryId))
+            ClearParry(true);
+        var input = GetComponent<PlayerInput>();
+        var life = GetComponentInChildren<IDamagable>();
+        if (HitLocked || (life != null && life.IsDead) ||
+            (input != null && !input.inputIsActive) ||
+            Mouse.current == null || !Mouse.current.middleButton.wasPressedThisFrame ||
+            parryTarget != null || Time.time < parryReadyAt) return;
+
+        float nearest = float.PositiveInfinity;
+        foreach (var enemy in FindObjectsByType<EnemyController>(FindObjectsSortMode.None))
+        {
+            if (!enemy.CanReserveParry(this)) continue;
+            float distance = (enemy.transform.position - transform.position).sqrMagnitude;
+            if (distance >= nearest) continue;
+            parryTarget = enemy;
+            nearest = distance;
+        }
+        if (parryTarget == null) { ClearParry(true); return; }
+        parryId = parryTarget.ParryAttackId;
+        reservedPoise = (weapons != null ? weapons.BaseParryPoiseDamage : 1f) * parryPoiseMultiplier;
+    }
+
+    public bool TryResolveParry(EnemyController enemy)
+    {
+        if (enemy == null || parryTarget != enemy || !enemy.ParryAttackActive ||
+            enemy.ParryAttackId != parryId) return false;
+        ClearParry(false);
+        enemy.ReceivePoiseDamage(reservedPoise);
+        Debug.Log("[V14.2.2] Parry success", this);
+        return true;
+    }
+
+
     [Header("Damage knockback")]
     [SerializeField, Min(0f)] private float hitHorizontalSpeed = 4f;
     [SerializeField, Min(0f)] private float hitUpwardSpeed = 2.2f;
@@ -27,8 +78,6 @@ public class Playercontroller : MonoBehaviour
 
     private readonly ContactPoint2D[] groundContacts = new ContactPoint2D[16];
     private readonly RaycastHit2D[] groundHits = new RaycastHit2D[16];
-    private readonly RaycastHit2D[] ledgeHits = new RaycastHit2D[16];
-    private readonly Collider2D[] overlapHits = new Collider2D[16];
     private ContactFilter2D groundFilter;
     private readonly RaycastHit2D[] enemyMoveHits = new RaycastHit2D[32];
     private ContactFilter2D enemyMoveFilter = new ContactFilter2D { useTriggers = false };
@@ -52,7 +101,7 @@ public class Playercontroller : MonoBehaviour
     public float RunSpeed => physicsEffects.MoveSpeed * runMultiplier * SlowFactor;
 
     [Header("Short ledge assist")]
-    [SerializeField, Range(0f, 0.5f)] private float maxStepHeight = 0.35f;
+    [SerializeField, Range(0f, 0.5f)] private float maxStepHeight = 0.25f;
     [SerializeField, Min(0.005f)] private float stepSkin = 0.025f;
 
     // Public flags retained for existing systems.
@@ -94,6 +143,7 @@ public class Playercontroller : MonoBehaviour
 
     private void Update()
     {
+        TickParry();
         if (Keyboard.current != null &&
             Keyboard.current.eKey.wasPressedThisFrame &&
             GameManager.Instance != null &&
@@ -116,6 +166,10 @@ public class Playercontroller : MonoBehaviour
             if (weapons.AllowsMotionJump && pendingJump && Time.time - pendingJumpAt <= jumpBufferTime)
                 ExecuteBufferedJump();
             else pendingJump = false;
+            // Dash keeps its original speed/charge formula, but can traverse
+            // the same short grounded ledges. Hammer slam never uses this.
+            if (weapons.AllowsMotionJump && isOnGround && maxStepHeight > 0f)
+                TryStepOverShortLedge(rb.linearVelocity.x);
             return;
         }
 
@@ -302,68 +356,62 @@ public class Playercontroller : MonoBehaviour
         float dir = Mathf.Sign(targetX);
         float forward = Mathf.Abs(targetX) * Time.fixedDeltaTime + stepSkin;
 
-        int count = playerCollider.Cast(new Vector2(dir, 0f),
-            groundFilter, groundHits, forward);
-        bool wallAhead = false;
-        for (int i = 0; i < count; i++)
-        {
-            if (IsGroundCollider(groundHits[i].collider) &&
-                groundHits[i].normal.x * dir < -0.6f)
-            {
-                wallAhead = true;
-                break;
-            }
-        }
-
-        if (!wallAhead)
-            return false;
+        if (!HasWallInMoveDirection(targetX)) return false;
 
         Bounds box = playerCollider.bounds;
         float feetY = box.min.y;
         float frontX = dir > 0f ? box.max.x : box.min.x;
 
-        Vector2 fromAbove = new Vector2(
-            frontX + dir * (forward + stepSkin),
-            feetY + maxStepHeight + stepSkin);
-
-        int hits = Physics2D.Raycast(
-            fromAbove, Vector2.down, groundFilter, ledgeHits,
-            maxStepHeight + 2f * stepSkin);
-
-        float rise = float.PositiveInfinity;
-        for (int i = 0; i < hits; i++)
+        // Measure the actual obstacle top immediately beyond the front edge,
+        // not a distant point that may already be past a narrow tile.
+        float rise = float.NegativeInfinity;
+        float probeHeight = maxStepHeight + 2f * stepSkin;
+        for (int i = 0; i < 3; i++)
         {
-            if (!IsGroundCollider(ledgeHits[i].collider) ||
-                ledgeHits[i].normal.y < minGroundNormalY)
-                continue;
-
-            float proposedRise = ledgeHits[i].point.y - feetY;
-            if (proposedRise >= 0.055f && proposedRise <= maxStepHeight)
-                rise = Mathf.Min(rise, proposedRise);
+            float reach = Mathf.Lerp(stepSkin, forward + stepSkin, i / 2f);
+            Vector2 fromAbove = new Vector2(frontX + dir * reach, feetY + probeHeight);
+            foreach (var hit in Physics2D.RaycastAll(fromAbove, Vector2.down, probeHeight + stepSkin))
+            {
+                if (!IsGroundCollider(hit.collider) || hit.distance < .001f ||
+                    hit.normal.y < minGroundNormalY) continue;
+                float height = hit.point.y - feetY;
+                if (height >= .055f && height <= maxStepHeight + stepSkin)
+                    rise = Mathf.Max(rise, height);
+            }
         }
+        if (float.IsNegativeInfinity(rise)) return false;
 
-        if (float.IsPositiveInfinity(rise))
+        // Lift first, then let the usual horizontal velocity move the body.
+        // A diagonal MovePosition hits the step's vertical face on tilemaps.
+        Vector2 center = box.center;
+        Vector2 size = new Vector2(Mathf.Max(.05f, box.size.x - stepSkin * 2f),
+            Mathf.Max(.05f, box.size.y - stepSkin * 2f));
+        float lift = rise + stepSkin;
+        Vector2 raised = center + Vector2.up * lift;
+        if (StepBlocked(center, size, Vector2.up, lift) ||
+            StepBlocked(raised, size, Vector2.right * dir, forward))
             return false;
+        foreach (var collider in Physics2D.OverlapBoxAll(raised + Vector2.right * dir * forward, size, 0f))
+            if (BlocksStep(collider)) return false;
 
-        Vector2 delta = new Vector2(
-            dir * Mathf.Min(forward, 0.15f), rise + stepSkin);
-        Vector2 boxCenter = (Vector2)box.center + delta;
-        Vector2 boxSize = new Vector2(
-            Mathf.Max(0.05f, box.size.x - stepSkin * 2f),
-            Mathf.Max(0.05f, box.size.y - stepSkin * 2f));
-
-        int overlaps = Physics2D.OverlapBox(
-            boxCenter, boxSize, 0f, groundFilter, overlapHits);
-        for (int i = 0; i < overlaps; i++)
-        {
-            Collider2D collider = overlapHits[i];
-            if (collider != null && collider != playerCollider &&
-                !collider.transform.IsChildOf(transform))
-                return false;
-        }
-
-        rb.MovePosition(rb.position + delta);
+        rb.position += Vector2.up * lift;
+        rb.linearVelocity = new Vector2(rb.linearVelocity.x, 0f);
         return true;
+    }
+
+    private bool BlocksStep(Collider2D other)
+    {
+        if (other == null || other.isTrigger || other == playerCollider ||
+            other.transform.IsChildOf(transform)) return false;
+        var enemy = other.GetComponentInParent<EnemyLife>();
+        return IsGroundCollider(other) || (enemy != null && !enemy.IsDead);
+    }
+
+    private bool StepBlocked(Vector2 origin, Vector2 size, Vector2 direction, float distance)
+    {
+        foreach (var hit in Physics2D.BoxCastAll(origin, size, 0f, direction, distance))
+            if (BlocksStep(hit.collider)) return true;
+        return false;
     }
 
     public void SetNearbyDoor(Door door)
@@ -412,6 +460,7 @@ public class Playercontroller : MonoBehaviour
     {
         if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic) return;
         weapons?.CancelWeaponMotion();
+        if (parryTarget != null) ClearParry(true);
         float offset = rb.position.x - sourcePosition.x;
         float direction = Mathf.Abs(offset) > 0.01f ? Mathf.Sign(offset) :
             (Mathf.Abs(moveVector.x) > 0.05f ? -Mathf.Sign(moveVector.x) : 1f);
@@ -433,6 +482,7 @@ public class Playercontroller : MonoBehaviour
     {
         weapons?.CancelWeaponMotion();
         weapons?.ClearBowProjectiles();
+        ClearParry(false);
         nearbyDoor = null;
         RefreshDoorPreview();
         moveVector = Vector2.zero;

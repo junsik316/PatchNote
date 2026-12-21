@@ -303,7 +303,12 @@ public sealed partial class SwordAttack
             if (collision || shot.remaining <= 0f)
             {
                 RemoveBowShot(i);
-                if (target != null) target.TakeDamage(shot.damage);
+                if (target != null)
+                {
+                    target.TakeDamage(shot.damage);
+                    if (target != null && !target.IsDead && shot.damage > 0f)
+                        target.GetComponent<EnemyController>()?.ReceivePoiseDamage(1f);
+                }
                 // A final hit may synchronously advance the stage.
                 if (generation != bowRoomGeneration) return;
                 continue;

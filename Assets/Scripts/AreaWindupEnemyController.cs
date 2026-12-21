@@ -78,11 +78,16 @@ public abstract class AreaWindupEnemyController : EnemyController
         if (player == null || bodyCollider == null) return false;
         Bounds body = bodyCollider.bounds;
         Rect shape = BuildAttackArea(body, 1f);
+        float originalCenter = shape.center.x;
+        shape.width *= AttackStartFraction;
+        // Armored is symmetric; keep its center. Guardian is forward-facing.
+        if (Mathf.Abs(originalCenter - body.center.x) < .01f)
+            shape.x = body.center.x - shape.width * .5f;
         Vector2 aim = (Vector2)player.position - (Vector2)body.center;
         if (aim.sqrMagnitude < .0001f) aim = Vector2.right;
         aim.Normalize();
         float angle = Mathf.Atan2(aim.y, aim.x) * Mathf.Rad2Deg;
-        Vector2 center = (Vector2)body.center + aim * (shape.center.x - body.center.x);
+        Vector2 center = (Vector2)body.center + aim * (Mathf.Max(0f, shape.center.x - body.center.x));
         foreach (Collider2D hit in Physics2D.OverlapBoxAll(center, shape.size, angle))
         {
             if (hit == null || hit.isTrigger ||
@@ -114,7 +119,7 @@ public abstract class AreaWindupEnemyController : EnemyController
             return;
         }
         source = body.center;
-        fireAt = Time.time + Mathf.Max(0.1f, windup);
+        fireAt = StartParryWarning(windup);
         BeginWindupPoise(attackPoiseDamageMultiplier);
         pending = true;
         if (outline != null)
@@ -156,8 +161,17 @@ public abstract class AreaWindupEnemyController : EnemyController
     private void UpdateFill(float progress)
     {
         if (fill == null) return;
-        float height = area.height * progress;
-        fill.enabled = pending && height > 0f;
+        bool visible = pending && WarningVisible;
+        if (outline != null)
+        {
+            outline.enabled = visible;
+            outline.startColor = outline.endColor = WarningColor;
+        }
+        Color color = WarningColor;
+        color.a = .32f;
+        fill.color = color;
+        float height = area.height;
+        fill.enabled = visible;
         if (!fill.enabled) return;
         Transform t = fill.transform;
         t.position = AttackPoint(new Vector2(0f, -area.height * .5f + height * .5f));
@@ -184,13 +198,15 @@ public abstract class AreaWindupEnemyController : EnemyController
         nextAttackTime = Time.time + Mathf.Max(attackInterval, attackRecovery);
         IDamagable target = FindPlayerTarget();
         if (target != null)
-            target.TryTakeDamage(EffectiveDamage, source, hitHorizontalMultiplier,
+            DealParryableDamage(target, EffectiveDamage, source, hitHorizontalMultiplier,
                 hitLiftMultiplier, hitControlMultiplier);
+        CloseParryWarning();
         return true;
     }
 
     protected override void CancelAttack()
     {
+        CloseParryWarning();
         if (pending) nextAttackTime = Time.time + attackInterval;
         pending = false;
         recoverAt = 0f;
