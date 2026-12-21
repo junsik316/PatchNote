@@ -4,6 +4,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.Tilemaps;
 using Island = V14Island.Island;
 using Settings = V14Island.Settings;
 
@@ -215,26 +216,131 @@ public class V14Preview : EditorWindow
         return obj;
     }
 
+    const float TerrainCellHeight=.25f;
+    const string SolidTilePath="Assets/TileSets/V14 Solid.asset";
+    const string VisualTilePath="Assets/TileSets/V14 Visual.asset";
+
+    // Both maps consume the same integer cells, but only the solid map has
+    // collision. Scaling the artwork must not scale the physics grid.
+    static CompositeCollider2D BuildTerrain(Transform root,Island a,bool render)
+    {
+        var solid=AssetDatabase.LoadAssetAtPath<Tile>(SolidTilePath);
+        Require(solid!=null && solid.colliderType==Tile.ColliderType.Grid,"Missing V14 grid collider tile");
+        var grid=new GameObject("Terrain Grid").AddComponent<Grid>();
+        grid.transform.SetParent(root,false);
+        grid.cellSize=new Vector3(1,TerrainCellHeight,1);
+        grid.cellGap=Vector3.zero;
+
+        var cells=new HashSet<Vector3Int>();
+        foreach(var g in a.groups)
+            for(int j=0;j<g.width;j++)
+            {
+                int x=g.x+j, top=g.surface[j];
+                int bottom=g.upper?top-2:a.bottom[x];
+                for(int q=bottom;q<top;q++) cells.Add(new Vector3Int(x,q,0));
+            }
+        Require(cells.Count>0,"Empty V14 terrain");
+        var positions=new Vector3Int[cells.Count];
+        cells.CopyTo(positions);
+
+        var ground=new GameObject("Ground Tilemap");
+        ground.transform.SetParent(grid.transform,false);
+        ground.tag="Ground";
+        var map=ground.AddComponent<Tilemap>();
+        var body=ground.AddComponent<Rigidbody2D>();
+        body.bodyType=RigidbodyType2D.Static;
+        var composite=ground.AddComponent<CompositeCollider2D>();
+        composite.geometryType=CompositeCollider2D.GeometryType.Polygons;
+        // Keep vertex merging much smaller than a quarter-unit step.
+        composite.vertexDistance=.005f;
+        composite.generationType=CompositeCollider2D.GenerationType.Manual;
+        var collider=ground.AddComponent<TilemapCollider2D>();
+        collider.compositeOperation=Collider2D.CompositeOperation.Merge;
+        collider.extrusionFactor=.001f;
+        SetTerrainTiles(map,positions,solid);
+        collider.ProcessTilemapChanges();
+        composite.GenerateGeometry();
+        composite.generationType=CompositeCollider2D.GenerationType.Synchronous;
+        Physics2D.SyncTransforms();
+        Require(composite.pathCount>0,"V14 composite did not generate geometry");
+
+        if(render)
+        {
+            var tile=AssetDatabase.LoadAssetAtPath<Tile>(VisualTilePath);
+            Require(tile!=null && tile.sprite!=null && tile.colliderType==Tile.ColliderType.None,
+                "Missing V14 visual tile");
+            var art=new GameObject("Terrain Visual Tilemap");
+            art.transform.SetParent(grid.transform,false);
+            art.transform.localPosition=Vector3.forward;
+            var visual=art.AddComponent<Tilemap>();
+            var renderer=art.AddComponent<TilemapRenderer>();
+            renderer.sortingOrder=-10;
+            SetTerrainTiles(visual,positions,tile);
+        }
+
+        // Sample occupied cell centers and neighboring empty cell centers.
+        // This catches shifted geometry, missing 0.25 steps and filled deck gaps.
+        var offsets=new[]{Vector3Int.up,Vector3Int.down,Vector3Int.left,Vector3Int.right};
+        foreach(var cell in positions)
+        {
+            Vector3 inside=grid.GetCellCenterWorld(cell);
+            Require(composite.OverlapPoint(inside),"V14 collider missing cell "+cell);
+            foreach(var offset in offsets)
+            {
+                var next=cell+offset;
+                if(cells.Contains(next)) continue;
+                Vector3 outside=grid.GetCellCenterWorld(next);
+                Require(!composite.OverlapPoint(outside),"V14 collider fills empty cell "+next);
+            }
+        }
+        return composite;
+    }
+
+    static void SetTerrainTiles(Tilemap map,Vector3Int[] positions,Tile tile)
+    {
+        var tiles=new TileBase[positions.Length];
+        for(int i=0;i<tiles.Length;i++) tiles[i]=tile;
+        map.SetTiles(positions,tiles);
+        map.CompressBounds();
+    }
+
+    [MenuItem("PatchNote/Diagnostics/Check V14.1 tilemap collider")]
+    public static void CheckTerrainCollider()
+    {
+        Require(!EditorApplication.isPlayingOrWillChangePlaymode,"Use Edit Mode");
+        var root=new GameObject("V14 collider test");
+        // Preview rows are translated; collider samples must also work there.
+        root.transform.position=new Vector3(17,-23.5f,0);
+        try
+        {
+            var fixture=new Island
+            {
+                width=5,
+                bottom=new[]{-4,-5,-5,-4,-4}
+            };
+            fixture.groups.Add(new V14Island.Group{x=0,width=5,surface=new[]{0,0,1,0,-1}});
+            fixture.groups.Add(new V14Island.Group{x=1,width=3,upper=true,surface=new[]{12,12,12}});
+            var c=BuildTerrain(root.transform,fixture,false);
+            // The shared flat boundary must contain solid land, never a seam.
+            Vector3 origin=root.transform.position;
+            Require(c.OverlapPoint(origin+new Vector3(1,-.125f,0)) &&
+                !c.OverlapPoint(origin+new Vector3(1,.125f,0)),"Flat seam or shifted top");
+            Require(c.OverlapPoint(origin+new Vector3(2.5f,2.875f,0)) &&
+                !c.OverlapPoint(origin+new Vector3(2.5f,2.375f,0)),"Upper deck or gap");
+            Debug.Log("[V14.1] PASS merged tilemap: flat seam, quarter steps, underside and upper deck");
+        }
+        finally{DestroyImmediate(root);}
+    }
+
     static void Draw(Transform root,Island a,V14Island.Slot slot,ref int decor,ref int enemies,V141Battle battle=null)
     {
+        BuildTerrain(root,a,true);
         int before=decor;
         foreach(var g in a.groups)
         {
             var parent=new GameObject($"{g.index} {g.module} x={g.x} Q={g.yQ}").transform;
             parent.SetParent(root,false);
             float y=g.yQ*.25f;
-            for(int j=0;j<g.width;j++)
-            {
-                float top=g.surface[j]*.25f;
-                float bottom=g.upper?top-.5f:a.bottom[g.x+j]*.25f;
-                var block=GameObject.CreatePrimitive(PrimitiveType.Cube);
-                block.transform.SetParent(parent,false);
-                DestroyImmediate(block.GetComponent<BoxCollider>());
-                block.transform.localPosition=new Vector3(g.x+j+.5f,(top+bottom)*.5f,1);
-                block.transform.localScale=new Vector3(1,top-bottom,1);
-                block.AddComponent<BoxCollider2D>();
-                if(battle) block.tag="Ground";
-            }
             if(g.module=="Storage" || (g.module=="Camp" && g.enemies[1]=="Armored"))
             {
                 string asset=g.module=="Camp"?"CampMain":"CampSupply";
