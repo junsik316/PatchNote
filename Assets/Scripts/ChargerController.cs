@@ -18,6 +18,7 @@ public sealed class ChargerController : EnemyController
 
     private enum Phase { Idle, Windup, Charging, Recovery }
     private Phase phase;
+    public override bool V141Busy => phase != Phase.Idle;
     public override bool IsAttackWindup => phase == Phase.Windup;
     private float fireAt, finishAt, recoverAt, direction, endX;
     private Vector2 previousCenter;

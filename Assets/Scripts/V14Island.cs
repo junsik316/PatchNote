@@ -9,6 +9,8 @@ public static class V14Island
     [Serializable]
     public class Settings
     {
+        public bool enhancedRelief;
+        [Range(0,1)] public float stepsHigh=.35f,hillHigh=.6f,valleyHigh=.7f;
         public float campChance=.65f, storageChance=.25f, campShare=.2f, storageShare=.15f;
         public float buildingPenalty=2, countPenalty=1.5f, costPenalty=1, roughness=.5f;
         public int pointWidth=2, patrolRange=4;
@@ -187,6 +189,7 @@ public static class V14Island
                 groups.Add(new Group{module=kind,index=m+1,yQ=h,upper=upper});
                 low=Math.Min(low,h);
             }
+            int previousY=y;
             y+=profile[profile.Length-1]*step;
             if(camp)
             {
@@ -243,6 +246,23 @@ public static class V14Island
                     g.surface[j]=g.yQ+d;
                 }
                 island.groups.Add(g);
+            }
+            // Keep the V14 random streams and widths intact.
+            if(s.enhancedRelief && (kind=="Steps" || kind=="Hill" || kind=="Valley"))
+            {
+                float high=kind=="Steps"?s.stepsHigh:kind=="Hill"?s.hillHigh:s.valleyHigh;
+                var relief=new Rng(GenerationSeed.Derive(slot.seed,GenerationSeed.Stream.Infill,m));
+                double draw=relief.NextDouble()-Math.Min(.15,(island.width-start-18)*.008);
+                float band=draw<high? .8f:draw<(kind=="Steps"? .9:.95)? .5f:.2f;
+                int newStep=Math.Max(1,Mathf.RoundToInt(safe*(band+.1f*(float)relief.NextDouble())));
+                for(int j=0;j<groups.Count;j++)
+                {
+                    int offset=profile[j]*(newStep-step);
+                    groups[j].yQ+=offset;
+                    for(int c=0;c<groups[j].width;c++) groups[j].surface[c]+=offset;
+                    low=Math.Min(low,groups[j].yQ);
+                }
+                y=previousY+profile[profile.Length-1]*newStep;
             }
         }
         island.bottom=new int[island.width];

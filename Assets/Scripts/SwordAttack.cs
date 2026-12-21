@@ -165,7 +165,7 @@ public sealed partial class SwordAttack : MonoBehaviour
         Collider2D[] overlaps = Physics2D.OverlapBoxAll(center, size, 0f);
         foreach (Collider2D target in overlaps)
         {
-            if (target == null || target.isTrigger)
+            if (target == null || (target.isTrigger && !target.GetComponent<V141Storage>()))
                 continue;
 
             EnemyLife enemy = target.GetComponentInParent<EnemyLife>();

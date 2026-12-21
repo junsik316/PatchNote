@@ -28,6 +28,7 @@ public sealed class SkirmisherController : EnemyController
 
     private enum Flight { None, Attack, Retreat }
     private Flight flight;
+    public override bool V141Busy => windingUp || flight!=Flight.None;
     private bool windingUp, retreatQueued, hitPlayer;
     private float fireAt, launchAt, readyAt;
     private Vector2 lockedLaunchVelocity;

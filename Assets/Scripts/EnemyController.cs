@@ -339,6 +339,12 @@ public class EnemyController : MonoBehaviour
     // Stagger -> Airborne -> Recover -> Idle/Chase/Attack.
     // Airborne never writes horizontal velocity: the physics impulse and
     // gravity remain in charge until the enemy really lands.
+    [System.NonSerialized] public V141Battle.Agent v141;
+    public virtual bool V141Busy => IsAttackWindup;
+    public bool V141Ready => player && Time.time>=nextAttackTime && !V141Busy &&
+        Time.time>=staggerUntil && !IsPoiseStunned && IsGrounded() &&
+        CanStartAttack(Vector2.Distance(transform.position,player.position));
+
     protected virtual void FixedUpdate()
     {
         if (rb == null || formationStopped)
@@ -354,6 +360,7 @@ public class EnemyController : MonoBehaviour
         // Only an active, deliberately launched attack/retreat owns its flight.
         // Weapon hits cancel that state before the normal airborne recovery.
         if (TickVoluntaryAirborne()) return;
+        if (v141!=null && v141.Traverse()) return;
 
         if (!IsGrounded())
         {
@@ -413,6 +420,22 @@ public class EnemyController : MonoBehaviour
             CancelAttack();
             CurrentState = EnemyState.Idle;
             StopMoving();
+            return;
+        }
+
+        if (v141!=null)
+        {
+            if (TickPendingAttack()) return;
+            if (v141.permit && V141Ready)
+            {
+                SetState(EnemyState.Attack);
+                StopMoving();
+                TryAttack();
+                v141.permit=false;
+                return;
+            }
+            SetState(v141.alert ? EnemyState.Chase : EnemyState.Idle);
+            v141.Walk();
             return;
         }
 

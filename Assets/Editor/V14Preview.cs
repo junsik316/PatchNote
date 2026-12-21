@@ -11,6 +11,7 @@ public class V14Preview : EditorWindow
 {
     [SerializeField] int stageSeed=14;
     [SerializeField] Settings settings=new Settings();
+    int roomNumber,slotNumber;
     Vector2 scroll;
     Scene preview;
 
@@ -25,12 +26,85 @@ public class V14Preview : EditorWindow
             if(GUILayout.Button("Preview one island per room")) Run(stageSeed,1,settings,true);
             if(GUILayout.Button("Check 64 stages")) Run(stageSeed,64,settings,false);
             if(GUILayout.Button("Reset provisional settings")) settings=new Settings();
+            roomNumber=EditorGUILayout.IntField("V14.1 room index (0 = first)",roomNumber);
+            slotNumber=EditorGUILayout.IntField("Slot (-1 = building first)",slotNumber);
+            if(GUILayout.Button("V14.1 Create combat scene")) Combat();
             scroll=EditorGUILayout.BeginScrollView(scroll);
             var serialized=new SerializedObject(this);
             EditorGUILayout.PropertyField(serialized.FindProperty("settings"),true);
             serialized.ApplyModifiedProperties();
             EditorGUILayout.EndScrollView();
         }
+    }
+
+    [MenuItem("PatchNote/Diagnostics/Check V14.1 combat plans")]
+    public static void CheckCombat()
+    {
+        for(int n=0;n<=100;n++) Require(V141Battle.Capacity(n)==Mathf.CeilToInt(n*.5f),"Token capacity");
+        var config=new Settings();
+        for(int seed=1;seed<=256;seed++)
+        {
+            var slot=new V14Island.Slot{seed=seed,building=seed%2==0?"Camp":"Storage"};
+            slot.elites.Add(seed%5);
+            config.enhancedRelief=false;
+            var original=V14Island.Build(slot,config,2);
+            config.enhancedRelief=true;
+            var enhanced=V14Island.Build(slot,config,2);
+            Check(enhanced,config);
+            Require(original.width==enhanced.width && original.groups.Count==enhanced.groups.Count,"Layout drift");
+            for(int j=0;j<original.groups.Count;j++)
+            {
+                var g=original.groups[j];
+                var h=enhanced.groups[j];
+                Require(g.width==h.width && g.module==h.module,"Group drift");
+                for(int k=0;k<3;k++) Require(g.enemies[k]==h.enemies[k],"Enemy drift");
+            }
+        }
+        Debug.Log("[V14.1] PASS 256 layout pairs and 101 token counts");
+    }
+
+    void Combat()
+    {
+        var temp=new GameObject("Temporary map");
+        temp.SetActive(false);
+        MapTree.Node node;
+        try
+        {
+            var map=temp.AddComponent<MapTree>();
+            map.GenerateMap(stageSeed);
+            node=map.GetRooms().Find(n=>n.plannedLargePlatformCount>0 &&
+                (roomNumber==0 || n.roomIndex==roomNumber));
+        }
+        finally{DestroyImmediate(temp);}
+        Require(node!=null,"Choose a room with large platforms.");
+        var plan=V14Island.Plan(node,settings);
+        int i=slotNumber<0?Math.Max(0,plan.FindIndex(b=>!string.IsNullOrEmpty(b.building))):slotNumber;
+        Require(i<plan.Count,"Slot must be below "+plan.Count);
+        var slot=plan[i];
+        var config=JsonUtility.FromJson<Settings>(JsonUtility.ToJson(settings));
+        config.enhancedRelief=true;
+        var island=V14Island.Build(slot,config,node.combatGrade);
+        Check(island,config);
+        if(!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+        EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Single);
+        var root=new GameObject($"V14.1 room {node.roomIndex} slot {i}");
+        var battle=root.AddComponent<V141Battle>();
+        battle.island=island;
+        battle.safeRise=config.safety*config.jumpSpeed*config.jumpSpeed/(2*config.gravity);
+        var hero=Spawn("Assets/Prefabs/Player",root.transform,1,1.5f);
+        battle.player=hero.transform;
+        var physics=hero.GetComponent<PlayerPhysicsEffects>();
+        physics.baseJumpForce=config.jumpSpeed;
+        hero.GetComponent<Rigidbody2D>().gravityScale=config.gravity/Mathf.Max(.01f,-Physics2D.gravity.y);
+        var camera=hero.GetComponentInChildren<Camera>(true);
+        if(camera) camera.tag="MainCamera";
+        var light=new GameObject("Sun").AddComponent<Light>();
+        light.type=LightType.Directional;
+        light.transform.rotation=Quaternion.Euler(35,-25,0);
+        int decor=0,actors=0;
+        Draw(root.transform,island,slot,ref decor,ref actors,battle);
+        Selection.activeGameObject=root;
+        Debug.Log($"[V14.1] room={node.roomIndex} slots={plan.Count} seed={slot.seed} building={slot.building} agents={battle.agents.Count}. Press Play.");
     }
 
     static void Require(bool ok,string message)
@@ -141,7 +215,7 @@ public class V14Preview : EditorWindow
         return obj;
     }
 
-    static void Draw(Transform root,Island a,V14Island.Slot slot,ref int decor,ref int enemies)
+    static void Draw(Transform root,Island a,V14Island.Slot slot,ref int decor,ref int enemies,V141Battle battle=null)
     {
         int before=decor;
         foreach(var g in a.groups)
@@ -159,11 +233,35 @@ public class V14Preview : EditorWindow
                 block.transform.localPosition=new Vector3(g.x+j+.5f,(top+bottom)*.5f,1);
                 block.transform.localScale=new Vector3(1,top-bottom,1);
                 block.AddComponent<BoxCollider2D>();
+                if(battle) block.tag="Ground";
             }
             if(g.module=="Storage" || (g.module=="Camp" && g.enemies[1]=="Armored"))
             {
                 string asset=g.module=="Camp"?"CampMain":"CampSupply";
                 Spawn("Assets/Resources/Structures/Camp/"+asset,parent,g.x+g.width*.5f,y);
+                if(battle && g.module=="Storage")
+                {
+                    for(int j=-1;j<=1;j++)
+                    {
+                        var box=new GameObject(j==0?"Chest":"Breakable");
+                        box.transform.SetParent(parent,false);
+                        box.transform.localPosition=new Vector3(g.x+g.width*.5f+j*2,y+.55f,-.3f);
+                        var prop=box.AddComponent<V141Storage>();
+                        prop.hero=battle.player;
+                        prop.key=slot.seed+"/"+g.index+"/"+j;
+                        prop.chest=j==0;
+                        var sprite=box.AddComponent<SpriteRenderer>();
+                        sprite.sprite=AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Resources/Structures/Camp/Art/Crate.png");
+                        if(sprite.sprite) box.transform.localScale=Vector3.one/Mathf.Max(.01f,sprite.sprite.bounds.size.x);
+                        sprite.color=j==0?Color.yellow:Color.white;
+                        sprite.sortingOrder=-1;
+                        if(j!=0)
+                        {
+                            box.AddComponent<BoxCollider2D>().isTrigger=true;
+                            box.AddComponent<EnemyLife>();
+                        }
+                    }
+                }
                 decor++;
             }
             for(int i=0;i<3;i++)
@@ -176,14 +274,35 @@ public class V14Preview : EditorWindow
                 if(string.IsNullOrEmpty(actor)) continue;
                 bool dummy=Array.IndexOf(V14Island.Elites,actor)>=0 || actor=="Ranged";
                 var obj=Spawn("Assets/Prefabs/"+(dummy?"V14Dummy":"")+actor,marker,0,0);
+                bool live=battle && (!dummy || actor=="Ranged");
+                if(live)
+                {
+                    if(actor=="Ranged")
+                    {
+                        var rb=obj.AddComponent<Rigidbody2D>();
+                        rb.freezeRotation=true;
+                        var shooter=obj.AddComponent<V141Ranged>();
+                        shooter.attackRange=10;
+                        shooter.detectionRange=12;
+                        shooter.loseRange=16;
+                        obj.AddComponent<EnemyLife>();
+                    }
+                    var controller=obj.GetComponent<EnemyController>();
+                    Require(controller!=null,"No controller for "+actor);
+                    battle.agents.Add(new V141Battle.Agent{unit=controller,home=a.groups.IndexOf(g),role=actor});
+                }
+                else
+                {
                 foreach(var script in obj.GetComponentsInChildren<MonoBehaviour>()) if(script) script.enabled=false;
                 foreach(var body in obj.GetComponentsInChildren<Rigidbody2D>()) body.bodyType=RigidbodyType2D.Static;
+                if(battle && dummy) obj.GetComponent<Collider2D>().isTrigger=true;
+                }
                 var collider=obj.GetComponentInChildren<Collider2D>();
                 Require(collider!=null,"Missing collider "+actor);
                 Physics2D.SyncTransforms();
                 Require(collider.bounds.size.y>0,"Inactive collider "+actor);
                 obj.transform.position+=Vector3.up*(marker.position.y-collider.bounds.min.y);
-                if(dummy)
+                if(dummy && !live)
                 {
                     var label=new GameObject("Role").AddComponent<TextMesh>();
                     label.transform.SetParent(marker,false);
