@@ -209,9 +209,11 @@ public class V14Preview : EditorWindow
                         var b=two?.pieces??V15Room.Build(n,config,shape,growthShare);
                         if(useRoutes)
                         {
-                            Require(one.steps.Count==two.steps.Count && one.links.Count==two.links.Count,"V15.2 route count");
-                            for(int k=0;k<one.steps.Count;k++) Require(one.steps[k]==two.steps[k],"V15.2 replay");
-                            for(int k=0;k<one.links.Count;k++) Require(one.links[k]==two.links[k],"V15.2 link replay");
+                            if(shape==V15Room.Shape.Loop && a.Count>1)
+                                Require(one.upperCount>0 && one.upperCount<a.Count,"V15.3 ring distribution");
+                            Require(one.steps.Count==two.steps.Count && one.links.Count==two.links.Count,"V15.3 route count");
+                            for(int k=0;k<one.steps.Count;k++) Require(one.steps[k]==two.steps[k],"V15.3 replay");
+                            for(int k=0;k<one.links.Count;k++) Require(one.links[k]==two.links[k],"V15.3 link replay");
                         }
                         Require(a.Count==n.plannedLargePlatformCount && a.Count==b.Count,"V15 count");
                         for(int i=0;i<a.Count;i++)
@@ -248,7 +250,7 @@ public class V14Preview : EditorWindow
                     step.localPosition=new Vector3(route.steps[k].xMin,route.steps[k].yMax,0);
                     BuildTerrain(step,block,true);
                 }
-                Debug.Log($"[V15.2] route={route.infillStart} infill={route.steps.Count-route.infillStart} links={route.links.Count}");
+                Debug.Log($"[V15.3] route={route.infillStart} infill={route.steps.Count-route.infillStart} links={route.links.Count}");
             }
             foreach(var p in pieces)
             {
@@ -275,7 +277,7 @@ public class V14Preview : EditorWindow
             if(GUILayout.Button("Check 64 stages (no scene changes)")) Run(stageSeed,64,settings);
             if(GUILayout.Button("Reset provisional settings")) settings=new Settings();
             roomNumber=EditorGUILayout.IntField("Room index (0 = first)",roomNumber);
-            useRoutes=EditorGUILayout.Toggle("V15.2 routes",useRoutes);
+            useRoutes=EditorGUILayout.Toggle("V15.3 routes",useRoutes);
             layout=(V15Room.Shape)EditorGUILayout.EnumPopup("V15 layout",layout);
             growthShare=EditorGUILayout.Slider("Growth share",growthShare,.5f,1);
             if(GUILayout.Button("V15 Refresh room (0 = largest, static)"))
