@@ -305,9 +305,12 @@ public sealed partial class SwordAttack
                 RemoveBowShot(i);
                 if (target != null)
                 {
+                    bool parryUsed=false;
+                    var controller=target.GetComponent<EnemyController>();
+                    float impact=shot.damage>0f ? BasicHitPoise(controller,1f,ref parryUsed) : 1f;
                     target.TakeDamage(shot.damage);
                     if (target != null && !target.IsDead && shot.damage > 0f)
-                        target.GetComponent<EnemyController>()?.ReceivePoiseDamage(1f);
+                        controller?.ReceivePoiseDamage(impact);
                 }
                 // A final hit may synchronously advance the stage.
                 if (generation != bowRoomGeneration) return;

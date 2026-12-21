@@ -86,7 +86,7 @@ public partial class V141Battle : MonoBehaviour
             if(a<0 || b<0 || a>=owner.floor.Length || b>=owner.floor.Length) return false;
             int dir=b>a?1:-1;
             for(int i=a;i!=b;i+=dir)
-                if(owner.floor[i+dir]-owner.floor[i]>Limit+.01f || owner.floor[i]-owner.floor[i+dir]>owner.safeRise) return false;
+                if(owner.floor[i+dir]-owner.floor[i]>Mathf.Max(Limit,.75f)+.01f || owner.floor[i]-owner.floor[i+dir]>Mathf.Max(owner.safeRise,.75f)) return false;
             return true;
         }
 
@@ -119,7 +119,19 @@ public partial class V141Battle : MonoBehaviour
             else if(Mathf.Abs(delta)>.08f)
             {
                 float diff=owner.floor[col]-Y;
-                if(diff>.025f)
+                bool onUpper=origin.upper && Mathf.Abs(Y-origin.yQ*.25f)<.4f;
+                if(onUpper)
+                {
+                    if(col<origin.x || col>=origin.x+origin.width) vx=0;
+                }
+                else if(diff>.025f && TerrainStepAssist.IsShortRise(
+                    owner.floor[col]-owner.floor[Mathf.Clamp(Mathf.FloorToInt(X),0,owner.floor.Length-1)],1f))
+                {
+                    // Advance normally until the actual side contact; then
+                    // raise the body without starting a Hop.
+                    unit.TryWalkShortStep(vx);
+                }
+                else if(diff>.025f)
                 {
                     if(diff<=Limit+.05f && (!FixedHome || col>=origin.x && col<origin.x+origin.width))
                     {
@@ -129,7 +141,7 @@ public partial class V141Battle : MonoBehaviour
                     }
                     vx=0;
                 }
-                else if(diff < -owner.safeRise && !origin.upper) vx=0;
+                else if(diff < -Mathf.Max(owner.safeRise,.75f) && !origin.upper) vx=0;
             }
             unit.rb.linearVelocity=new Vector2(vx,unit.rb.linearVelocity.y);
             var t=unit.transform;

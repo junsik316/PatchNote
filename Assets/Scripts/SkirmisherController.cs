@@ -84,6 +84,8 @@ public sealed class SkirmisherController : EnemyController
     private bool TryWalk(float direction)
     {
         float speed = direction * moveSpeed;
+        if (TryWalkShortStep(speed))
+        { rb.linearVelocity=new Vector2(speed,rb.linearVelocity.y); return true; }
         if (!CanWalkSafely(speed)) { StopMoving(); return false; }
         Bounds body = bodyCollider.bounds;
         // Ground below the feet is not a wall. Check the inset body ahead.

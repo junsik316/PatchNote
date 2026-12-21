@@ -17,8 +17,17 @@ public sealed partial class SwordAttack : MonoBehaviour
     [SerializeField, Min(0f)] private float knockbackLift = 1.5f;
     [SerializeField, Min(0f)] private float staggerDuration = 0.16f;
     [SerializeField, Min(0f)] private float poiseImpact = 1f;
-    public float BaseParryPoiseDamage => selected == Weapon.Hammer ? 3f :
-        selected == Weapon.Spear ? .65f : selected == Weapon.Bow ? 1f : poiseImpact;
+    [SerializeField, Min(1f)] private float parryPoiseMultiplier = 3f;
+
+    // Calculate exactly one poise impact per successful basic hit.
+    // One melee swing can parry one enemy; normal HP damage is retained.
+    private float BasicHitPoise(EnemyController enemy,float basePoise,ref bool used)
+    {
+        if(used || !enemy || !enemy.TryParryHit(motor)) return basePoise;
+        used=true;
+        Debug.Log("[V14.2.3] Parry success",this);
+        return basePoise*Mathf.Max(1f,parryPoiseMultiplier);
+    }
 
     [Header("Forward hit area")]
     [SerializeField, Min(0.1f)] private float reach = 1.5f;
@@ -152,6 +161,7 @@ public sealed partial class SwordAttack : MonoBehaviour
     private void Swing()
     {
         hitThisSwing.Clear();
+        bool parryUsed=false;
         Rect box = GetHitBox();
         Vector2 center = box.center;
         Vector2 size = box.size;
@@ -165,6 +175,8 @@ public sealed partial class SwordAttack : MonoBehaviour
         // Only actual enemies are valid: other colliders and the player
         // cannot be damaged by the starting sword.
         Collider2D[] overlaps = Physics2D.OverlapBoxAll(center, size, 0f);
+        Vector2 origin=bodyCollider.bounds.center;
+        System.Array.Sort(overlaps,(a,b)=>HitDistance(a,origin).CompareTo(HitDistance(b,origin)));
         foreach (Collider2D target in overlaps)
         {
             if (target == null || (target.isTrigger && !target.GetComponent<V141Storage>()))
@@ -178,15 +190,16 @@ public sealed partial class SwordAttack : MonoBehaviour
                 bodyCollider.bounds.center, target.bounds.center))
                 continue;
 
+            if (enemy.IsDead) continue;
+            var controller = enemy.GetComponent<EnemyController>();
+            float impact=attackPower>0f ? BasicHitPoise(controller,poiseImpact,ref parryUsed) : poiseImpact;
             enemy.TakeDamage(attackPower);
 
             if (!enemy.IsDead && attackPower > 0f)
             {
-                EnemyController controller =
-                    enemy.GetComponent<EnemyController>();
                 if (controller != null)
                     controller.ReceiveKnockback(facing,
-                        knockbackSpeed, knockbackLift, staggerDuration, poiseImpact);
+                        knockbackSpeed, knockbackLift, staggerDuration, impact);
             }
         }
 
@@ -197,6 +210,8 @@ public sealed partial class SwordAttack : MonoBehaviour
             slashRoutine = StartCoroutine(AnimateSlash());
         }
     }
+
+    private static float HitDistance(Collider2D c,Vector2 origin) => c ? ((Vector2)c.bounds.center-origin).sqrMagnitude : float.PositiveInfinity;
 
     private static bool IsBlockedByTerrain(Vector2 start, Vector2 end)
     {

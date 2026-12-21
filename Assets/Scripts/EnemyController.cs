@@ -105,40 +105,57 @@ public class EnemyController : MonoBehaviour
     [SerializeField, Range(.1f, 1f)] private float attackStartFraction = .75f;
     public float AttackStartFraction => Mathf.Clamp(attackStartFraction, .1f, 1f);
     private float warningEnd = float.NegativeInfinity;
-    private bool parryActive;
+    private bool parryActive, parried;
     public int ParryAttackId { get; private set; }
     public bool ParryAttackActive => parryActive && isActiveAndEnabled && !formationStopped;
     protected float StartParryWarning(float preparation)
     {
         unchecked { ParryAttackId++; }
         parryActive = true;
+        parried = false;
         warningEnd = Time.time + Mathf.Max(preparation, warningSeconds + parrySeconds);
         return warningEnd;
     }
-    protected void CloseParryWarning() { parryActive = false; }
+    protected void CloseParryWarning() { parryActive = false; parried = false; }
     // 0 = preparation, 1 = yellow, 2 = green, 3 = strike/flight.
     public static int WarningPhase(float remaining, float warning, float parry)
         => remaining <= 0f ? 3 : remaining <= parry ? 2 :
             remaining <= warning + parry ? 1 : 0;
     private int CurrentWarningPhase => WarningPhase(warningEnd-Time.time,warningSeconds,parrySeconds);
     protected bool WarningVisible => parryActive && CurrentWarningPhase >= 1 && CurrentWarningPhase <= 2;
-    protected Color WarningColor => CurrentWarningPhase == 2
+    protected Color WarningColor => parried ? new Color(.65f, 1f, 1f, 1f) : CurrentWarningPhase == 2
         ? new Color(.15f, 1f, .4f, 1f) : new Color(1f, .78f, .08f, 1f);
-    public bool CanReserveParry(Playercontroller target)
+    // Called only after the player's real weapon hitbox/projectile has
+    // connected. A single attack ID can be parried at most once.
+    public bool TryParryHit(Playercontroller attacker)
     {
-        return ParryAttackActive && player != null && target != null &&
-            player.GetComponentInParent<Playercontroller>() == target &&
-            CurrentWarningPhase == 2 &&
-            Vector2.Distance(transform.position, target.transform.position) <=
-                Mathf.Max(attackRange, 1f) + 2f;
+        if (!ParryAttackActive || parried || !player || !attacker ||
+            player.GetComponentInParent<Playercontroller>() != attacker ||
+            CurrentWarningPhase != 2) return false;
+        parried = true;
+        return true;
     }
+
     protected void DealParryableDamage(IDamagable target, float damage, Vector2 source,
         float horizontal = 1f, float lift = 1f, float control = 1f)
     {
         if (target == null || target.IsDead) return;
-        var defender = target.GetComponentInParent<Playercontroller>();
-        if (defender != null && defender.TryResolveParry(this)) return;
+        // If poise broke, CancelAttack already stopped the attack.
+        // Otherwise this specific swing is intercepted, never other attacks.
+        if (parryActive && parried) return;
         target.TryTakeDamage(damage, source, horizontal, lift, control);
+    }
+
+    public bool TryWalkShortStep(float vx)
+    {
+        if (!IsGrounded() || IsPoiseStunned || Mathf.Abs(vx)<.05f) return false;
+        int n=bodyCollider.Cast(Vector2.right*Mathf.Sign(vx),groundFilter,groundHits,
+            Mathf.Abs(vx)*Time.fixedDeltaTime+.025f);
+        for(int i=0;i<n;i++)
+            if(IsGround(groundHits[i].collider) && groundHits[i].normal.x*Mathf.Sign(vx)<-.6f)
+                return TerrainStepAssist.TryLift(rb,bodyCollider,vx,1f,.025f,minGroundNormalY,
+                    IsGround,c=>IsGround(c)||c.GetComponentInParent<Playercontroller>()!=null);
+        return false;
     }
 
     public static float RecoveredPoiseDamage(float accumulated,float maximum,float fractionPerSecond,float elapsed)
@@ -585,7 +602,7 @@ public class EnemyController : MonoBehaviour
         if (order.Role != FormationRole.Attacker)
             step = formation.LimitSurroundStep(this, step);
         float formationVelocity = step / Mathf.Max(0.0001f, Time.fixedDeltaTime);
-        if (!CanWalkSafely(formationVelocity))
+        if (!TryWalkShortStep(formationVelocity) && !CanWalkSafely(formationVelocity))
             formationVelocity = 0f;
         rb.linearVelocity = new Vector2(formationVelocity, rb.linearVelocity.y);
         float facing = player.position.x - transform.position.x;
@@ -664,7 +681,7 @@ public class EnemyController : MonoBehaviour
         float direction = Mathf.Sign(dx);
 
         float speed = direction * moveSpeed;
-        if (!CanWalkSafely(speed)) speed = 0f;
+        if (!TryWalkShortStep(speed) && !CanWalkSafely(speed)) speed = 0f;
         rb.linearVelocity = new Vector2(speed, rb.linearVelocity.y);
 
         // 플레이어 방향 바라보기
@@ -678,12 +695,12 @@ public class EnemyController : MonoBehaviour
     [SerializeField, Min(0.05f)] private float maxVoluntaryDrop = 0.45f;
     [SerializeField, Min(0.01f)] private float landingMargin = 0.12f;
 
-    private bool HasGroundAt(float x, float feetY, float drop)
+    private bool HasGroundAt(float x, float feetY, float drop, float rise = .12f)
     {
-        Vector2 origin = new Vector2(x, feetY + 0.12f);
-        foreach (RaycastHit2D hit in Physics2D.RaycastAll(origin, Vector2.down, drop + 0.12f))
+        Vector2 origin = new Vector2(x, feetY + rise);
+        foreach (RaycastHit2D hit in Physics2D.RaycastAll(origin, Vector2.down, drop + rise))
             if (IsGround(hit.collider) && hit.normal.y >= minGroundNormalY &&
-                hit.point.y <= feetY + 0.12f) return true;
+                hit.point.y <= feetY + rise && (rise<=.12f || hit.distance>.001f)) return true;
         return false;
     }
 
@@ -698,7 +715,7 @@ public class EnemyController : MonoBehaviour
         int samples = Mathf.Max(1, Mathf.CeilToInt(travel / 0.1f));
         for (int i = 1; i <= samples; i++)
             if (!HasGroundAt(b.center.x + direction * travel * i / samples,
-                b.min.y, maxVoluntaryDrop)) return false;
+                b.min.y, maxVoluntaryDrop, .95f)) return false;
         return true;
     }
 

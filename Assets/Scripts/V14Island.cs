@@ -15,6 +15,11 @@ public static class V14Island
         public float buildingPenalty=2, countPenalty=1.5f, costPenalty=1, roughness=.5f;
         public int pointWidth=2, patrolRange=4;
         public float jumpSpeed=10, gravity=9.81f, runSpeed=10, safety=.7f;
+        // jumpSpeed is velocity after resetting the second jump, not force.
+        // Preview player has mass 1, no vertical damping.
+        [Min(.005f)] public float fixedStep=.02f;
+        [Range(.1f,.95f)] public float terrainMaxFraction=.9f;
+
         public int[] prices={15,20,25,30,35};
     }
 
@@ -122,6 +127,40 @@ public static class V14Island
         return e=="Charger"?3:2;
     }
 
+    // Same semi-implicit integration as Rigidbody2D without damping:
+    // the second press at the first apex resets vertical speed to jumpSpeed.
+    public static float DoubleJumpHeight(Settings s)
+    {
+        if(s.jumpSpeed<=0f || s.gravity<=0f || s.fixedStep<=0f) return 0f;
+        double dt=s.fixedStep, v=s.jumpSpeed, g=s.gravity;
+        double n=Math.Floor(v/(g*dt));
+        return (float)(2.0*Math.Max(0.0,n*dt*v-g*dt*dt*n*(n+1.0)*.5));
+    }
+
+    public static int MaxTerrainRiseQ(Settings s) =>
+        Mathf.Max(0,Mathf.FloorToInt(4f*DoubleJumpHeight(s)*Mathf.Clamp(s.terrainMaxFraction,.1f,.95f)));
+
+    // Independent seeded height delta for every height-changing group edge.
+    // Preserve the existing content RNG and its width/actor choices.
+    static int ReliefStep(Rng rng,Settings s,string kind,int width)
+    {
+        int max=MaxTerrainRiseQ(s);
+        if(max<4) return 0; // impossible jump: do not generate a mandatory wall
+        double draw=rng.NextDouble();
+        if(s.enhancedRelief)
+        {
+            float high=kind=="Steps"?s.stepsHigh:kind=="Hill"?s.hillHigh:s.valleyHigh;
+            // Higher relief is favored on wider modules, as before.
+            double chance=Math.Min(.95,Math.Max(0,high+Math.Min(.15,Math.Max(0,width-18)*.008)));
+            if(draw<chance) draw=.7+draw/Math.Max(.001,chance)*.3;
+            else draw=(draw-chance)/Math.Max(.001,1-chance)*.7;
+        }
+        float lo=draw<.30?.15f:draw<.70?.30f:draw<.95?.55f:.80f;
+        float hi=draw<.30?.30f:draw<.70?.55f:draw<.95?.80f:.90f;
+        float percent=Mathf.Lerp(lo,hi,(float)rng.NextDouble());
+        return Mathf.Clamp(Mathf.RoundToInt(4f*DoubleJumpHeight(s)*percent),4,max);
+    }
+
     public static Island Build(Slot slot,Settings s,int grade)
     {
         var island=new Island();
@@ -129,8 +168,8 @@ public static class V14Island
         var terrain=new Rng(GenerationSeed.Derive(slot.seed,GenerationSeed.Stream.Terrain));
         if(s.gravity<=0 || s.jumpSpeed<=0) throw new ArgumentException("Positive gravity and jump speed required");
         float rise=s.jumpSpeed*s.jumpSpeed/(2*s.gravity);
-        int safe=Mathf.FloorToInt(4*rise*s.safety);
-        if(safe<1 || s.pointWidth<2 || s.runSpeed<=0 || s.safety<=0 || s.safety>1)
+        int safe=Mathf.Max(1,Mathf.FloorToInt(4*rise*s.safety));
+        if(s.pointWidth<2 || s.runSpeed<=0 || s.safety<=0 || s.safety>1)
             throw new ArgumentException("Invalid V14 movement or width");
         int y=0,low=0;
         int Step()
@@ -227,8 +266,23 @@ public static class V14Island
                 }
                 if(g.upper)
                 {
-                    g.x=start+(island.width-start-g.width)/2;
-                    g.yQ=y+Mathf.FloorToInt(4*rise*s.safety*1.65f);
+                    int deckRise=Mathf.Min(Mathf.FloorToInt(4*rise*s.safety*1.65f),MaxTerrainRiseQ(s));
+                    float remaining=DoubleJumpHeight(s)-deckRise*.25f;
+                    if(deckRise<8 || remaining<=0f ||
+                       2*Mathf.Sqrt(2*remaining/s.gravity)*s.runSpeed*s.safety<1.5f)
+                    {
+                        // Preserve the assigned actor and width draw when
+                        // physics cards make an overhead deck impossible.
+                        g.upper=false;
+                        g.x=island.width;
+                        g.yQ=y;
+                        island.width+=g.width;
+                    }
+                    else
+                    {
+                        g.x=start+(island.width-start-g.width)/2;
+                        g.yQ=y+deckRise;
+                    }
                 }
                 else
                 {
@@ -247,22 +301,25 @@ public static class V14Island
                 }
                 island.groups.Add(g);
             }
-            // Keep the V14 random streams and widths intact.
-            if(s.enhancedRelief && (kind=="Steps" || kind=="Hill" || kind=="Valley"))
+            // Height changes are independent; the same seed/geometry inputs
+            // reproduce the terrain without re-rolling enemies or structures.
+            if(kind=="Steps" || kind=="Hill" || kind=="Valley")
             {
-                float high=kind=="Steps"?s.stepsHigh:kind=="Hill"?s.hillHigh:s.valleyHigh;
                 var relief=new Rng(GenerationSeed.Derive(slot.seed,GenerationSeed.Stream.Infill,m));
-                double draw=relief.NextDouble()-Math.Min(.15,(island.width-start-18)*.008);
-                float band=draw<high? .8f:draw<(kind=="Steps"? .9:.95)? .5f:.2f;
-                int newStep=Math.Max(1,Mathf.RoundToInt(safe*(band+.1f*(float)relief.NextDouble())));
+                int height=previousY;
                 for(int j=0;j<groups.Count;j++)
                 {
-                    int offset=profile[j]*(newStep-step);
-                    groups[j].yQ+=offset;
+                    if(j>0)
+                    {
+                        int direction=Math.Sign(profile[j]-profile[j-1]);
+                        if(direction!=0) height+=direction*ReliefStep(relief,s,kind,island.width-start);
+                    }
+                    int offset=height-groups[j].yQ;
+                    groups[j].yQ=height;
                     for(int c=0;c<groups[j].width;c++) groups[j].surface[c]+=offset;
-                    low=Math.Min(low,groups[j].yQ);
+                    low=Math.Min(low,height);
                 }
-                y=previousY+profile[profile.Length-1]*newStep;
+                y=height;
             }
         }
         island.bottom=new int[island.width];
@@ -270,7 +327,7 @@ public static class V14Island
         {
             float t=1-Mathf.Abs((2*x+1f)/island.width-1);
             float noise=Mathf.PerlinNoise(x*.19f,(slot.seed&65535)*.01f)-.5f;
-            island.bottom[x]=low-safe-2-Math.Max(0,Mathf.RoundToInt(t*island.width*.65f+noise*12));
+            island.bottom[x]=low-Mathf.Max(safe,MaxTerrainRiseQ(s))-2-Math.Max(0,Mathf.RoundToInt(t*island.width*.65f+noise*12));
         }
         return island;
     }

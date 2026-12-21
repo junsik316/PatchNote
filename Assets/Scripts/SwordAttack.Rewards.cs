@@ -326,6 +326,8 @@ public sealed partial class SwordAttack
         float power = CardManager.Instance != null ?
             CardManager.Instance.GetModifiedStatValue(EffectTarget.Player, StatType.AttackPower, baseAttackPower)
             : baseAttackPower;
+        bool parryUsed=false;
+        if (!dash && !slam) System.Array.Sort(hits,(a,b)=>HitDistance(a,origin).CompareTo(HitDistance(b,origin)));
         foreach (var target in hits)
         {
             if (target == null || target.isTrigger) continue;
@@ -336,6 +338,10 @@ public sealed partial class SwordAttack
             float factor = slam ? 1.25f * slamImpactMultiplier : hammer ? .65f : dash ?
                 (DashDamageFactor(enemy.MaxHealth, Mathf.Abs(origin.x - dashStartX)) * DashChargeDamageMultiplier()) : .8f;
             float push = slam ? Mathf.Sign(target.bounds.center.x - origin.x) : direction;
+            var controller = enemy.GetComponent<EnemyController>();
+            float impact=slam ? 3f*slamImpactMultiplier : hammer ? 3f : .65f;
+            if (!dash && !slam && power>0f)
+                impact=BasicHitPoise(controller,impact,ref parryUsed);
             enemy.TakeDamage(Mathf.Max(0, power) * factor);
             if (dash)
             {
@@ -352,10 +358,9 @@ public sealed partial class SwordAttack
             }
             if (enemy.IsDead || power <= 0) continue;
             if (!hammer && !dash) enemy.ApplyBleed();
-            var controller = enemy.GetComponent<EnemyController>();
             if (controller != null)
                 controller.ReceiveKnockback(push, hammer ? 11f : 1.2f, slam ? 7f : hammer ? 4f : .4f,
-                    hammer ? .28f : .08f, slam ? 3f * slamImpactMultiplier : hammer ? 3f : .65f);
+                    hammer ? .28f : .08f, impact);
         }
     }
 

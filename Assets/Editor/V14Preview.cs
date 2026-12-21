@@ -19,10 +19,10 @@ public class V14Preview : EditorWindow
     [MenuItem("PatchNote/Diagnostics/V14.2.1 Enemy Test")]
     public static void OpenTest() => Open();
 
-    [MenuItem("PatchNote/Diagnostics/V14.2.2 Enemy Test")]
+    [MenuItem("PatchNote/Diagnostics/V14.2.3 Enemy Test")]
     public static void OpenParryTest() => Open();
 
-    [MenuItem("PatchNote/Diagnostics/Check V14.2.2 combat settings")]
+    [MenuItem("PatchNote/Diagnostics/Check V14.2.3 combat settings")]
     public static void CheckParrySettings()
     {
         Require(EnemyController.WarningPhase(.41f,.2f,.2f)==0,"Preparation");
@@ -35,16 +35,23 @@ public class V14Preview : EditorWindow
             "20% max poise per second");
         Require(EnemyController.RecoveredPoiseDamage(.5f,5f,.2f,1f)==0f,"Poise capped at full");
         var player=AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Player.prefab");
-        Require(player && Mathf.Approximately(player.GetComponent<Playercontroller>().MaxStepHeight,.25f),
-            "Quarter-unit player step");
-        Debug.Log("[V14.2.2] PASS warning phases, recovery and step configuration");
+        Require(player && Mathf.Approximately(player.GetComponent<Playercontroller>().MaxStepHeight,1f),
+            "One-unit exclusive player step limit");
+        Require(TerrainStepAssist.IsShortRise(.25f,1f) && TerrainStepAssist.IsShortRise(.5f,1f) &&
+            TerrainStepAssist.IsShortRise(.75f,1f) && !TerrainStepAssist.IsShortRise(1f,1f) &&
+            !TerrainStepAssist.IsShortRise(1.25f,1f),
+            "Strict step threshold");
+        var settings=new Settings();
+        Require(V14Island.DoubleJumpHeight(settings)>9f && V14Island.DoubleJumpHeight(settings)<10.2f,
+            "Double jump physical estimate");
+        Debug.Log("[V14.2.3] PASS warning phases, recovery, step and jump configuration");
     }
 
-    [MenuItem("PatchNote/Diagnostics/V14.2.2 Step Test")]
+    [MenuItem("PatchNote/Diagnostics/V14.2.3 Step Test")]
     public static void StepTest()
     {
-        // Three .25-unit rises followed by descending stairs and a .5 wall.
-        var top=new[]{0,0,0,0,1,1,2,2,3,3,2,2,1,1,0,0,0,2,2,2,2,2,2,2};
+        // .25, .5, .75 rises, descending stairs, then a 1-unit wall.
+        var top=new[]{0,0,0,0,1,1,3,3,6,6,3,3,1,1,0,0,0,4,4,4,4,4,4,4};
         var island=new Island{width=top.Length,bottom=new int[top.Length]};
         for(int x=0;x<top.Length;x++) island.bottom[x]=-8;
         island.groups.Add(new V14Island.Group{module="Flat",width=top.Length,
@@ -87,7 +94,7 @@ public class V14Preview : EditorWindow
             if(GUILayout.Button("Reset provisional settings")) settings=new Settings();
             roomNumber=EditorGUILayout.IntField("V14.1 room index (0 = first)",roomNumber);
             slotNumber=EditorGUILayout.IntField("Slot (-1 = building first)",slotNumber);
-            if(GUILayout.Button("V14.2.2 Create combat scene"))
+            if(GUILayout.Button("V14.2.3 Create combat scene"))
                 EditorApplication.delayCall+=()=>{if(this && !EditorApplication.isPlayingOrWillChangePlaymode) Combat();};
             testType=EditorGUILayout.Popup("Individual test",testType,V141Battle.Types);
             allies=EditorGUILayout.Toggle("Add two allies",allies);
@@ -117,7 +124,9 @@ public class V14Preview : EditorWindow
             var original=V14Island.Build(slot,config,2);
             config.enhancedRelief=true;
             var enhanced=V14Island.Build(slot,config,2);
+            Check(original,config);
             Check(enhanced,config);
+            Require(JsonUtility.ToJson(enhanced)==JsonUtility.ToJson(V14Island.Build(slot,config,2)),"Relief seed replay");
             Require(original.width==enhanced.width && original.groups.Count==enhanced.groups.Count,"Layout drift");
             for(int j=0;j<original.groups.Count;j++)
             {
@@ -127,15 +136,26 @@ public class V14Preview : EditorWindow
                 for(int k=0;k<3;k++) Require(g.enemies[k]==h.enemies[k],"Enemy drift");
             }
         }
-        Debug.Log("[V14.1] PASS 256 layout pairs and 101 token counts");
+        for(int seed=1;seed<=64;seed++)
+        {
+            var slot=new V14Island.Slot{seed=seed};
+            slot.elites.Add(seed%5);
+            var weak=new Settings{jumpSpeed=3f,gravity=20f};
+            var strong=new Settings{jumpSpeed=10f,gravity=5f};
+            var a=V14Island.Build(slot,weak,2);
+            var b=V14Island.Build(slot,strong,2);
+            Check(a,weak);
+            Check(b,strong);
+            Require(a.groups.Count==b.groups.Count,"Physics changed group count");
+            for(int j=0;j<a.groups.Count;j++)
+                for(int k=0;k<3;k++)
+                    Require(a.groups[j].enemies[k]==b.groups[j].enemies[k],"Physics changed enemy content");
+        }
+        Debug.Log("[V14.2.3] PASS 256 layout pairs, 64 physics pairs and 101 token counts");
     }
 
     void Combat()
     {
-        if (GUILayout.Button("V14.1 Create combat scene"))
-        {
-            EditorApplication.delayCall += Combat;
-        }
         var temp=new GameObject("Temporary map");
         temp.SetActive(false);
         MapTree.Node node;
@@ -173,7 +193,7 @@ public class V14Preview : EditorWindow
     {
         if(!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
         EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Single);
-        var root=new GameObject("V14.2.2 "+title);
+        var root=new GameObject("V14.2.3 "+title);
         var battle=root.AddComponent<V141Battle>();
         battle.island=island;
         battle.seed=slot.seed;
@@ -195,7 +215,7 @@ public class V14Preview : EditorWindow
         Draw(root.transform,island,slot,ref decor,ref actors,battle);
         Selection.activeGameObject=root;
         if(force>=0) root.GetComponentInChildren<V142Elite>().forceFirstElite=force;
-        Debug.Log($"[V14.2.2] {title} seed={slot.seed} agents={battle.agents.Count}. Press Play.");
+        Debug.Log($"[V14.2.3] {title} seed={slot.seed} agents={battle.agents.Count}. Press Play.");
     }
 
     static void Require(bool ok,string message)
@@ -208,25 +228,30 @@ public class V14Preview : EditorWindow
     static void Check(Island a,Settings s)
     {
         int end=0,last=0;
+        V14Island.Group previous=null;
         foreach(var g in a.groups)
         {
             Require(g.width>=3 && g.x>=0 && g.x+g.width<=a.width,"Group bounds");
             for(int j=0;j<3;j++)
                 Require(g.centers[j]>0 && g.centers[j]<g.width &&
                     (j==0 || g.centers[j]>g.centers[j-1]),"Point order");
-            float rise=s.jumpSpeed*s.jumpSpeed/(2*s.gravity);
             if(g.upper)
             {
                 var floor=a.groups.Find(b=>b.index==g.index && !b.upper);
                 float height=(g.yQ-floor.yQ)*.25f;
-                float remaining=2*rise-height;
+                float remaining=V14Island.DoubleJumpHeight(s)-height;
                 Require(g.width>=3 && g.width<=4 && g.x-floor.x>=2 &&
                     floor.x+floor.width-g.x-g.width>=2 && height>=2 &&
                     remaining>0 && 2*Mathf.Sqrt(2*remaining/s.gravity)*s.runSpeed*s.safety>=1.5f,
                     "Double jump or headroom failed");
                 continue;
             }
-            Require(g.x==end && Math.Abs(last-g.surface[0])*.25f<=rise*s.safety+.0001f,"Unsafe step");
+            int delta=Math.Abs(last-g.surface[0]);
+            Require(g.x==end && delta<=V14Island.MaxTerrainRiseQ(s),"Unsafe step");
+            if(previous!=null && previous.index==g.index &&
+                (g.module=="Steps" || g.module=="Hill" || g.module=="Valley"))
+                Require(V14Island.MaxTerrainRiseQ(s)<4 || delta>=4,"Relief must require a jump");
+            previous=g;
             for(int j=0;j<g.width;j++)
                 Require(g.surface[j]>a.bottom[g.x+j] &&
                     (j==0 || Math.Abs(g.surface[j]-g.surface[j-1])<=1),"Surface");
