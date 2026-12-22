@@ -31,7 +31,8 @@ public class NodeUI : MonoBehaviour
         }
         roomLabel.text = node.isStart ? "START" : node.type.ToString().ToUpperInvariant();
         gradeLabel.text = RomanGrade(node.combatGrade);
-        roomColor = Color.white;
+        roomColor = node.type == MapTree.NodeType.boss ? new Color32(137, 43, 34, 255)
+            : new Color32(66, 43, 28, 255);
         gradeColor = GradeColor(node.combatGrade);
         budgetLabel.text = node.isStart ? "0" :
             node.type == MapTree.NodeType.boss ? "BOSS" :
@@ -56,12 +57,12 @@ public class NodeUI : MonoBehaviour
     {
         switch (grade)
         {
-            case 1: return new Color(0.82f, 0.87f, 0.92f);
-            case 2: return new Color(0.55f, 0.91f, 0.66f);
-            case 3: return new Color(0.50f, 0.79f, 1f);
-            case 4: return new Color(1f, 0.74f, 0.36f);
-            case 5: return new Color(1f, 0.46f, 0.45f);
-            default: return Color.white;
+            case 1: return new Color32(82, 69, 59, 255);
+            case 2: return new Color32(37, 95, 58, 255);
+            case 3: return new Color32(32, 77, 115, 255);
+            case 4: return new Color32(146, 69, 10, 255);
+            case 5: return new Color32(142, 34, 41, 255);
+            default: return new Color32(75, 54, 40, 255);
         }
     }
 
@@ -86,7 +87,7 @@ public class NodeUI : MonoBehaviour
         label.resizeTextMaxSize = size;
         label.raycastTarget = false;
         var outline = go.AddComponent<Outline>();
-        outline.effectColor = new Color(0.03f, 0.05f, 0.08f, 0.95f);
+        outline.effectColor = new Color32(251, 235, 201, 248);
         outline.effectDistance = new Vector2(1f, -1f);
         return label;
     }
@@ -128,7 +129,7 @@ public class NodeUI : MonoBehaviour
         }
         budgetLabel.enabled = showBudgetOnHover && isHovered &&
             currentNode != null && !currentNode.isStart && currentNode.type != MapTree.NodeType.boss;
-        budgetLabel.color = Color.white;
+        budgetLabel.color = roomColor;
     }
 
     private static Color WithOpacity(Color color, float opacity)

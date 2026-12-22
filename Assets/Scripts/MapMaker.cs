@@ -253,6 +253,11 @@ public class MapMaker : MonoBehaviour
 
     public void GenerateMapUI(List<MapTree.Node> nodes, MapTree.Node startNode)
     {
+        // Use ink colors even for scenes serialized with the old light tints.
+        hoveredNodeColor = hoveredLineColor = new Color32(157, 58, 11, 255);
+        connectedNodeColor = new Color32(81, 62, 124, 255);
+        doorPreviewNodeColor = doorPreviewLineColor = new Color32(30, 103, 62, 255);
+        reservedRouteColor = new Color32(13, 85, 107, 255);
         if (nodes == null || startNode == null)
         {
             Debug.LogError("맵 노드 또는 시작 노드가 없습니다.");

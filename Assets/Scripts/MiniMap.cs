@@ -23,9 +23,69 @@ public class MiniMap : MonoBehaviour
     private float maxZoomSize = DefaultMaxZoomSize;
     private bool isFullMapOpen;
 
+    private SpriteRenderer paper;
+    private Sprite paperSprite;
+    private Texture2D paperTexture;
+
+    private void CreatePaper()
+    {
+        // Render behind the graph in the same camera, independent of pan and zoom.
+        const int size = 256;
+        var pixels = new Color32[size * size];
+        var random = new System.Random(315);
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            int dx = Mathf.Min(x, size - 1 - x);
+            int dy = Mathf.Min(y, size - 1 - y);
+            int edge = Mathf.Min(dx, dy);
+            float grain = (Mathf.PerlinNoise(x * .046f, y * .046f) - .5f) * .16f
+                + random.Next(-3, 4) * .007f;
+            Color tone = Color.Lerp(new Color32(244, 231, 199, 255),
+                new Color32(189, 146, 92, 255), .1f + grain + .65f * Mathf.Exp(-edge / 9f));
+            if (edge < 2 || edge == 6 || (dx <= 13 && dy <= 13 && dx + dy == 17))
+                tone = new Color32(106, 75, 48, 255);
+            else if (edge == 2 || edge == 5) tone = new Color32(248, 221, 162, 255);
+            pixels[x + y * size] = tone;
+        }
+        paperTexture = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            { name = "Map parchment", wrapMode = TextureWrapMode.Clamp };
+        paperTexture.SetPixels32(pixels);
+        paperTexture.Apply(false, true);
+        paperSprite = Sprite.Create(paperTexture, new Rect(0, 0, size, size),
+            Vector2.one * .5f, size, 0, SpriteMeshType.FullRect);
+        var sheet = new GameObject("Map parchment");
+        sheet.layer = mapContent ? mapContent.gameObject.layer :
+            playerNodeUI ? playerNodeUI.gameObject.layer : gameObject.layer;
+        sheet.transform.SetParent(miniMapCamera.transform, false);
+        paper = sheet.AddComponent<SpriteRenderer>();
+        paper.sprite = paperSprite;
+        paper.sortingOrder = -32000;
+        FitPaper();
+    }
+
+    private void FitPaper()
+    {
+        if (!paper || !miniMapCamera) return;
+        float depth = Mathf.Lerp(miniMapCamera.nearClipPlane, miniMapCamera.farClipPlane, .98f);
+        float height = 2f * miniMapCamera.orthographicSize;
+        paper.transform.localPosition = Vector3.forward * depth;
+        Vector3 scale = miniMapCamera.transform.lossyScale;
+        paper.transform.localScale = new Vector3(height * miniMapCamera.aspect / Mathf.Abs(scale.x),
+            height / Mathf.Abs(scale.y), 1f);
+    }
+
+    private void OnDestroy()
+    {
+        if (paper) Destroy(paper.gameObject);
+        if (paperSprite) Destroy(paperSprite);
+        if (paperTexture) Destroy(paperTexture);
+    }
+
     private void Start()
     {
         if (miniMapCamera == null) return;
+        CreatePaper();
         // The old 100x100 sprite was drawn over the room icon. Keep it as a
         // small player marker above the new two-line text instead.
         if (playerNodeUI != null && playerNodeUI.childCount > 0 &&
@@ -41,6 +101,7 @@ public class MiniMap : MonoBehaviour
     {
         UpdatePlayerNodeUI();
         if (!isFullMapOpen) FollowPlayer();
+        FitPaper();
     }
 
     private void UpdatePlayerNodeUI()

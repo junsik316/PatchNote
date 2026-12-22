@@ -532,16 +532,128 @@ public sealed partial class SwordAttack
         head.SetPosition(1, hammer ? end + side * .45f : end + axis * .65f);
     }
 
+    private static Texture2D[] slotIcons;
+    private static readonly string[] slotKeys = { "1", "2", "3", "4" };
+    private GUIStyle slotText;
+    private GUIStyle hintText;
+
+    // Original 24px pixel icons, in Weapon enum order. Coordinates start at the grip.
+    private static Texture2D MakeSlotIcon(int id)
+    {
+        const int size = 24;
+        Color32[] pixels = new Color32[size * size];
+        Color32 edge = new Color32(30, 22, 24, 255), wood = new Color32(208, 122, 63, 255);
+        Color32 steel = new Color32(158, 192, 213, 255), light = new Color32(246, 250, 233, 255);
+        Color32 gold = new Color32(255, 203, 97, 255);
+        for (int y = 1; y <= 22; y++)
+        for (int x = 1; x <= 22; x++)
+        {
+            int u = x + y, v = x - y, d = Mathf.Abs(v);
+            Color32 c = default;
+            if (id == (int)Weapon.Bow)
+            {
+                int radius = (x - 3) * (x - 3) + (y - 3) * (y - 3);
+                if (u == 24 && d <= 18) c = light;
+                if (radius >= 258 && radius <= 351 && Mathf.Min(x, y) >= 3)
+                    c = d <= 3 || d >= 15 ? gold : wood;
+                if (v == 0 && u >= 10 && u <= 40) c = gold;
+                if (u >= 36 && u <= 42 && d <= 42 - u && d <= 3) c = light;
+            }
+            else
+            {
+                if (u >= 5 && u <= 34 && d <= 1) c = wood;
+                if (u >= 4 && u <= 7 && d <= 2) c = gold;
+                if (id == (int)Weapon.Sword)
+                {
+                    if (u >= 15 && u <= 42 && d <= Mathf.Min(3, 42 - u)) c = v <= 0 ? light : steel;
+                    if (u >= 12 && u <= 15 && d <= 7) c = gold;
+                }
+                else if (id == (int)Weapon.Spear)
+                {
+                    if (u >= 26 && u <= 30 && v >= 1 && v <= 7) c = new Color32(231, 78, 44, 255);
+                    if (u >= 29 && u <= 31 && d <= 3) c = gold;
+                    if (u >= 31 && d <= Mathf.Min(4, (44 - u) / 2)) c = v <= 0 ? light : steel;
+                }
+                else if (u >= 24 && u <= 34 && d <= 10)
+                    c = d <= 2 ? gold : d >= 8 || u >= 33 ? light : steel;
+            }
+            pixels[y * size + x] = c;
+        }
+        var outlined = (Color32[])pixels.Clone();
+        for (int i = 0; i < pixels.Length; i++)
+            if (pixels[i].a != 0)
+                foreach (int offset in new[] { -1, 1, -size, size })
+                    if (pixels[i + offset].a == 0) outlined[i + offset] = edge;
+        var icon = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            { filterMode = FilterMode.Point, hideFlags = HideFlags.HideAndDontSave };
+        icon.SetPixels32(outlined);
+        icon.Apply(false, true);
+        return icon;
+    }
+
+    private static void HudRect(Rect rect, Color color)
+    {
+        GUI.color = color;
+        GUI.DrawTexture(rect, Texture2D.whiteTexture);
+    }
+
     private void OnGUI()
     {
-        if (Time.timeScale <= 0) return;
+        if (Time.timeScale <= 0 || Event.current.type != EventType.Repaint) return;
+        if (slotIcons == null) slotIcons = new Texture2D[4];
+        if (slotText == null)
+        {
+            slotText = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter,
+                fontStyle = FontStyle.Bold, padding = new RectOffset() };
+            slotText.normal.textColor = new Color32(255, 235, 195, 255);
+            hintText = new GUIStyle(slotText) { fontStyle = FontStyle.Normal };
+        }
+        Color previousColor = GUI.color;
+        float scale = Mathf.Min(Screen.width / 360f, Mathf.Clamp(Screen.height / 800f, .75f, 1.65f));
+        float mid = Screen.width * .5f;
+        float top = Screen.height - 78 * scale;
+        float left = mid - UnlockedCount * 32 * scale;
+        slotText.fontSize = Mathf.RoundToInt(13 * scale);
+        hintText.fontSize = Mathf.RoundToInt(14 * scale);
+        Color32 dark = new Color32(46, 31, 27, 248);
+        Color32 gold = new Color32(255, 215, 129, 255);
+        for (int i = 0; i < UnlockedCount; i++)
+        {
+            bool active = i == (int)selected;
+            float x = left + (i * 64 + 2) * scale;
+            float y = top - (active ? 6 : 0) * scale;
+            Rect Slot(float a, float b, float w, float h) =>
+                new Rect(x + a * scale, y + b * scale, w * scale, h * scale);
+            HudRect(Slot(-2, -2, 64, 64), dark);
+            HudRect(Slot(0, 0, 60, 60), active ? gold : new Color32(176, 139, 98, 255));
+            float inset = active ? 4 : 2;
+            HudRect(Slot(inset, inset, 60 - 2 * inset, 60 - 2 * inset),
+                active ? new Color32(97, 71, 50, 255) : new Color32(61, 46, 41, 255));
+            if (!slotIcons[i]) slotIcons[i] = MakeSlotIcon(i);
+            GUI.color = Color.white;
+            GUI.DrawTexture(Slot(9, 5, 46, 46), slotIcons[i]);
+            GUI.Label(Slot(4, 4, 14, 16), slotKeys[i], slotText);
+            float fill = -1;
+            if (i == (int)Weapon.Sword)
+                fill = 1 - (swordWaveReadyAt - Time.time) / Mathf.Max(.01f, swordWaveChargeTime);
+            if (i == (int)Weapon.Spear && motion == Motion.Dash)
+                fill = dashChargeTime / Mathf.Max(.01f, spearDashAccelerationTime);
+            if (i == (int)Weapon.Bow && bowCharging) fill = BowCharge;
+            if (fill >= 0)
+            {
+                HudRect(Slot(7, 51, 46, 3), dark);
+                HudRect(Slot(7, 51, 46 * Mathf.Clamp01(fill), 3),
+                    fill >= 1 ? new Color32(134, 230, 181, 255) : gold);
+            }
+        }
         string hint = selected == Weapon.Bow ? BowHint : selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :
             selected == Weapon.Hammer ? "LMB Swing / Air slam" : (Time.time >= swordWaveReadyAt ? "LMB Slash / RMB Wave READY" : $"LMB Slash / Wave {swordWaveReadyAt - Time.time:F1}s");
-        string slots = selected == Weapon.Sword ? "[1 Sword]" : "1 Sword";
-        if (unlocked != Weapon.Sword) slots += selected == Weapon.Spear ? "   [2 Spear]" : "   2 Spear";
-        if ((int)unlocked >= (int)Weapon.Hammer) slots += selected == Weapon.Hammer ? "   [3 Hammer]" : "   3 Hammer";
-        if (unlocked == Weapon.Bow) slots += selected == Weapon.Bow ? "   [4 Bow]" : "   4 Bow";
-        float boxWidth = unlocked == Weapon.Bow ? 430f : 310f;
-        GUI.Box(new Rect(Screen.width * .5f - boxWidth * .5f, Screen.height - 57, boxWidth, 48), slots + "   (Wheel)\n" + hint);
+        var label = new GUIContent(selected + "   ·   " + hint);
+        float width = Mathf.Min(Screen.width - 8, hintText.CalcSize(label).x + 22 * scale);
+        var caption = new Rect(mid - width / 2, top - 38 * scale, width, 24 * scale);
+        HudRect(caption, dark);
+        GUI.color = Color.white;
+        GUI.Label(caption, label, hintText);
+        GUI.color = previousColor;
     }
 }

@@ -14,7 +14,7 @@ public class MapLine : MonoBehaviour
         rect = GetComponent<RectTransform>();
         image = GetComponent<Image>();
         if (image != null)
-            originalColor = image.color;
+            originalColor = image.color = new Color32(119, 88, 59, 255);
     }
 
     public void SetLine(
