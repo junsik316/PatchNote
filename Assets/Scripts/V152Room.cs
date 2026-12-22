@@ -4,14 +4,14 @@ using UnityEngine;
 using Piece=V15Room.Piece;
 using Shape=V15Room.Shape;
 
-// V15.4 places complete V14 islands before routing between their edge surfaces.
+// V15.5 places complete V14 islands before routing between their edge surfaces.
 // Positions use integer columns and quarter-unit elevations.
 public sealed class V152Room
 {
     public readonly List<Piece> pieces=new List<Piece>();
     public readonly List<Rect> steps=new List<Rect>();
     public readonly List<Vector2Int> links=new List<Vector2Int>();
-    public int infillStart;
+
     readonly List<Rect> solids=new List<Rect>();
     readonly List<Rect> protectedFlight=new List<Rect>();
     readonly List<Piece> reservations=new List<Piece>();
@@ -31,31 +31,34 @@ public sealed class V152Room
         rise=Mathf.Floor(V14Island.DoubleJumpHeight(s)*Mathf.Clamp(s.safety,.1f,.85f)*2)/4;
         span=Mathf.FloorToInt(Mathf.Min(18,s.runSpeed*s.jumpSpeed/s.gravity*1.6f*s.safety));
         if(span<6 || rise<.5f || s.fixedStep<=0 || s.gravity<=0 || s.jumpSpeed<=0)
-            throw new ArgumentException("V15.4 needs more jump clearance or horizontal speed");
+            throw new ArgumentException("V15.5 needs more jump clearance or horizontal speed");
         var slots=V14Island.Plan(node,s,true);
         var islands=slots.ConvertAll(slot=>V14Island.Build(slot,s,node.combatGrade));
         if(slots.Count==0) throw new InvalidOperationException("No islands");
+        bias=Mathf.Clamp01(share);
         for(int attempt=0;attempt<4;attempt++)
+        for(int strategy=0;strategy<2;strategy++)
         {
+            legacy=strategy==1;
+            rng=new System.Random(unchecked(node.roomSeed+attempt*7919));
+            stripStarts.Clear();infill.Clear();fallbackCount=0;
             reservations.Clear();steps.Clear();solids.Clear();links.Clear();
             protectedFlight.Clear();connections.Clear();pieces.Clear();ports.Clear();
             try
             {
                 Layout(slots,islands,attempt);
+                corridorWidth=RoomWidth();
                 // Build shared ascents before the lower side branches.
                 foreach(var e in connections) if(e.fromSide==e.toSide) Route(e);
                 foreach(var e in connections) if(e.fromSide!=e.toSide) Route(e);
                 if(steps.Count==0) Socket(0,1);
                 pieces.AddRange(reservations);
-                infillStart=steps.Count;
-                int extras=Mathf.Min(24,Mathf.RoundToInt(steps.Count*(1-Mathf.Clamp01(share))));
-                for(int i=0;i<extras;i++) if(!Fill()) break;
                 Validate();
                 return;
             }
             catch(InvalidOperationException ex)
             {
-                if(attempt==3) throw new InvalidOperationException($"V15.4 seed={node.roomSeed} shape={shape}",ex);
+                if(attempt==3 && legacy) throw new InvalidOperationException($"V15.5 seed={node.roomSeed} shape={shape}",ex);
             }
         }
     }
@@ -224,9 +227,9 @@ public sealed class V152Room
             // A second edge from the same port reuses the climb to its crest.
             if(shape==Shape.Branch && edge.a>0) ports[(edge.a,sign)]=a;
             a=Add(Top(steps[a])-Vector2.right*sign*skip,a);
-            Bridge(a,b,false);
+            Connect(a,b,false);
         }
-        else Bridge(a,b,true);
+        else Connect(a,b,true);
     }
 
     void Bridge(int a,int b,bool vary)
@@ -258,22 +261,6 @@ public sealed class V152Room
         }
         Protect(Top(steps[a]),goal);
         links.Add(new Vector2Int(a,b));
-    }
-
-    Vector2 Field(Vector2 p,int dir)
-    {
-        float wave=Mathf.Sin(p.x*.048f+phase);
-        float noise=.18f*Mathf.Sin(p.y*.13f+p.x*.09f+phase);
-        switch(shape)
-        {
-            case Shape.Horizontal:
-                return new Vector2(dir,Mathf.Clamp((14*wave-p.y)*.075f,-1,1)+noise).normalized;
-            case Shape.Rising:
-                return new Vector2(.65f+.42f*wave,1+noise).normalized;
-            case Shape.Branch:
-                return new Vector2(dir*(.45f+Mathf.Abs((float)Math.Tanh(p.x/45))),1.1f+noise).normalized;
-            default:return Vector2.right;
-        }
     }
 
     static float End(V14Island.Island a,bool right)
@@ -325,7 +312,8 @@ public sealed class V152Room
             {
                 if(!p.bounds.Overlaps(sweep)) continue;
                 foreach(var part in p.island.groups)
-                for(int x=0;x<part.width;x++)
+                for(int x=Mathf.Max(0,Mathf.FloorToInt(sweep.xMin-p.offset.x)-part.x);
+                    x<part.width && p.offset.x+part.x+x<sweep.xMax;x++)
                 {
                     float top=p.offset.y+part.surface[x]*.25f;
                     float baseY=part.upper?top-.5f:p.offset.y+p.island.bottom[part.x+x]*.25f;
@@ -341,14 +329,15 @@ public sealed class V152Room
     void Protect(Vector2 a,Vector2 b)
     {
         if(!Arc(a,b,protectedFlight)||!Arc(b,a,protectedFlight))
-            throw new InvalidOperationException($"Blocked V15.4 jump {a} to {b}");
+            throw new InvalidOperationException($"Blocked V15.5 jump {a} to {b}");
     }
     bool CanAdd(Vector2 p,int parent)=>Free(Block(p)) && Both(Top(steps[parent]),p);
     int Add(Vector2 p,int parent)
     {
         var block=Block(p);
-        if(!Free(block)) throw new InvalidOperationException("V15.4 occupied step");
+        if(!Free(block)) throw new InvalidOperationException("V15.5 occupied step");
         int id=steps.Count;
+        stripStarts.Add(solids.Count);
         steps.Add(block);solids.Add(block);
         if(parent>=0)
         {
@@ -369,55 +358,320 @@ public sealed class V152Room
         }
         return value;
     }
-    float Quality(Vector2 start,Vector2 p,int dir)
+
+    // World-space solid strips are shared by arc validation and tile generation.
+    readonly List<int> stripStarts=new List<int>();
+    public readonly HashSet<int> infill=new HashSet<int>();
+    public int fallbackCount {get;private set;}
+    public float corridorWidth {get;private set;}
+    float bias;
+    System.Random rng;
+    bool legacy;
+
+    public HashSet<Vector3Int> Cells(int id)
     {
-        Vector2 d=p-start;
-        float alignment=Vector2.Dot(d.normalized,Field(start,dir));
-        float single=V14Island.DoubleJumpHeight(s)*.5f;
-        float up=Mathf.Abs(d.y);
-        float singleTime=(s.jumpSpeed+Mathf.Sqrt(Mathf.Max(0,s.jumpSpeed*s.jumpSpeed-2*s.gravity*up)))/s.gravity;
-        bool needsTwo=up>single || Mathf.Abs(d.x)>s.runSpeed*singleTime;
-        float effort=Mathf.Max(up/(2*single),Mathf.Abs(d.x)/(3*s.runSpeed*s.jumpSpeed/s.gravity));
-        float movement=(needsTwo ? .8f : 0)-Mathf.Abs(effort-.65f);
-        int connections=0;
-        foreach(var r in steps)
-            if((Top(r)-p).sqrMagnitude<span*span && Both(p,Top(r))) connections++;
-        return 4*alignment+movement+.12f*Mathf.Min(3,connections);
+        var cells=new HashSet<Vector3Int>();
+        Rect b=steps[id];
+        int end=id+1<steps.Count?stripStarts[id+1]:solids.Count;
+        for(int i=stripStarts[id];i<end;i++)
+        {
+            Rect r=solids[i];
+            for(int x=0;x<(int)r.width;x++)
+            for(int y=0;y<(int)r.height*4;y++)
+                cells.Add(new Vector3Int((int)(r.xMin-b.xMin)+x,(int)((r.yMin-b.yMax)*4)+y,0));
+        }
+        return cells;
     }
 
-    bool Fill()
+    // RoomMaker.RandomShape thresholds and inward carving, in whole-tile rows.
+    void Carve(Rect b)
     {
-        var pool=new List<(int parent,Vector2 p,float density)>();
-        float min=float.MaxValue,max=float.MinValue;
-        foreach(var r in steps){min=Mathf.Min(min,r.xMin);max=Mathf.Max(max,r.xMax);}
-        for(int i=0;i<infillStart;i++)
-        foreach(int sign in new[]{-1,1})
-        foreach(int h in new[]{-1,1})
+        int roll=rng.Next(100),seed=rng.Next(65536);
+        int kind=roll<52?0:roll<61?52:roll<70?61:roll<77?70:roll<84?77:roll<91?84:roll<96?91:96;
+        for(int d=0;d<b.height;d++)
         {
-            Vector2 p=Top(steps[i])+new Vector2(sign*6,rise*h);
-            if(p.x<min || p.x>max || !CanAdd(p,i)) continue;
-            pool.Add((i,p,Density(p)));
+            int start=-1;
+            for(int x=0;x<=b.width;x++)
+            {
+                if(x<b.width && Tile(kind,(int)b.width,(int)b.height,seed,x,d))
+                {
+                    if(start<0) start=x;
+                }
+                else if(start>=0)
+                {
+                    solids.Add(new Rect(b.xMin+start,b.yMax-d-1,x-start,1));
+                    start=-1;
+                }
+            }
         }
-        pool.Sort((a,b)=>a.density.CompareTo(b.density));
-        if(pool.Count==0) return false;
-        int best=-1;float bestValue=float.NegativeInfinity;
-        var neighbors=new List<int>();
-        for(int k=0;k<Math.Min(6,pool.Count);k++)
+    }
+
+    float RoomWidth()
+    {
+        Rect r=reservations[0].bounds;
+        foreach(var p in reservations)
+            r=Rect.MinMaxRect(Mathf.Min(r.xMin,p.bounds.xMin),Mathf.Min(r.yMin,p.bounds.yMin),
+                Mathf.Max(r.xMax,p.bounds.xMax),Mathf.Max(r.yMax,p.bounds.yMax));
+        return Mathf.Clamp(Mathf.Sqrt(r.width*r.height)/Mathf.Max(1,connections.Count),12,40);
+    }
+
+    // RoomMaker.EmptyGapScore normalized by its maximum possible value.
+    float Gap(Rect b)
+    {
+        float nearest=18;
+        int count=0;
+        void Visit(Rect a)
         {
-            var found=new List<int>();
-            for(int j=0;j<steps.Count;j++)
-                if(Vector2.Distance(pool[k].p,Top(steps[j]))<=span && Both(pool[k].p,Top(steps[j]))) found.Add(j);
-            var start=Top(steps[pool[k].parent]);
-            float score=Quality(start,pool[k].p,pool[k].p.x<start.x?-1:1)+found.Count*.4f;
-            if(score>bestValue){bestValue=score;best=k;neighbors=found;}
+            float x=Mathf.Max(0,Mathf.Max(a.xMin-b.xMax,b.xMin-a.xMax));
+            float y=Mathf.Max(0,Mathf.Max(a.yMin-b.yMax,b.yMin-a.yMax));
+            float d=Mathf.Sqrt(x*x+y*y);
+            nearest=Mathf.Min(nearest,d);
+            if(d<18) count++;
         }
-        var c=pool[best];
-        int id=Add(c.p,c.parent);
-        foreach(int j in neighbors) if(j!=c.parent)
+        foreach(var a in steps) Visit(a);
+        foreach(var a in reservations) Visit(a.bounds);
+        if(nearest<2) return -1;
+        float noise=Mathf.Clamp01(Mathf.PerlinNoise(b.center.x*.018f+phase*31,b.center.y*.018f+phase*47));
+        return (2*nearest/18+1f/(1+count)+.25f*noise)/3.25f;
+    }
+
+    void Connect(int a,int b,bool vary)
+    {
+        int first=steps.Count,solid=solids.Count,flight=protectedFlight.Count,link=links.Count;
+        for(int retry=0;!legacy && retry<2;retry++)
         {
-            if(!Both(c.p,Top(steps[j]))) continue;
-            Protect(c.p,Top(steps[j]));links.Add(new Vector2Int(id,j));
+            if(Grow(a,b,corridorWidth*(retry==0?1:1.35f))) return;
+            infill.RemoveWhere(i=>i>=first);
+            steps.RemoveRange(first,steps.Count-first);
+            stripStarts.RemoveRange(first,stripStarts.Count-first);
+            solids.RemoveRange(solid,solids.Count-solid);
+            protectedFlight.RemoveRange(flight,protectedFlight.Count-flight);
+            links.RemoveRange(link,links.Count-link);
         }
+        fallbackCount++;
+        Bridge(a,b,vary);
+    }
+
+    bool Grow(int a,int b,float width)
+    {
+        Vector2 start=Top(steps[a]),goal=Top(steps[b]),axis=(goal-start).normalized;
+        Vector2 normal=new Vector2(-axis.y,axis.x);
+        float length=Vector2.Distance(start,goal);
+        int target=Mathf.Clamp(Mathf.CeilToInt(length*width/220),1,28);
+        int limit=target+Mathf.CeilToInt(length/5)+5;
+        var parents=new List<int>{a};
+        int stalls=0,misses=0;
+        bool connected=false;
+        for(int pass=0;pass<limit;pass++)
+        {
+            Vector2 front=Top(steps[a]);
+            float remaining=Vector2.Distance(front,goal);
+            if(!connected && (pass==limit-1 || remaining<=Mathf.Max(span,13) || stalls>0 || parents.Count>target) && Both(front,goal))
+            {
+                Protect(front,goal);
+                links.Add(new Vector2Int(a,b));
+                parents.Add(b);
+                connected=true;
+            }
+            int added=parents.Count-(connected?2:1);
+            if(connected && (added>=target || bias>=1)) return true;
+            var pool=new List<(Rect block,float density,float penalty)>();
+            float gap=0;
+            for(int n=0;n<90;n++)
+            {
+                float Random01()=>(float)rng.NextDouble();
+                Vector2 point=n%2==0
+                    ? start+axis*(length*Random01())+normal*((Random01()-.5f)*width*1.5f)
+                    : front+new Vector2((Random01()*2-1)*span*1.4f,(Random01()*2-1)*rise*2.4f);
+                int w=rng.Next(5,10),h=rng.Next(1,6);
+                Rect block=new Rect(Mathf.Round(point.x-w*.5f),Mathf.Round(point.y*4)*.25f-h,w,h);
+                Vector2 q=Top(block);
+                float along=Mathf.Clamp(Vector2.Dot(q-start,axis),0,length);
+                float excess=Mathf.Max(0,2*Vector2.Distance(q,start+axis*along)/width-1);
+                if(excess>.75f) continue;
+                float d=Gap(block);
+                if(d<0 || !Free(block)) continue;
+                gap=Mathf.Max(gap,d);
+                pool.Add((block,d,Mathf.Exp(-4*excess*excess)));
+            }
+            float growth=connected?0:bias*(remaining/length+.4f*stalls);
+            float density=(1-bias)*Mathf.Clamp01(1-added/(float)target)*(.5f+gap);
+            float priority=(growth-density)/(growth+density+.00001f);
+            float weight=(1+priority)*.5f;
+            int parent=-1;
+            Rect best=default;
+            float high=-1;
+            // Check the strongest spatial candidates first to prune expensive arc tests.
+            float Spatial((Rect block,float density,float penalty) candidate)
+            {
+                Vector2 q=Top(candidate.block);
+                float advance=remaining-Vector2.Distance(q,goal);
+                float alignment=.5f+.5f*Vector2.Dot((q-front).normalized,(goal-front).normalized);
+                float g=.4f*alignment+.6f*Mathf.Clamp01(advance/length);
+                return Mathf.Lerp(candidate.density,g,weight)*candidate.penalty;
+            }
+            var ranked=pool.ConvertAll(c=>(block:c.block,score:Spatial(c)));
+            ranked.Sort((x,y)=>y.score.CompareTo(x.score));
+            foreach(var candidate in ranked)
+            {
+                Vector2 q=Top(candidate.block);
+                float advance=remaining-Vector2.Distance(q,goal);
+                float spatial=candidate.score;
+                if(spatial*1.25f<=high) break;
+                if(!connected && stalls>=2 && advance<1) continue;
+                if(!connected && advance>0 && remaining-advance<span &&
+                    remaining<=span*1.5f && !Both(q,goal)) continue;
+                parents.Sort((i,j)=>(Top(steps[i])-q).sqrMagnitude.CompareTo((Top(steps[j])-q).sqrMagnitude));
+                for(int k=0;k<Math.Min(6,parents.Count);k++)
+                {
+                    int id=parents[k];
+                    Vector2 p=Top(steps[id]),delta=q-p;
+                    float single=V14Island.DoubleJumpHeight(s)*.5f;
+                    float up=Mathf.Abs(delta.y);
+                    if(up>2*single || Mathf.Abs(delta.x)>2*span) continue;
+                    float time=(s.jumpSpeed+Mathf.Sqrt(Mathf.Max(0,s.jumpSpeed*s.jumpSpeed-2*s.gravity*up)))/s.gravity;
+                    bool twice=up>single || Mathf.Abs(delta.x)>time*s.runSpeed*s.safety;
+                    float effort=Mathf.Max(up/(2*single),Mathf.Abs(delta.x)/(2*span));
+                    float score=spatial*(1+(twice ? .18f : 0)+.07f*Mathf.Clamp01(1-Mathf.Abs(effort-.75f)*2));
+                    if(score<=high || !Both(p,q)) continue;
+                    high=score;best=candidate.block;parent=id;
+                }
+            }
+            if(parent<0)
+            {
+                stalls++;
+                if(++misses>=3) return connected;
+                continue;
+            }
+            misses=0;
+            int next=steps.Count;
+            stripStarts.Add(solids.Count);
+            Carve(best);
+            Vector2 pos=Top(best);
+            // The candidate's own lip can obstruct a swept trajectory.
+            if(!Both(Top(steps[parent]),pos))
+            {
+                solids.RemoveRange(stripStarts[next],solids.Count-stripStarts[next]);
+                stripStarts.RemoveAt(next);
+                continue;
+            }
+            steps.Add(best);
+            Protect(Top(steps[parent]),pos);
+            links.Add(new Vector2Int(parent,next));
+            if(!connected && Vector2.Distance(pos,goal)<remaining)
+            {
+                stalls=remaining-Vector2.Distance(pos,goal)<1?stalls+1:0;
+                a=next;
+            }
+            else
+            {
+                infill.Add(next);
+                stalls++;
+            }
+            if(connected)
+                foreach(int other in parents)
+                    if(other!=parent && Vector2.Distance(pos,Top(steps[other]))<=span && Both(pos,Top(steps[other])))
+                    {
+                        Protect(pos,Top(steps[other]));
+                        links.Add(new Vector2Int(next,other));
+                        break;
+                    }
+            parents.Add(next);
+        }
+        return connected;
+    }
+
+    static bool Tile(int roll,int width,int thickness,int seed,int x,int depth)
+    {
+        if(roll<52) return NoiseTile(width,thickness,seed,x,depth);
+        int leftTrim = 0;
+        int rightTrim = 0;
+        if (depth > 0 && width >= 7)
+        {
+            switch (roll)
+            {
+                case 61:
+                    leftTrim = rightTrim = Mathf.Min(2, (depth + 1) / 2);
+                    break;
+                case 70:
+                    leftTrim = Mathf.Min(3, depth);
+                    break;
+                case 77:
+                    rightTrim = Mathf.Min(3, depth);
+                    break;
+                case 91:
+                    if (thickness >= 4 && depth >= 1 && depth < thickness - 1)
+                        leftTrim = Mathf.Min(3, width / 4);
+                    break;
+                case 96:
+                    if (thickness >= 4 && depth >= 1 && depth < thickness - 1)
+                        rightTrim = Mathf.Min(3, width / 4);
+                    break;
+            }
+        }
+
+        if (x < leftTrim || x >= width - rightTrim)
+            return false;
+
+        // Hollow out the underside from WITHIN a rectangular base. The top
+        // row stays entirely solid so doors, enemies and landing remain safe.
+        if (roll == 84 && thickness >= 4 &&
+            width >= 8 && depth >= thickness / 2)
+        {
+            int centre = width / 2;
+            int cavityHalfWidth = Mathf.Min(3, (width - 4) / 2);
+            if (x >= centre - cavityHalfWidth && x < centre + cavityHalfWidth)
+                return false;
+        }
+        return true;
+    }
+
+    // Perlin detail is sampled ON THE PIXEL GRID, not drawn as a curve.
+    // Top landing layers remain intact; only the interior sides and bottom
+    // are removed. A central spine is always preserved.
+    static bool NoiseTile(int width,int thickness,int seed,int x,int depth)
+    {
+        const int topLayers=2;
+        const float scale=.37f, CarvingStrength=.7f;
+        if(depth<topLayers || thickness<=3 || width<7) return true;
+        float noiseX = seed * 0.01321f;
+        float noiseY = seed * 0.02177f;
+        float depthProgress = (float)(depth - topLayers + 1) /
+            Mathf.Max(1, thickness - topLayers);
+
+        // Each side evolves continuously in depth, then snaps to tile cells.
+        float leftNoise = Mathf.PerlinNoise(
+            noiseX + depth * scale, noiseY + 2.3f);
+        float rightNoise = Mathf.PerlinNoise(
+            noiseX + 13.7f, noiseY + depth * scale);
+        int maxTrim = Mathf.Min((width - 4) / 2, 4);
+        int leftCut = Mathf.FloorToInt(
+            maxTrim * CarvingStrength * depthProgress *
+            Mathf.Lerp(0.4f, 1.4f, leftNoise));
+        int rightCut = Mathf.FloorToInt(
+            maxTrim * CarvingStrength * depthProgress *
+            Mathf.Lerp(0.4f, 1.4f, rightNoise));
+
+        // Never carve away the central supportive column.
+        if (x < leftCut || x >= width - rightCut)
+            return false;
+
+        // Add a few smaller inward pockets along the bottom edge without
+        // thinning the top surface or cutting the entire block in two.
+        if (depth >= thickness - 2 &&
+            x > leftCut && x < width - rightCut - 1)
+        {
+            int center = width / 2;
+            if (Mathf.Abs(x - center) >= 2)
+            {
+                float pocketNoise = Mathf.PerlinNoise(
+                    noiseX + (x) * scale,
+                    noiseY + depth * scale + 9.1f);
+                if (pocketNoise < 0.20f * CarvingStrength)
+                    return false;
+            }
+        }
+
         return true;
     }
     public void Validate()
@@ -450,8 +704,8 @@ public sealed class V152Room
                     throw new InvalidOperationException("Obstructed island port");
             }
             if(link.x>=0 && link.y>=0 && !Both(Top(steps[link.x]),Top(steps[link.y])))
-                throw new InvalidOperationException("V15.4 path obstructed after infill");
+                throw new InvalidOperationException("V15.5 path obstructed after infill");
         }
-        if(seen.Count!=steps.Count+pieces.Count) throw new InvalidOperationException("Disconnected V15.4 room");
+        if(seen.Count!=steps.Count+pieces.Count) throw new InvalidOperationException("Disconnected V15.5 room");
     }
 }

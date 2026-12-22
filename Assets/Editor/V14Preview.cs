@@ -210,18 +210,25 @@ public class V14Preview : EditorWindow
                         if(useRoutes)
                         {
                             int expected=shape==V15Room.Shape.Loop && a.Count>1?a.Count:a.Count-1;
-                            Require(one.connections.Count==expected,"V15.4 connection count");
+                            Require(one.connections.Count==expected,"V15.5 connection count");
                             foreach(var edge in one.connections)
                             {
-                                Require(edge.cost>0 && !float.IsInfinity(edge.cost),"V15.4 port cost");
+                                Require(edge.cost>0 && !float.IsInfinity(edge.cost),"V15.5 port cost");
                                 if(edge.fromSide!=edge.toSide)
-                                    Require(edge.to.x>edge.from.x,"V15.4 inward connection");
+                                    Require(edge.to.x>edge.from.x,"V15.5 inward connection");
                             }
                             if(shape==V15Room.Shape.Loop && a.Count>1)
-                                Require(one.upperCount>0 && one.upperCount<a.Count,"V15.4 ring distribution");
-                            Require(one.steps.Count==two.steps.Count && one.links.Count==two.links.Count,"V15.4 route count");
-                            for(int k=0;k<one.steps.Count;k++) Require(one.steps[k]==two.steps[k],"V15.4 replay");
-                            for(int k=0;k<one.links.Count;k++) Require(one.links[k]==two.links[k],"V15.4 link replay");
+                                Require(one.upperCount>0 && one.upperCount<a.Count,"V15.5 ring distribution");
+                            Require(one.steps.Count==two.steps.Count && one.links.Count==two.links.Count,"V15.5 route count");
+                            Require(one.infill.SetEquals(two.infill),"V15.5 infill replay");
+                            for(int k=0;k<one.steps.Count;k++)
+                            {
+                                var cells=one.Cells(k);
+                                Require(one.steps[k]==two.steps[k] && cells.SetEquals(two.Cells(k)),"V15.5 terrain replay");
+                                for(int x=0;x<one.steps[k].width;x++)
+                                    Require(cells.Contains(new Vector3Int(x,-1,0)),"Broken landing strip");
+                            }
+                            for(int k=0;k<one.links.Count;k++) Require(one.links[k]==two.links[k],"V15.5 link replay");
                         }
                         Require(a.Count==n.plannedLargePlatformCount && a.Count==b.Count,"V15 count");
                         for(int i=0;i<a.Count;i++)
@@ -250,15 +257,13 @@ public class V14Preview : EditorWindow
         {
             if(route!=null)
             {
-                var block=new Island{width=4,bottom=new[]{-4,-4,-4,-4}};
-                block.groups.Add(new V14Island.Group{width=4,surface=new int[4]});
                 for(int k=0;k<route.steps.Count;k++)
                 {
-                    var step=Child(root.transform,(k<route.infillStart?"Route ":"Infill ")+k);
+                    var step=Child(root.transform,(!route.infill.Contains(k)?"Route ":"Infill ")+k);
                     step.localPosition=new Vector3(route.steps[k].xMin,route.steps[k].yMax,0);
-                    BuildTerrain(step,block,true);
+                    BuildTerrain(step,null,true,route.Cells(k));
                 }
-                Debug.Log($"[V15.4] connections={route.connections.Count} route={route.infillStart} infill={route.steps.Count-route.infillStart} links={route.links.Count}");
+                Debug.Log($"[V15.5] connections={route.connections.Count} steps={route.steps.Count} infill={route.infill.Count} width={route.corridorWidth:F1} fallback={route.fallbackCount} links={route.links.Count}");
             }
             foreach(var p in pieces)
             {
@@ -285,7 +290,7 @@ public class V14Preview : EditorWindow
             if(GUILayout.Button("Check 64 stages (no scene changes)")) Run(stageSeed,64,settings);
             if(GUILayout.Button("Reset provisional settings")) settings=new Settings();
             roomNumber=EditorGUILayout.IntField("Room index (0 = first)",roomNumber);
-            useRoutes=EditorGUILayout.Toggle("V15.4 routes",useRoutes);
+            useRoutes=EditorGUILayout.Toggle("V15.5 routes",useRoutes);
             layout=(V15Room.Shape)EditorGUILayout.EnumPopup("V15 layout",layout);
             growthShare=EditorGUILayout.Slider("Growth share",growthShare,.5f,1);
             if(GUILayout.Button("V15 Refresh room (0 = largest, static)"))
@@ -614,7 +619,7 @@ public class V14Preview : EditorWindow
 
     // Both maps consume the same integer cells, but only the solid map has
     // collision. Scaling the artwork must not scale the physics grid.
-    static CompositeCollider2D BuildTerrain(Transform root,Island a,bool render)
+    static CompositeCollider2D BuildTerrain(Transform root,Island a,bool render,HashSet<Vector3Int> overrideCells=null)
     {
         var solid=AssetDatabase.LoadAssetAtPath<Tile>(SolidTilePath);
         Require(solid!=null && solid.colliderType==Tile.ColliderType.Grid,"Missing V14 grid collider tile");
@@ -623,14 +628,17 @@ public class V14Preview : EditorWindow
         grid.cellSize=new Vector3(1,TerrainCellHeight,1);
         grid.cellGap=Vector3.zero;
 
-        var cells=new HashSet<Vector3Int>();
-        foreach(var g in a.groups)
-            for(int j=0;j<g.width;j++)
-            {
-                int x=g.x+j, top=g.surface[j];
-                int bottom=g.upper?top-2:a.bottom[x];
-                for(int q=bottom;q<top;q++) cells.Add(new Vector3Int(x,q,0));
-            }
+        var cells=overrideCells??new HashSet<Vector3Int>();
+        if(overrideCells==null)
+        {
+            foreach(var g in a.groups)
+                for(int j=0;j<g.width;j++)
+                {
+                    int x=g.x+j, top=g.surface[j];
+                    int bottom=g.upper?top-2:a.bottom[x];
+                    for(int q=bottom;q<top;q++) cells.Add(new Vector3Int(x,q,0));
+                }
+        }
         Require(cells.Count>0,"Empty V14 terrain");
         var positions=new Vector3Int[cells.Count];
         cells.CopyTo(positions);
