@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.Tilemaps;
 
 // Generates only traversable terrain. Stage changes remain MapManager's job.
-public class RoomMaker : MonoBehaviour
+public partial class RoomMaker : MonoBehaviour
 {
     // Legacy values retained for saved snapshots. New rooms select connectivity, not shape.
     public enum RoomLayoutType { Staircase, Zigzag, Branch, BossArena, SafeFallback,
@@ -326,11 +326,23 @@ public class RoomMaker : MonoBehaviour
                 (data.platforms != null && data.platforms.Count > 0));
 
         bool restored = hasUsableSnapshot && !rebuildFromSeed &&
+            data.v15Requested == ShouldUseV15(node) &&
+            (data.v15Layout == null || V15ResourcesReady()) &&
             Mathf.Approximately(data.generatedGravity, movement.gravity);
         if (restored)
             LoadRoomData(data);
         else
             GenerateLayoutFromSeed(data);
+
+        if (data.v15Layout != null)
+        {
+            activeV15 = data.v15Layout;
+            BuildV15Terrain(data);
+            CreateDoorsFromPlatforms();
+            if (LogRoomGeneration)
+                Debug.Log($"[V15 Main] seed={data.roomSeed} restored={restored} islands={activeV15.islands.Count} pads={activeV15.pads.Count} doors={activeV15.doorPads.Count} links={activeV15.routeCount} gravity={movement.gravity:F3}");
+            return V15Spawn(platforms[0]);
+        }
 
         if (LogRoomGeneration) LogGeneratedRoom(data, restored);
         DrawRoomBoundary();
@@ -364,6 +376,10 @@ public class RoomMaker : MonoBehaviour
         currentNode = data.node;
         CacheBaseMovementProfile();
         ResetLayoutState();
+        activeV15 = null;
+        data.v15Layout = null;
+        data.v15Requested = ShouldUseV15(currentNode);
+        if (data.v15Requested && TryGenerateV15(data)) return;
         RoomLayoutType layout;
         using (new GenerationSeed.Scope(
             GenerationSeed.Derive(data.roomSeed, GenerationSeed.Stream.Layout)))
@@ -2281,6 +2297,7 @@ public class RoomMaker : MonoBehaviour
 
     private void OnDestroy()
     {
+        ClearV15Terrain();
         ClearCampVisuals();
         if (structurePreview != null) Destroy(structurePreview.gameObject);
         foreach (Tile previewTile in structurePreviewTiles.Values)
@@ -2292,9 +2309,12 @@ public class RoomMaker : MonoBehaviour
 
     private void ClearPreviousRoom()
     {
+        ClearV15Terrain();
         ClearCampVisuals();
         if (structurePreview != null) structurePreview.ClearAllTiles();
         tilemap.ClearAllTiles();
+        var oldCollider = tilemap.GetComponent<TilemapCollider2D>();
+        if (oldCollider) oldCollider.ProcessTilemapChanges();
         foreach (GameObject door in spawnedDoors)
         {
             if (door == null) continue;
@@ -2473,10 +2493,10 @@ public class RoomMaker : MonoBehaviour
                 return;
             }
 
-            Vector3 point = tilemap.GetCellCenterWorld(
-                new Vector3Int(p.position.x, p.position.y + 1, 0));
-            GameObject doorObject = Instantiate(doorPrefab,
-                point + Vector3.up * 0.3f, Quaternion.identity);
+            Vector3 point = activeV15 != null
+                ? V15Surface(p) + Vector3.up * 1.4f
+                : tilemap.GetCellCenterWorld(new Vector3Int(p.position.x, p.position.y + 1, 0)) + Vector3.up * 0.3f;
+            GameObject doorObject = Instantiate(doorPrefab, point, Quaternion.identity);
             Door door = doorObject.GetComponent<Door>();
             if (door == null)
             {
@@ -2510,9 +2530,9 @@ public class RoomMaker : MonoBehaviour
                 platform.targetNode != previousRoom)
                 continue;
 
-            position = tilemap.GetCellCenterWorld(new Vector3Int(
-                platform.position.x, platform.position.y + 1, 0)) +
-                Vector3.up * 1.5f;
+            position = activeV15 != null ? V15Spawn(platform) :
+                tilemap.GetCellCenterWorld(new Vector3Int(
+                    platform.position.x, platform.position.y + 1, 0)) + Vector3.up * 1.5f;
             return true;
         }
 

@@ -46,6 +46,7 @@ public class RoomEnemySpawner : MonoBehaviour
     private readonly Dictionary<RoomMaker.Platform, EnemyFormation> formations =
         new Dictionary<RoomMaker.Platform, EnemyFormation>();
     private int nextFormationId;
+    private GameObject v15BattleRoot;
 
     [Header("생성된 적의 부모")]
     public Transform enemyContainer;
@@ -89,6 +90,12 @@ public class RoomEnemySpawner : MonoBehaviour
             tilemap == null || player == null)
         {
             Debug.LogWarning("적 생성에 필요한 정보가 없습니다.");
+            return;
+        }
+
+        if (roomMaker != null && roomMaker.ActiveV15 != null)
+        {
+            SpawnV15Enemies(player);
             return;
         }
 
@@ -317,6 +324,52 @@ public class RoomEnemySpawner : MonoBehaviour
 
     // Ignores collision only between spawned enemies. Player and Ground
     // physics contacts remain intact, so sword hits and fall damage work.
+    internal void TrackV15Enemy(EnemyController newcomer) => RegisterSpawnedEnemy(newcomer);
+
+    private void SpawnV15Enemies(Transform player)
+    {
+        var layout=roomMaker.ActiveV15;
+        var assets=roomMaker.V15Assets;
+        v15BattleRoot=new GameObject("V15 Island Encounters");
+        v15BattleRoot.transform.SetParent(enemyContainer!=null?enemyContainer:transform,true);
+        foreach(var piece in layout.islands)
+        {
+            var root=new GameObject("Island "+piece.slot.id+" Formation");
+            root.transform.SetParent(v15BattleRoot.transform,true);
+            root.transform.position=roomMaker.V15IslandOrigin(piece);
+            var battle=root.AddComponent<V141Battle>();
+            battle.player=player;
+            battle.island=piece.island;
+            battle.seed=piece.slot.seed;
+            battle.roster=assets.roster;
+            battle.pressurePrefab=assets.pressurePrefab;
+            battle.safeRise=Mathf.Min(3.5f,layout.jumpHeight*.75f);
+            for(int home=0;home<piece.island.groups.Count;home++)
+            {
+                var g=piece.island.groups[home];
+                for(int i=0;i<g.enemies.Length;i++)
+                {
+                    string role=g.enemies[i];
+                    if(string.IsNullOrEmpty(role)) continue;
+                    int index=Array.IndexOf(V141Battle.Types,role);
+                    if(index<0) throw new InvalidOperationException("Unknown V15 enemy "+role);
+                    float x=g.x+g.centers[i];
+                    Vector3 feet=root.transform.position+new Vector3(x,g.yQ*.25f,0);
+                    var obj=Instantiate(assets.roster[index],feet,Quaternion.identity,root.transform);
+                    var unit=V141Battle.Attach(obj,role);
+                    var collider=obj.GetComponentInChildren<Collider2D>();
+                    Physics2D.SyncTransforms();
+                    obj.transform.position+=Vector3.up*(feet.y-collider.bounds.min.y+.025f);
+                    battle.agents.Add(new V141Battle.Agent{unit=unit,home=home,role=role});
+                }
+            }
+            Physics2D.SyncTransforms();
+            // Register synchronously: MapManager checks the count in this
+            // same frame and must not incorrectly clear a populated room.
+            battle.InitializeRuntime(this);
+        }
+    }
+
     private void RegisterSpawnedEnemy(EnemyController newcomer)
     {
         if (newcomer == null)
@@ -363,6 +416,12 @@ public class RoomEnemySpawner : MonoBehaviour
 
         spawnedEnemies.Clear();
         formations.Clear();
+        if(v15BattleRoot)
+        {
+            v15BattleRoot.SetActive(false);
+            Destroy(v15BattleRoot);
+            v15BattleRoot=null;
+        }
     }
 
     // 살아 있는 적 수

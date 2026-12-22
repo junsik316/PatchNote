@@ -11,6 +11,8 @@ public sealed class V152Room
     public readonly List<Piece> pieces=new List<Piece>();
     public readonly List<Rect> steps=new List<Rect>();
     public readonly List<Vector2Int> links=new List<Vector2Int>();
+    public readonly List<int> doorSteps=new List<int>();
+    public int entryStep {get;private set;}
 
     readonly List<Rect> solids=new List<Rect>();
     readonly List<Rect> protectedFlight=new List<Rect>();
@@ -23,7 +25,7 @@ public sealed class V152Room
     const int Width=4;
     static Vector2 Top(Rect r)=>new Vector2(r.center.x,r.yMax);
 
-    public V152Room(MapTree.Node node,V14Island.Settings config,Shape mode,float share)
+    public V152Room(MapTree.Node node,V14Island.Settings config,Shape mode,float share,int requiredDoors=0)
     {
         s=config;
         shape=V15Room.Resolve(mode,node.roomSeed);
@@ -43,7 +45,7 @@ public sealed class V152Room
             rng=new System.Random(unchecked(node.roomSeed+attempt*7919));
             stripStarts.Clear();infill.Clear();fallbackCount=0;selectionRecoveryCount=0;
             reservations.Clear();steps.Clear();solids.Clear();links.Clear();
-            protectedFlight.Clear();connections.Clear();pieces.Clear();ports.Clear();
+            protectedFlight.Clear();connections.Clear();pieces.Clear();ports.Clear();doorSteps.Clear();
             try
             {
                 Layout(slots,islands,attempt);
@@ -53,6 +55,7 @@ public sealed class V152Room
                 foreach(var e in connections) if(e.fromSide!=e.toSide) Route(e);
                 if(steps.Count==0) Socket(0,1);
                 pieces.AddRange(reservations);
+                if(requiredDoors>0) ReserveDoorSteps(requiredDoors);
                 Validate();
                 return;
             }
@@ -769,6 +772,63 @@ public sealed class V152Room
         }
 
         return true;
+    }
+    // Doors use reachable, flat connector pads rather than carving a large
+    // island or moving a planned enemy. Add pads only when existing pads
+    // cannot host all the graph edges, keeping protected jumps intact.
+    bool DoorClear(Rect b)
+    {
+        var clear=Rect.MinMaxRect(b.center.x-1.6f,b.yMax+.01f,b.center.x+1.6f,b.yMax+3f);
+        foreach(var r in solids) if(clear.Overlaps(r)) return false;
+        foreach(var p in reservations) if(clear.Overlaps(p.bounds)) return false;
+        return true;
+    }
+
+    void ReserveDoorSteps(int count)
+    {
+        entryStep=steps.FindIndex(b=>b.width>=Width && DoorClear(b));
+        if(entryStep<0) throw new InvalidOperationException("No clear V15 entry pad");
+        var selected=new List<int>{entryStep};
+        while(doorSteps.Count<count)
+        {
+            int best=-1;
+            float score=-1;
+            for(int i=0;i<steps.Count;i++)
+            {
+                if(selected.Contains(i) || steps[i].width<Width || !DoorClear(steps[i])) continue;
+                float distance=float.MaxValue;
+                foreach(int j in selected) distance=Mathf.Min(distance,Vector2.Distance(Top(steps[i]),Top(steps[j])));
+                if(distance>score){score=distance;best=i;}
+            }
+            if(best<0)
+            {
+                // Single-island rooms may only have a socket. Extend from
+                // an already verified pad using the same arc validator.
+                int parents=steps.Count;
+                for(int i=0;i<parents && best<0;i++)
+                for(int dx=6;dx<=span && best<0;dx++)
+                for(int side=-1;side<=1 && best<0;side+=2)
+                for(int dy=0;dy<=Mathf.FloorToInt(rise*4) && best<0;dy++)
+                {
+                    Vector2 point=Top(steps[i])+new Vector2(side*dx,dy*.25f);
+                    Rect b=Block(point);
+                    if(!DoorClear(b) || !CanAdd(point,i)) continue;
+                    int oldSolids=solids.Count,oldFlights=protectedFlight.Count,oldLinks=links.Count;
+                    try {best=Add(point,i);}
+                    catch(InvalidOperationException)
+                    {
+                        if(steps.Count>parents) steps.RemoveAt(steps.Count-1);
+                        if(stripStarts.Count>parents) stripStarts.RemoveAt(stripStarts.Count-1);
+                        solids.RemoveRange(oldSolids,solids.Count-oldSolids);
+                        protectedFlight.RemoveRange(oldFlights,protectedFlight.Count-oldFlights);
+                        links.RemoveRange(oldLinks,links.Count-oldLinks);
+                    }
+                }
+            }
+            if(best<0) throw new InvalidOperationException("Insufficient accessible V15 door pads");
+            selected.Add(best);
+            doorSteps.Add(best);
+        }
     }
     public void Validate()
     {

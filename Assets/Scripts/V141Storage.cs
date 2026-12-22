@@ -11,21 +11,31 @@ public class V141Storage : MonoBehaviour
     public bool chest;
     public string key;
     public Transform hero;
+    public RoomData roomData;
+    public int rewardId;
+    bool Used()=>roomData!=null?roomData.collectedRewardIds.Contains(rewardId):used.Contains(key);
+    bool Collect()
+    {
+        if(roomData==null) return used.Add(key);
+        if(Used()) return false;
+        roomData.collectedRewardIds.Add(rewardId);
+        return true;
+    }
     EnemyLife life;
     void Start()
     {
         life=GetComponent<EnemyLife>();
-        if(used.Contains(key)) gameObject.SetActive(false);
+        if(Used()) gameObject.SetActive(false);
     }
     void Update()
     {
         if(!chest || !hero || Vector2.Distance(hero.position,transform.position)>2 ||
-            Keyboard.current==null || !Keyboard.current.fKey.wasPressedThisFrame || !used.Add(key)) return;
+            Keyboard.current==null || !Keyboard.current.fKey.wasPressedThisFrame || !Collect()) return;
         hero.GetComponentInChildren<IDamagable>()?.Heal(15);
         gameObject.SetActive(false);
     }
     void OnDisable()
     {
-        if(life && life.IsDead) used.Add(key);
+        if(life && life.IsDead) Collect();
     }
 }

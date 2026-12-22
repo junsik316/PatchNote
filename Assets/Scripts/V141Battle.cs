@@ -34,7 +34,20 @@ public partial class V141Battle : MonoBehaviour
     Rigidbody2D playerRb;
     Vector2 forecastFeet;
     Vector3 respawnPosition;
-    Bounds PlayerBounds=>playerBody?playerBody.bounds:new Bounds(player.position,Vector3.one);
+    // Formation math stays island-local, while physics and projectiles
+    // remain in world space. The single-island preview uses the same path.
+    Vector2 Offset=>transform.position;
+    Bounds LocalBounds(Bounds body){body.center-=transform.position;return body;}
+    Bounds WorldPlayerBounds=>playerBody?playerBody.bounds:new Bounds(player.position,Vector3.one);
+    Bounds PlayerBounds=>LocalBounds(WorldPlayerBounds);
+    Vector2 LocalPlayer=>(Vector2)player.position-Offset;
+    RoomEnemySpawner runtimeSpawner;
+    bool initialized;
+    public void InitializeRuntime(RoomEnemySpawner spawner)
+    {
+        runtimeSpawner=spawner;
+        InitializeBattle();
+    }
     public static float NextDwell(float elapsed,bool inside,float dt,float required)
         =>inside?Mathf.Min(Mathf.Max(0,required),elapsed+Mathf.Max(0,dt)):0f;
     public static Vector2 EngagementDistances(float range,float startFraction,float minFraction,float goalFraction,
@@ -59,13 +72,13 @@ public partial class V141Battle : MonoBehaviour
         foreach(var g in island.groups)
         {
             Gizmos.color=g.upper?Color.cyan:Color.yellow;
-            foreach(var x in g.centers) Gizmos.DrawWireSphere(new Vector3(g.x+x,g.yQ*.25f,0),.12f);
+            foreach(var x in g.centers) Gizmos.DrawWireSphere(transform.position+new Vector3(g.x+x,g.yQ*.25f,0),.12f);
         }
         if(!Application.isPlaying) return;
         foreach(var a in agents) if(a.unit)
         {
             Gizmos.color=a.selected?Color.green:Color.gray;
-            Gizmos.DrawLine(a.unit.transform.position,new Vector3(a.target,a.Y,0));
+            Gizmos.DrawLine(a.unit.transform.position,transform.position+new Vector3(a.target,a.Y,0));
         }
     }
     public static int Capacity(int participants)=>(participants+1)/2;
@@ -131,8 +144,8 @@ public partial class V141Battle : MonoBehaviour
         {
             opportunityUntil=0;opportunityAttack=true;permit=false;state="Opportunity";
         }
-        internal float X=>unit.FormationBody.center.x;
-        internal float Y=>unit.FormationBody.min.y;
+        internal float X=>unit.FormationBody.center.x-owner.Offset.x;
+        internal float Y=>unit.FormationBody.min.y-owner.Offset.y;
         internal V142Elite elite, summoner;
         internal float boostEnd, guardEnd, shieldEnd, shield;
         public bool Protected => Time.time < guardEnd;
@@ -233,14 +246,17 @@ public partial class V141Battle : MonoBehaviour
             unit.rb.linearVelocity=new Vector2(vx,unit.rb.linearVelocity.y);
             var t=unit.transform;
             var scale=t.localScale;
-            scale.x=Mathf.Abs(scale.x)*Mathf.Sign(alert?owner.player.position.x-X:delta);
+            scale.x=Mathf.Abs(scale.x)*Mathf.Sign(alert?owner.LocalPlayer.x-X:delta);
             t.localScale=scale;
         }
     }
 
     float[] floor;
-    void Start()
+    void Start()=>InitializeBattle();
+    void InitializeBattle()
     {
+        if(initialized || !player || island==null) return;
+        initialized=true;
         respawnPosition=player.position;
         playerRb=player.GetComponent<Rigidbody2D>();
         playerBody=player.GetComponent<Collider2D>();
@@ -271,7 +287,8 @@ public partial class V141Battle : MonoBehaviour
         a.unit.v141=a;
         a.hp=a.unit.GetComponent<EnemyLife>();
         if(!a.hp) a.hp=a.unit.gameObject.AddComponent<EnemyLife>();
-        a.hp.Initialize(null,a.unit,a.unit.HealthMultiplier);
+        a.hp.Initialize(runtimeSpawner,a.unit,a.unit.HealthMultiplier);
+        if(runtimeSpawner) runtimeSpawner.TrackV15Enemy(a.unit);
         var c=a.unit.GetComponent<Collider2D>();
         foreach(var other in player.GetComponentsInChildren<Collider2D>()) Physics2D.IgnoreCollision(c,other);
         foreach(var other in agents) if(other.unit) Physics2D.IgnoreCollision(c,other.unit.GetComponent<Collider2D>());
@@ -324,7 +341,8 @@ public partial class V141Battle : MonoBehaviour
     void FixedUpdate()
     {
         if(!player) return;
-        if(player.position.y<deathY)
+        if(!initialized) return;
+        if(!runtimeSpawner && LocalPlayer.y<deathY)
         {
             player.position=respawnPosition;
             player.GetComponent<Rigidbody2D>().linearVelocity=Vector2.zero;
@@ -392,7 +410,7 @@ public partial class V141Battle : MonoBehaviour
             if(a.DamageScale>1) a.label.text+=" +30%";
             if(a.shieldEnd>now && a.shield>0) a.label.text+=" Shield";
             a.label.color=a.timeout>0?Color.cyan:active?new Color(1f,.65f,.25f):Color.white;
-            a.label.transform.position=new Vector3(a.X,a.unit.FormationBody.max.y+1.1f,-2);
+            a.label.transform.position=new Vector3(a.unit.FormationBody.center.x,a.unit.FormationBody.max.y+1.1f,-2);
             bool broke=a.unit.IsPoiseStunned && !a.broken;
             a.broken=a.unit.IsPoiseStunned;
             if(a.selected && !a.retiring && (broke || a.held && !a.unit.V141Engaged && a.Weak)) Swap(a);
@@ -403,7 +421,7 @@ public partial class V141Battle : MonoBehaviour
                 a.pressurePlaced=false;
                 a.timeout=0;
                 a.until=now+retreatTime;
-                a.Aim(a.X+(a.X<player.position.x?-1:1)*spacing*2);
+                a.Aim(a.X+(a.X<LocalPlayer.x?-1:1)*spacing*2);
                 a.state="Retreat";
                 next=0;
             }
@@ -460,7 +478,7 @@ public partial class V141Battle : MonoBehaviour
         float drop=FallDistance(playerRb.linearVelocity.y,Physics2D.gravity.y*playerRb.gravityScale,fallPredictionSeconds);
         if(drop<=.01f) return feet;
         float nearest=drop+1;
-        foreach(var hit in Physics2D.BoxCastAll(body.center,body.size,0,Vector2.down,drop))
+        foreach(var hit in Physics2D.BoxCastAll(WorldPlayerBounds.center,body.size,0,Vector2.down,drop))
             if(hit.collider && !hit.collider.isTrigger && hit.collider.CompareTag("Ground") &&
                 hit.normal.y>.5f && hit.distance<nearest) nearest=hit.distance;
         return nearest<=drop?feet+Vector2.down*nearest:feet;
@@ -511,7 +529,7 @@ public partial class V141Battle : MonoBehaviour
     float SafeWalkTarget(Agent a,float desired)
     {
         if(!a.alert || a.unit.V141Engaged || a.unit.IsPoiseStunned) return desired;
-        Bounds hero=PlayerBounds,body=a.unit.FormationBody;
+        Bounds hero=PlayerBounds,body=LocalBounds(a.unit.FormationBody);
         if(!SameHeight(body,hero)) return desired;
         float px=hero.center.x,dx=a.X-px;
         Vector2 distances=Distances(a);
@@ -700,7 +718,7 @@ public partial class V141Battle : MonoBehaviour
         {
             if(!a.alert || a.Pool!=0 || a.selected || locked.Contains(a)) continue;
             if(a.pressurePlaced && now<a.pressureNext && ValidPosition(a,a.target) &&
-                Available(a,PositionAt(a,a.target),occupied,pressureSpacing) && Mathf.Abs(a.target-player.position.x)>=Distances(a).x)
+                Available(a,PositionAt(a,a.target),occupied,pressureSpacing) && Mathf.Abs(a.target-LocalPlayer.x)>=Distances(a).x)
             {
                 locked.Add(a);
                 a.side=a.target<px?-1:1;counts[a.side<0?0:1]++;
@@ -727,7 +745,7 @@ public partial class V141Battle : MonoBehaviour
                     float d=Mathf.Abs(x-px);
                     if(d<Mathf.Max(spacing,Distances(a).y)) continue;
                     float cost=counts[i]*30f+Mathf.Abs(d-PressureRange*.75f)*2f+
-                        Mathf.Abs(a.X-x)*.35f+Mathf.Abs(point.y-player.position.y)*.3f+
+                        Mathf.Abs(a.X-x)*.35f+Mathf.Abs(point.y-LocalPlayer.y)*.3f+
                         (a.pressurePlaced?Mathf.Abs(a.target-x)*.45f:0);
                     if(cost<best){best=cost;goal=x;found=true;}
                 }

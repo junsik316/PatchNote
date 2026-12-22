@@ -56,7 +56,14 @@ public sealed class FallDamage2D : MonoBehaviour
         if (!landedOnTop)
             return;
 
-        float damage = (lastDownwardSpeed - safeLandingSpeed) *
+        ApplyFallImpact(lastDownwardSpeed);
+    }
+
+    // Also used by V15 recovery when there is no physical floor to land on.
+    public void ApplyFallImpact(float downwardSpeed)
+    {
+        if (Time.time < nextImpactTime || downwardSpeed <= safeLandingSpeed) return;
+        float damage = (downwardSpeed - safeLandingSpeed) *
             damagePerExcessSpeed;
         if (damage <= 0f)
             return;

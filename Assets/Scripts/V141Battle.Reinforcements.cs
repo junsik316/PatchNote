@@ -55,7 +55,7 @@ public partial class V141Battle
             for(int k=0;k<g.width;k++)
             {
                 int j=(start+k)%g.width;
-                var feet=new Vector2(g.x+j+.5f,g.surface[j]*.25f);
+                var feet=(Vector2)transform.position+new Vector2(g.x+j+.5f,g.surface[j]*.25f);
                 if(Vector2.Distance(feet,player.position)<1.5f) continue;
                 var prefab=roster[type];
                 var box=prefab.GetComponent<BoxCollider2D>();

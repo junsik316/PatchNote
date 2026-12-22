@@ -102,7 +102,7 @@ public sealed class V142Elite : EnemyController
         if(v141.Distance>attackRange*(Role=="Commander"?AttackStartFraction:1f))
         {
             v141.state="Chase";
-            v141.Aim(player.position.x);
+            v141.Aim(player.position.x-Battle.transform.position.x);
             v141.Walk();
             return;
         }

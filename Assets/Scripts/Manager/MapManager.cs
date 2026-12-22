@@ -288,10 +288,11 @@ public class MapManager : MonoBehaviour
 
     private void SpawnCurrentRoomEnemies()
     {
+        Playercontroller player = GetRegisteredPlayer();
+        if (roomMaker != null) roomMaker.BindV15Player(player);
         if (isStageCleared)
             return;
 
-        Playercontroller player = GetRegisteredPlayer();
         if (enemySpawner == null || player == null)
         {
             Debug.LogWarning("적 생성에 필요한 참조가 없습니다.", this);
@@ -376,6 +377,7 @@ public class MapManager : MonoBehaviour
     private void Update()
     {
         if (GameManager.Instance != null && GameManager.Instance.IsGameOver) return;
+        if (!isTransitioning && roomMaker != null) roomMaker.RecoverV15Player(GetRegisteredPlayer());
         if (Input.GetKeyDown(KeyCode.C) && isStageChecking && !isStageCleared)
         {
             if (enemySpawner != null)

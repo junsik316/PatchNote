@@ -16,6 +16,8 @@ public class RoomData
     // Cached layout for fast re-entry. The seed permits deterministic rebuilding.
     public Vector2Int roomSize;
     public float generatedGravity;
+    public bool v15Requested;
+    public V15RoomLayout v15Layout;
 
     // Solid floor row after room compaction. Defaults to 0 for old rooms.
     public int floorTileY;
