@@ -29,6 +29,11 @@ public partial class V141Battle : MonoBehaviour
     [Range(0f,1f)] public float formationMinFraction=.15f, formationGoalFraction=.60f;
     [Min(.1f)] public float opportunitySeconds=1f, fallPredictionSeconds=1f;
     [Min(0f)] public float opportunityRearmDelay=.15f;
+    [Header("Melee approach")]
+    [Min(1f)] public float chaserRush=2.2f, guardianRush=1.6f, armoredRush=2f;
+    [Min(.1f)] public float approachTimeout=1.25f;
+    [Min(0f)] public float meleeStartGap=.25f;
+    float nextMeleeStart;
     public V144Rock pressurePrefab;
     Collider2D playerBody;
     Rigidbody2D playerRb;
@@ -105,6 +110,13 @@ public partial class V141Battle : MonoBehaviour
         internal int side,rank;
         internal float pressureNext,exchangeUntil,dwell;
         internal bool retiring,tokenOwner,promoted;
+        internal float approachGoal, bestGap, progressUntil, retryAt;
+        internal bool StartMelee()
+        {
+            if(Time.time<owner.nextMeleeStart) return false;
+            owner.nextMeleeStart=Time.time+owner.meleeStartGap;
+            return true;
+        }
         internal Agent donor;
         internal bool pressurePlaced,pressureRole;
         internal bool slotValid,opportunitySpent,opportunityAttack;
@@ -124,14 +136,15 @@ public partial class V141Battle : MonoBehaviour
         }
         internal bool TickOpportunity()
         {
-            if(Pool!=0 || !alert || !selected || retiring || promoted ||
+            if(Pool!=0 || !alert || tokenOwner || retiring || promoted ||
+                (selected && !FormationComplete && !OpportunityPending) ||
                 until>Time.time || unit.IsPoiseStunned || !unit.V141OpportunityReady)
             {
                 opportunityUntil=0;return false;
             }
             if(!OpportunityPending)
             {
-                if(opportunitySpent || FormationComplete || permit || !unit.V141InFullAttackArea ||
+                if(opportunitySpent || permit || !unit.V141InFullAttackArea ||
                     !owner.TryIntercept(this,out intercept)) return false;
                 opportunitySpent=true;
                 opportunityUntil=Time.time+Mathf.Max(.1f,owner.opportunitySeconds);
@@ -201,13 +214,19 @@ public partial class V141Battle : MonoBehaviour
             return true;
         }
 
-        public void Walk()=>Walk(target);
+        public void Walk()=>Walk(tokenOwner && !retiring && until<=Time.time ? approachGoal : target);
         internal void Walk(float destination)
         {
             float walkTarget=owner.SafeWalkTarget(this,destination);
             float delta=walkTarget-X;
             float factor=!alert && patrol?.5f : until>Time.time?owner.retreatMultiplier :
                 state=="Gather" || state=="Position" || state=="Hop" || state=="Intercept"?owner.gatherMultiplier:1f;
+            if(tokenOwner && !retiring && until<=Time.time && !unit.V141Engaged)
+            {
+                float max=role=="Armored"?owner.armoredRush:role=="Guardian"?owner.guardianRush:owner.chaserRush;
+                float t=Mathf.InverseLerp(.75f*Mathf.Max(.01f,unit.detectionRange),0f,Distance);
+                factor=delta*(owner.PlayerBounds.center.x-X)>0f ? Mathf.Lerp(1f,max,t) : 1f;
+            }
             float speed=unit.moveSpeed*factor;
             float vx=Mathf.Clamp(delta/Time.fixedDeltaTime,-speed,speed);
             vx=owner.LimitAllyApproach(this,vx,walkTarget);
@@ -350,13 +369,13 @@ public partial class V141Battle : MonoBehaviour
         }
         float now=Time.time;
         forecastFeet=PredictFallFeet();
-        agents.RemoveAll(a=>{if(a.unit && a.hp && !a.hp.IsDead) return false; if(a.label) Destroy(a.label.gameObject);return true;});
+        agents.RemoveAll(a=>{if(a.unit && a.hp && !a.hp.IsDead) return false; if(a.selected) next=0; if(a.label) Destroy(a.label.gameObject);return true;});
         var queue=new Queue<Agent>();
         var detected=new HashSet<Agent>();
         foreach(var a in agents)
         {
             a.permit=false;
-            if(!a.unit.V141Engaged) {a.freeAttack=false;a.opportunityAttack=false;if(!a.retiring) a.tokenOwner=false;}
+            if(!a.unit.V141Engaged) {a.freeAttack=false;a.opportunityAttack=false;if(a.held || a.retiring || a.unit.IsPoiseStunned || a.until>now) a.tokenOwner=false;}
             if(a.Pool==0 && a.opportunitySpent)
             {
                 bool inside=a.unit.V141InFullAttackArea;
@@ -367,7 +386,7 @@ public partial class V141Battle : MonoBehaviour
             }
             if(a.Distance<=(a.alert?a.unit.loseRange:a.unit.detectionRange))
             { queue.Enqueue(a);detected.Add(a); }
-            if(a.Y < deathY){Destroy(a.label.gameObject);a.hp.Die();}
+            if(a.Y < deathY){next=0;Destroy(a.label.gameObject);a.hp.Die();}
         }
         agents.RemoveAll(a=>!a.unit || !a.hp || a.hp.IsDead);
         while(queue.Count>0)
@@ -452,7 +471,7 @@ public partial class V141Battle : MonoBehaviour
         }
         if(best!=null)
         {
-            best.selected=true;best.side=old.side;best.rank=old.rank;
+            best.ClearOpportunity();best.selected=true;best.side=old.side;best.rank=old.rank;
             best.Aim(old.target);best.formationGoal=old.formationGoal;best.slotValid=old.slotValid;
             best.reserved=Time.time+reservationTime;best.pressurePlaced=false;best.pressureRole=false;best.dwell=0;
         }
@@ -641,11 +660,11 @@ public partial class V141Battle : MonoBehaviour
         foreach(var a in agents)
         {
             if(!a.alert || a.elite) continue;
-            if(a.retiring || a.unit.V141Engaged || a.OpportunityPending || a.until>now || a.timeout>0 || a.unit.IsPoiseStunned ||
+            if(a.retiring || a.tokenOwner || a.unit.V141Engaged || a.OpportunityPending || a.until>now || a.timeout>0 || a.unit.IsPoiseStunned ||
                 (a.selected && (a.reserved>now || a.promoted && (a.exchangeUntil>now || a.donor!=null))))
             {
                 locked.Add(a);
-                float x=a.unit.V141Engaged || a.unit.IsPoiseStunned?a.X:a.OpportunityPending?a.intercept:a.target;
+                float x=a.unit.V141Engaged || a.unit.IsPoiseStunned?a.X:a.OpportunityPending?a.intercept:a.tokenOwner?a.approachGoal:a.target;
                 Occupy(a,x,occupied);
                 if(a.selected && !a.retiring && a.slotValid && Mathf.Abs(x-a.formationGoal)>.1f)
                     Occupy(a,a.formationGoal,occupied);
@@ -845,7 +864,7 @@ public partial class V141Battle : MonoBehaviour
                 if(score>best){best=score;donor=a;}
             }
             if(donor==null) continue;
-            donor.retiring=true;donor.permit=false;donor.state="Yield";
+            incoming.ClearOpportunity();donor.retiring=true;donor.permit=false;donor.state="Yield";
             incoming.selected=true;incoming.promoted=true;incoming.pressurePlaced=false;incoming.pressureRole=false;incoming.dwell=0;
             incoming.exchangeUntil=now+exchangeLock;incoming.reserved=0;
             incoming.side=donor.side;incoming.rank=donor.rank;incoming.Aim(incoming.X);incoming.slotValid=false;incoming.formationGoal=donor.formationGoal;
@@ -858,40 +877,84 @@ public partial class V141Battle : MonoBehaviour
     float Score(Agent a)=> (a.unit.V141Engaged && a.selected?200:0)+(a.reserved>Time.time?100:0)+(a.selected? 10f:0)+
         a.Priority/(1+a.Distance/10);
 
+    // Reserve the approach separately from permission to begin a swing.
+    bool PrepareApproach(Agent a,float now)
+    {
+        if(a.retryAt>now || a.unit.IsPoiseStunned || a.OpportunityPending || a.opportunityAttack ||
+           !(a.unit.V141OpportunityReady || (a.tokenOwner && a.timeout>0))) return false;
+        float px=PlayerBounds.center.x;
+        float gap=Mathf.Abs(a.X-px);
+        if(!a.tokenOwner || a.unit.V141Ready || gap<a.bestGap-.1f)
+        {
+            a.bestGap=gap;
+            a.progressUntil=now+approachTimeout;
+        }
+        else if(now>=a.progressUntil)
+        {
+            a.retryAt=now+Mathf.Max(.25f,refresh);
+            next=0;
+            return false;
+        }
+        a.approachGoal=a.X;
+        if(a.unit.V141Ready) return true;
+        float ideal=px+(a.X<px?-1f:1f)*Distances(a).y;
+        if(ValidPosition(a,ideal)) a.approachGoal=ideal;
+        else if(ValidPosition(a,a.target) && Mathf.Abs(a.target-px)<gap) a.approachGoal=a.target;
+        else if(a.timeout<=0) return false;
+        return true;
+    }
+
     void Grant(int pool)
     {
         int count=0,used=0;
-        foreach(var member in agents)
-        {
-            if(member.Pool!=pool || member.retiring) continue;
-            if(member.unit.V141Engaged && !member.freeAttack && !member.opportunityAttack) used++;
-            if(member.alert && member.until<=Time.time && (pool!=0 || member.selected)) count++;
-        }
+        float now=Time.time;
         var ready=new List<Agent>();
         foreach(var a in agents)
         {
-            if(a.Pool!=pool) continue;
-            if(!a.alert || a.retiring || a.until>Time.time || a.OpportunityPending || a.opportunityAttack) continue;
+            if(a.Pool!=pool || a.retiring) continue;
+            bool engaged=a.unit.V141Engaged;
+            if(engaged && !a.freeAttack && !a.opportunityAttack) used++;
+            if(!a.alert || a.until>now)
+            {
+                a.tokenOwner=false;
+                continue;
+            }
             if(pool==0 && !a.selected)
             {
-                if(a.unit.PressureReady)
-                    { a.permit=true; a.freeAttack=true; }
+                a.tokenOwner=false;
+                // Give a close pass priority over starting a new rock throw.
+                if(!a.OpportunityPending && !a.opportunityAttack && a.unit.PressureReady &&
+                   (a.opportunitySpent || !a.unit.V141InFullAttackArea || !TryIntercept(a,out _)))
+                { a.permit=true; a.freeAttack=true; }
                 continue;
             }
-            if(a.reserved>Time.time && !a.promoted)
+            count++;
+            if(engaged) continue;
+            if(pool==0)
             {
-                if(a.FormationComplete && a.unit.V141Ready) ready.Add(a);
-                continue;
+                if(!PrepareApproach(a,now))
+                {
+                    if(a.tokenOwner) next=0;
+                    a.tokenOwner=false;
+                    continue;
+                }
             }
-            if(!a.unit.V141Ready || (pool==0 && !a.promoted && !a.FormationComplete)) continue;
+            else if(!a.unit.V141Ready) continue;
             a.wait+=Time.fixedDeltaTime;
             ready.Add(a);
         }
-        ready.Sort((a,b)=>((b.promoted?100:0)+(b.reserved>Time.time?10:0)+b.Priority+b.wait*.15f).CompareTo((a.promoted?100:0)+(a.reserved>Time.time?10:0)+a.Priority+a.wait*.15f));
+        float Weight(Agent a)=>(a.promoted?100f:0f)+(a.tokenOwner?50f:0f)+
+            (a.reserved>now?10f:0f)+a.Priority+a.wait*.15f;
+        ready.Sort((a,b)=>Weight(b).CompareTo(Weight(a)));
+        int capacity=Capacity(count);
         foreach(var a in ready)
         {
-            if(used>=Capacity(count)) break;
-            a.permit=true;a.wait=0;a.reserved=0;used++;if(pool==0) a.tokenOwner=true;
+            if(used>=capacity){a.tokenOwner=false;continue;}
+            used++;
+            a.wait=0;a.reserved=0;
+            a.tokenOwner=pool==0;
+            a.permit=a.unit.V141Ready;
+            if(a.tokenOwner) a.state=a.permit?"Strike":"Rush";
         }
     }
 }

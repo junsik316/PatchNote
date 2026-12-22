@@ -599,6 +599,7 @@ public class EnemyController : MonoBehaviour
             {
                 if (V141Ready && v141.AtIntercept)
                 {
+                    if (!v141.StartMelee()) { StopMoving(); return; }
                     v141.BeginOpportunityAttack();
                     SetState(EnemyState.Attack);
                     StopMoving();
@@ -615,7 +616,8 @@ public class EnemyController : MonoBehaviour
             {
                 SetState(EnemyState.Attack);
                 StopMoving();
-                if(v141.freeAttack) BeginPressure(); else TryAttack();
+                if (v141.freeAttack) BeginPressure();
+                else if (!v141.tokenOwner || v141.StartMelee()) TryAttack();
                 v141.permit=false;
                 return;
             }
