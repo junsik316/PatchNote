@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-// Starting weapon. Click to swing toward the last horizontal movement input.
+// Starting weapon. Click to swing toward the cursor.
 // Selection and reward attacks live in SwordAttack.Rewards.cs.
 [RequireComponent(typeof(PlayerInput), typeof(Collider2D))]
 public sealed partial class SwordAttack : MonoBehaviour
@@ -145,24 +145,32 @@ public sealed partial class SwordAttack : MonoBehaviour
         Swing();
     }
 
-    private Rect GetHitBox()
+    private Vector2 SwordAim()
+    {
+        if (!Application.isPlaying || Mouse.current == null) return Vector2.right * facing;
+        Camera cam = GetComponentInChildren<Camera>();
+        return GetBowAim(Mouse.current, cam && cam.isActiveAndEnabled ? cam : Camera.main);
+    }
+
+    private static float SwordAngle(Vector2 axis) => Mathf.Atan2(axis.y, axis.x) * Mathf.Rad2Deg;
+
+    private Rect GetHitBox(Vector2 axis)
     {
         Bounds bounds = bodyCollider.bounds;
         float width = reach + bodyOverlap;
         float height = hitboxHeight * swordVerticalReachMultiplier;
-        float centerX = bounds.center.x +
-            facing * (bounds.extents.x - bodyOverlap + width * 0.5f);
-        return new Rect(
-            centerX - width * 0.5f,
-            bounds.center.y - height * 0.5f,
-            width, height);
+        Vector2 center = (Vector2)bounds.center + axis * (bounds.extents.x - bodyOverlap + width * .5f);
+        Vector2 size = new Vector2(width, height);
+        return new Rect(center - size * .5f, size);
     }
 
     private void Swing()
     {
         hitThisSwing.Clear();
         bool parryUsed=false;
-        Rect box = GetHitBox();
+        Vector2 axis = SwordAim();
+        float angle = SwordAngle(axis);
+        Rect box = GetHitBox(axis);
         Vector2 center = box.center;
         Vector2 size = box.size;
 
@@ -174,9 +182,9 @@ public sealed partial class SwordAttack : MonoBehaviour
 
         // Only actual enemies are valid: other colliders and the player
         // cannot be damaged by the starting sword.
-        Collider2D[] overlaps = Physics2D.OverlapBoxAll(center, size, 0f);
+        Collider2D[] overlaps = Physics2D.OverlapBoxAll(center, size, angle);
         Vector2 origin=bodyCollider.bounds.center;
-        V144Rock.BreakBox(origin,center,size);
+        V144Rock.BreakBox(origin,center,size,angle);
         System.Array.Sort(overlaps,(a,b)=>HitDistance(a,origin).CompareTo(HitDistance(b,origin)));
         foreach (Collider2D target in overlaps)
         {
@@ -199,7 +207,7 @@ public sealed partial class SwordAttack : MonoBehaviour
             if (!enemy.IsDead && attackPower > 0f)
             {
                 if (controller != null)
-                    controller.ReceiveKnockback(facing,
+                    controller.ReceiveKnockback(Mathf.Abs(axis.x) < .001f ? Mathf.Sign(target.bounds.center.x - origin.x) : Mathf.Sign(axis.x),
                         knockbackSpeed, knockbackLift, staggerDuration, impact);
             }
         }
@@ -208,7 +216,7 @@ public sealed partial class SwordAttack : MonoBehaviour
         {
             if (slashRoutine != null)
                 StopCoroutine(slashRoutine);
-            slashRoutine = StartCoroutine(AnimateSlash());
+            slashRoutine = StartCoroutine(AnimateSlash(axis));
         }
     }
 
@@ -261,7 +269,7 @@ public sealed partial class SwordAttack : MonoBehaviour
         }
     }
 
-    private IEnumerator AnimateSlash()
+    private IEnumerator AnimateSlash(Vector2 axis)
     {
         slashLine.enabled = true;
         float elapsed = 0f;
@@ -270,7 +278,7 @@ public sealed partial class SwordAttack : MonoBehaviour
         while (elapsed < duration)
         {
             float progress = Mathf.Clamp01(elapsed / duration);
-            RenderSlash(progress);
+            RenderSlash(progress, axis);
             elapsed += Time.deltaTime;
             yield return null;
         }
@@ -279,10 +287,10 @@ public sealed partial class SwordAttack : MonoBehaviour
         slashRoutine = null;
     }
 
-    private void RenderSlash(float progress)
+    private void RenderSlash(float progress, Vector2 axis)
     {
-        Vector2 origin = bodyCollider.bounds.center +
-            new Vector3(facing * 0.15f, 0f);
+        Vector2 origin = (Vector2)bodyCollider.bounds.center + axis * .15f;
+        Vector2 across = Vector2.Perpendicular(axis) * (axis.x < 0f ? -1f : 1f);
         float leadingAngle = Mathf.Lerp(-75f, 75f, progress);
         float trailingAngle = leadingAngle - 40f;
         const int points = 8;
@@ -292,7 +300,7 @@ public sealed partial class SwordAttack : MonoBehaviour
             float angle = Mathf.Lerp(
                 trailingAngle, leadingAngle, i / (float)(points - 1));
             float radians = angle * Mathf.Deg2Rad;
-            Vector2 point = origin + new Vector2(slashRadius * facing * Mathf.Cos(radians),
+            Vector2 point = origin + axis * (slashRadius * Mathf.Cos(radians)) + across * (
                     Mathf.Max(slashRadius, hitboxHeight * swordVerticalReachMultiplier * 0.5f) * Mathf.Sin(radians));
             slashLine.SetPosition(i, point);
         }
@@ -333,8 +341,12 @@ public sealed partial class SwordAttack : MonoBehaviour
         if (bodyCollider == null)
             bodyCollider = body;
 
-        Rect rectangle = GetHitBox();
+        Vector2 axis = SwordAim();
+        Rect rectangle = GetHitBox(axis);
+        Matrix4x4 previous = Gizmos.matrix;
+        Gizmos.matrix = Matrix4x4.TRS(rectangle.center, Quaternion.Euler(0, 0, SwordAngle(axis)), Vector3.one);
         Gizmos.color = new Color(0.4f, 0.9f, 1f, 0.9f);
-        Gizmos.DrawWireCube(rectangle.center, rectangle.size);
+        Gizmos.DrawWireCube(Vector3.zero, rectangle.size);
+        Gizmos.matrix = previous;
     }
 }

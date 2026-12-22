@@ -94,7 +94,8 @@ public sealed partial class SwordAttack
     private System.Collections.IEnumerator FlySwordWave()
     {
         Vector2 pos = bodyCollider.bounds.center;
-        Vector2 axis = Vector2.right * facing;
+        Vector2 axis = SwordAim();
+        float angle = SwordAngle(axis);
         float remaining = swordWaveRange;
         var waveHits = new HashSet<EnemyLife>();
         if (slashMaterial != null && swordWaveVisual == null)
@@ -116,7 +117,7 @@ public sealed partial class SwordAttack
                     !wall.collider.CompareTag("Ground")) continue;
                 terrainDistance = Mathf.Min(terrainDistance, wall.distance);
             }
-            var hits = Physics2D.BoxCastAll(pos, new Vector2(.3f, 1.25f), 0f, axis,
+            var hits = Physics2D.BoxCastAll(pos, new Vector2(.3f, 1.25f), angle, axis,
                 Mathf.Min(step, terrainDistance));
             System.Array.Sort(hits, (a,b) => a.distance.CompareTo(b.distance));
             bool stopped = terrainDistance <= step;
@@ -146,9 +147,9 @@ public sealed partial class SwordAttack
     {
         if (swordWaveVisual == null) return;
         swordWaveVisual.enabled = true;
-        swordWaveVisual.SetPosition(0, pos + Vector2.up * .65f - axis * .25f);
+        swordWaveVisual.SetPosition(0, pos + Vector2.Perpendicular(axis) * .65f - axis * .25f);
         swordWaveVisual.SetPosition(1, pos + axis * .15f);
-        swordWaveVisual.SetPosition(2, pos - Vector2.up * .65f - axis * .25f);
+        swordWaveVisual.SetPosition(2, pos - Vector2.Perpendicular(axis) * .65f - axis * .25f);
     }
 
     private void StopSwordWave()

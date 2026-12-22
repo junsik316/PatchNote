@@ -116,13 +116,14 @@ public sealed class V144Rock : MonoBehaviour
         return outside.sqrMagnitude<=radius*radius;
     }
     // Same box and terrain visibility as the normal melee strike. No early exit.
-    public static int BreakBox(Vector2 origin,Vector2 center,Vector2 size)
+    public static int BreakBox(Vector2 origin,Vector2 center,Vector2 size,float angle=0f)
     {
+        Quaternion inverse = Quaternion.Euler(0f,0f,-angle);
         int count=0;
         for(int i=live.Count-1;i>=0;i--)
         {
             var rock=live[i];
-            if(!rock || rock.removed || !CircleBox(rock.transform.position,rock.radius,center,size) ||
+            if(!rock || rock.removed || !CircleBox(inverse * (rock.transform.position - (Vector3)center),rock.radius,Vector2.zero,size) ||
                 !ClearPath(origin,rock.transform.position)) continue;
             rock.Remove();count++;
         }

@@ -84,10 +84,10 @@ public sealed partial class SwordAttack
         RenderBowPreview(aim, charge);
     }
 
-    private Vector2 GetBowAim(Mouse mouse)
+    private Vector2 GetBowAim(Mouse mouse, Camera cam = null)
     {
         Vector2 origin = bodyCollider.bounds.center;
-        Camera cam = Camera.main;
+        if (!cam) cam = Camera.main;
         if (cam != null)
         {
             Ray ray = cam.ScreenPointToRay(mouse.position.ReadValue());
