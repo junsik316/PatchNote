@@ -99,8 +99,19 @@ public class Playercontroller : MonoBehaviour
             GameManager.Instance.uiManager.ToggleInventory();
     }
 
-    private void ApplyFallBoost()
+    private int riseTicks;
+    private float extraRiseStep;
+
+    private void ApplyJumpGravity()
     {
+        if (isOnGround || rb.linearVelocity.y <= 0f) riseTicks = 0;
+        if (riseTicks > 0)
+        {
+            // Unity still integrates the normal gravity step.
+            rb.linearVelocity += Vector2.down * extraRiseStep;
+            riseTicks--;
+            return;
+        }
         if (isOnGround || rb.linearVelocity.y >= 0f) return;
         // Unity integrates the base gravity. Add only the downward difference.
         float extra = Physics2D.gravity.y * rb.gravityScale * (JumpGravity.FallMultiplier - 1f);
@@ -115,7 +126,7 @@ public class Playercontroller : MonoBehaviour
         RefreshGroundedState();
 
         // Keep the physics-driven hit reaction instead of overwriting X velocity.
-        if (Time.time < hitControlUntil) return;
+        if (Time.time < hitControlUntil) { riseTicks = 0; return; }
 
         if (weapons != null && weapons.isActiveAndEnabled && weapons.TickWeaponMotion(rb))
         {
@@ -126,7 +137,8 @@ public class Playercontroller : MonoBehaviour
             // the same short grounded ledges. Hammer slam never uses this.
             if (weapons.AllowsMotionJump && isOnGround && maxStepHeight > 0f)
                 TryStepOverShortLedge(rb.linearVelocity.x);
-            if (weapons.AllowsMotionJump) ApplyFallBoost();
+            if (weapons.AllowsMotionJump) ApplyJumpGravity();
+            else riseTicks = 0;
             return;
         }
 
@@ -148,7 +160,7 @@ public class Playercontroller : MonoBehaviour
             targetX = 0f;
 
         rb.linearVelocity = new Vector2(targetX, rb.linearVelocity.y);
-        ApplyFallBoost();
+        ApplyJumpGravity();
     }
 
     private bool IsGroundCollider(Collider2D other)
@@ -229,7 +241,11 @@ public class Playercontroller : MonoBehaviour
         // an impulse to the first jump's remaining upward velocity.
         float targetUpwardSpeed =
             physicsEffects.JumpForce / Mathf.Max(0.01f, rb.mass);
-        rb.linearVelocity = new Vector2(rb.linearVelocity.x, targetUpwardSpeed);
+        float step = -Physics2D.gravity.y * rb.gravityScale * Time.fixedDeltaTime;
+        var rise = new JumpGravity.Rise(targetUpwardSpeed, step);
+        riseTicks = rise.Ticks;
+        extraRiseStep = rise.Step - step;
+        rb.linearVelocity = new Vector2(rb.linearVelocity.x, rise.Speed);
 
         // Prevent residual collision contacts from resetting jumps immediately.
         ignoreGroundUntil = Time.time + 0.07f;
@@ -487,21 +503,44 @@ public static class TerrainStepAssist
 
 internal static class JumpGravity
 {
+    public const float RiseSpeed = 1.4f;
+
+    // Compress the original semi-implicit ascent. Preserve both the sum of
+    // vertical displacements and the residual speed at the apex.
+    public readonly struct Rise
+    {
+        public readonly int Ticks;
+        public readonly float Speed, Step;
+        public Rise(float speed, float gravityStep)
+        {
+            int original = gravityStep > 0f ? Mathf.FloorToInt(speed / gravityStep) : 0;
+            Ticks = original < 3 ? original : Mathf.Max(2, Mathf.RoundToInt(original / RiseSpeed));
+            if (Ticks == original) { Speed = speed; Step = gravityStep; return; }
+            double tail = System.Math.Max(0d, speed - (double)original * gravityStep);
+            double sum = original * ((double)speed - .5 * gravityStep * (original + 1d));
+            Step = (float)(2d * (sum / Ticks - tail) / (Ticks - 1d));
+            Speed = (float)(tail + Ticks * (double)Step);
+        }
+
+        public float Height(int n, float dt, float gravityStep)
+        {
+            int up = Mathf.Min(n, Ticks), down = n - up;
+            float height = up * (Speed - Step * (up + 1) * .5f);
+            if (down > 0)
+                height += down * (Speed - Step * Ticks - gravityStep *
+                    (1f + FallMultiplier * (down - 1) * .5f));
+            return dt * height;
+        }
+    }
+
     public const float FallMultiplier = 1.5f;
     public static readonly float FallTimeScale = 1f / Mathf.Sqrt(FallMultiplier);
 
     public static float Height(float speed, float gravity, float time)
     {
-        float falling = Mathf.Max(0f, time - speed / gravity);
-        return speed * time - .5f * gravity *
-            (time * time + (FallMultiplier - 1f) * falling * falling);
-    }
-
-    // First descending tick still starts at non-negative vertical speed.
-    public static float StepHeight(float speed, float gravityStep, float dt, int apex, int n)
-    {
-        int falling = Mathf.Max(0, n - apex - 1);
-        return dt * (n * (speed - gravityStep * (n + 1) * .5f)
-            - .5f * gravityStep * (FallMultiplier - 1f) * falling * (falling + 1));
+        float apex = speed / (gravity * RiseSpeed);
+        float up = Mathf.Min(time, apex) * RiseSpeed;
+        float down = Mathf.Max(0f, time - apex);
+        return speed * up - .5f * gravity * (up * up + FallMultiplier * down * down);
     }
 }

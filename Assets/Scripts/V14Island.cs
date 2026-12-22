@@ -15,7 +15,7 @@ public static class V14Island
         public float buildingPenalty=2, countPenalty=1.5f, costPenalty=1, roughness=.5f;
         public int pointWidth=2, patrolRange=4;
         public float jumpSpeed=10, gravity=9.81f, runSpeed=10, safety=.7f;
-        // jumpSpeed is velocity after resetting the second jump, not force.
+        // jumpSpeed is the unscaled impulse per mass. Faster ascent preserves its height.
         // Preview player has mass 1, no vertical damping.
         [Min(.005f)] public float fixedStep=.02f;
         [Range(.1f,.95f)] public float terrainMaxFraction=.9f;
@@ -302,7 +302,7 @@ public static class V14Island
                     int deckRise=Mathf.Min(Mathf.FloorToInt(4*rise*s.safety*1.65f),MaxTerrainRiseQ(s));
                     float remaining=DoubleJumpHeight(s)-deckRise*.25f;
                     if(deckRise<8 || remaining<=0f ||
-                       (1f+JumpGravity.FallTimeScale)*Mathf.Sqrt(2*remaining/s.gravity)*s.runSpeed*s.safety<1.5f)
+                       (1f/JumpGravity.RiseSpeed+JumpGravity.FallTimeScale)*Mathf.Sqrt(2*remaining/s.gravity)*s.runSpeed*s.safety<1.5f)
                     {
                         // Preserve the assigned actor and width draw when
                         // physics cards make an overhead deck impossible.
@@ -391,7 +391,7 @@ public static class V15Room
         int minimum=shape==Shape.Loop?4:shape==Shape.Branch?3:2;
         int skeleton=Mathf.Max(minimum,Mathf.RoundToInt(slots.Count*Mathf.Clamp01(fraction)));
         float rise=Mathf.Max(1,Mathf.Floor(V14Island.DoubleJumpHeight(settings)*settings.safety*4)/4);
-        float stride=Mathf.Clamp(settings.runSpeed*settings.jumpSpeed/Mathf.Max(.01f,settings.gravity)*settings.safety,2,20);
+        float stride=Mathf.Clamp(settings.runSpeed*settings.jumpSpeed/JumpGravity.RiseSpeed/Mathf.Max(.01f,settings.gravity)*settings.safety,2,20);
         Rect envelope=default;
         foreach(var slot in slots)
         {

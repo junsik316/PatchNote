@@ -1504,7 +1504,7 @@ public partial class RoomMaker : MonoBehaviour
         float longest = SolveLandingTime(rise, -1f);
         if (movement.maxJumpCount >= 2)
         {
-            float apex = movement.jumpVelocity / movement.gravity;
+            float apex = movement.jumpVelocity / (movement.gravity * JumpGravity.RiseSpeed);
             for (int i = 0; i < 5; i++)
             {
                 float secondAt = apex * (0.55f + 0.23f * i);
@@ -1530,14 +1530,14 @@ public partial class RoomMaker : MonoBehaviour
         if (secondJumpTime < 0f)
         {
             float d = v * v - 2f * g * rise;
-            return d < 0f ? 0f : (v + JumpGravity.FallTimeScale * Mathf.Sqrt(d)) / g;
+            return d < 0f ? 0f : (v / JumpGravity.RiseSpeed + JumpGravity.FallTimeScale * Mathf.Sqrt(d)) / g;
         }
 
         // The second jump preserves current height but resets vertical speed.
         float firstHeight = JumpGravity.Height(v, g, secondJumpTime);
         float d2 = v * v - 2f * g * (rise - firstHeight);
         if (d2 < 0f) return 0f;
-        return secondJumpTime + (v + JumpGravity.FallTimeScale * Mathf.Sqrt(d2)) / g;
+        return secondJumpTime + (v / JumpGravity.RiseSpeed + JumpGravity.FallTimeScale * Mathf.Sqrt(d2)) / g;
     }
 
     private int SampleOptionalHorizontalGap(float safeReach, bool mergeShelf)
@@ -1835,7 +1835,7 @@ public partial class RoomMaker : MonoBehaviour
         // Negative trigger = one jump. The other candidates use the second
         // jump around the first apex, including slightly earlier/later taps.
 
-        float apex = movement.jumpVelocity / movement.gravity;
+        float apex = movement.jumpVelocity / (movement.gravity * JumpGravity.RiseSpeed);
         int modes = movement.maxJumpCount >= 2 ? 6 : 1;
 
         for (int mode = 0; mode < modes; mode++)

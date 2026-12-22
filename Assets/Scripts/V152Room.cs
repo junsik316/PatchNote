@@ -31,7 +31,7 @@ public sealed class V152Room
         shape=V15Room.Resolve(mode,node.roomSeed);
         phase=(node.roomSeed & 65535)*.000096f;
         rise=Mathf.Floor(V14Island.DoubleJumpHeight(s)*Mathf.Clamp(s.safety,.1f,.85f)*2)/4;
-        span=Mathf.FloorToInt(Mathf.Min(18,s.runSpeed*s.jumpSpeed/s.gravity*.8f*(1f+JumpGravity.FallTimeScale)*s.safety));
+        span=Mathf.FloorToInt(Mathf.Min(18,s.runSpeed*s.jumpSpeed/s.gravity*.8f*(1f/JumpGravity.RiseSpeed+JumpGravity.FallTimeScale)*s.safety));
         if(span<6 || rise<.5f || s.fixedStep<=0 || s.gravity<=0 || s.jumpSpeed<=0)
             throw new ArgumentException("V15.5 needs more jump clearance or horizontal speed");
         var slots=V14Island.Plan(node,s,true);
@@ -285,14 +285,14 @@ public sealed class V152Room
     bool Arc(Vector2 from,Vector2 to,List<Rect> save)
     {
         float dt=s.fixedStep,g=s.gravity*dt;
-        int apex=Mathf.FloorToInt(s.jumpSpeed/g);
+        var ascent=new JumpGravity.Rise(s.jumpSpeed,g);
+        int apex=ascent.Ticks;
         if(apex<1 || apex>2000) return false;
-        float y=from.y,v=s.jumpSpeed;
+        float y=from.y;
         int begin=-1,end=-1;
-        for(int k=1;k<=5*apex+8;k++)
+        for(int k=1;k<=7*apex+8;k++)
         {
-            if(k==apex+1) v=s.jumpSpeed;
-            v-=g*(v<0f ? JumpGravity.FallMultiplier : 1f);y+=v*dt;
+            y=from.y+(k<=apex ? ascent.Height(k,dt,g) : ascent.Height(apex,dt,g)+ascent.Height(k-apex,dt,g));
             if(begin<0 && y>=Mathf.Max(from.y,to.y)+.15f) begin=k;
             if(k>2*apex && y<=to.y){end=k;break;}
         }
@@ -303,7 +303,7 @@ public sealed class V152Room
         for(int k=interval;;k+=interval)
         {
             int t=Math.Min(k,end);
-            float Height(int n)=>JumpGravity.StepHeight(s.jumpSpeed,g,dt,apex,n);
+            float Height(int n)=>ascent.Height(n,dt,g);
             float h=from.y+Height(Math.Min(apex,t))+Height(Math.Max(0,t-apex));
             Vector2 cur=new Vector2(Mathf.Lerp(from.x,to.x,Mathf.InverseLerp(begin,end-1,t)),t==end?to.y:h);
             float ceiling=Mathf.Max(prev.y,cur.y);
@@ -449,16 +449,16 @@ public sealed class V152Room
         heightQ=Mathf.Abs(heightQ);
         if(densityReach.TryGetValue(heightQ,out float cached)) return cached;
         float dt=s.fixedStep,g=s.gravity*dt;
-        int apex=Mathf.FloorToInt(s.jumpSpeed/g);
+        var ascent=new JumpGravity.Rise(s.jumpSpeed,g);
+        int apex=ascent.Ticks;
         float Direction(float dy)
         {
             if(apex<1 || apex>2000) return -1;
-            float y=0,v=s.jumpSpeed;
+            float y=0;
             int begin=-1;
-            for(int k=1;k<=5*apex+8;k++)
+            for(int k=1;k<=7*apex+8;k++)
             {
-                if(k==apex+1) v=s.jumpSpeed;
-                v-=g*(v<0f ? JumpGravity.FallMultiplier : 1f);y+=v*dt;
+                y=(k<=apex ? ascent.Height(k,dt,g) : ascent.Height(apex,dt,g)+ascent.Height(k-apex,dt,g));
                 if(begin<0 && y>=Mathf.Max(0,dy)+.15f) begin=k;
                 if(k>2*apex && y<=dy)
                     return begin<0 || k<=begin+1 ? -1 : (k-begin-1)*dt*s.runSpeed*s.safety;
@@ -627,7 +627,7 @@ public sealed class V152Room
                     float single=V14Island.DoubleJumpHeight(s)*.5f;
                     float up=Mathf.Abs(delta.y);
                     if(up>2*single || Mathf.Abs(delta.x)>2*span) continue;
-                    float time=(s.jumpSpeed+JumpGravity.FallTimeScale*Mathf.Sqrt(Mathf.Max(0,s.jumpSpeed*s.jumpSpeed-2*s.gravity*up)))/s.gravity;
+                    float time=(s.jumpSpeed/JumpGravity.RiseSpeed+JumpGravity.FallTimeScale*Mathf.Sqrt(Mathf.Max(0,s.jumpSpeed*s.jumpSpeed-2*s.gravity*up)))/s.gravity;
                     bool twice=up>single || Mathf.Abs(delta.x)>time*s.runSpeed*s.safety;
                     float effort=Mathf.Max(up/(2*single),Mathf.Abs(delta.x)/(2*span));
                     float score=spatial*(1+(twice ? .18f : 0)+.07f*Mathf.Clamp01(1-Mathf.Abs(effort-.75f)*2));
