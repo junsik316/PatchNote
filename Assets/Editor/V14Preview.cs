@@ -221,6 +221,8 @@ public class V14Preview : EditorWindow
                                 Require(one.upperCount>0 && one.upperCount<a.Count,"V15.5 ring distribution");
                             Require(one.steps.Count==two.steps.Count && one.links.Count==two.links.Count,"V15.5 route count");
                             Require(one.infill.SetEquals(two.infill),"V15.5 infill replay");
+                            Require(one.fallbackCount==two.fallbackCount &&
+                                one.selectionRecoveryCount==two.selectionRecoveryCount,"V15.5 recovery replay");
                             for(int k=0;k<one.steps.Count;k++)
                             {
                                 var cells=one.Cells(k);
@@ -263,7 +265,7 @@ public class V14Preview : EditorWindow
                     step.localPosition=new Vector3(route.steps[k].xMin,route.steps[k].yMax,0);
                     BuildTerrain(step,null,true,route.Cells(k));
                 }
-                Debug.Log($"[V15.5] connections={route.connections.Count} steps={route.steps.Count} infill={route.infill.Count} width={route.corridorWidth:F1} fallback={route.fallbackCount} links={route.links.Count}");
+                Debug.Log($"[V15.5] connections={route.connections.Count} steps={route.steps.Count} infill={route.infill.Count} width={route.corridorWidth:F1} fallback={route.fallbackCount} selectionRecovery={route.selectionRecoveryCount} links={route.links.Count}");
             }
             foreach(var p in pieces)
             {

@@ -41,7 +41,7 @@ public sealed class V152Room
         {
             legacy=strategy==1;
             rng=new System.Random(unchecked(node.roomSeed+attempt*7919));
-            stripStarts.Clear();infill.Clear();fallbackCount=0;
+            stripStarts.Clear();infill.Clear();fallbackCount=0;selectionRecoveryCount=0;
             reservations.Clear();steps.Clear();solids.Clear();links.Clear();
             protectedFlight.Clear();connections.Clear();pieces.Clear();ports.Clear();
             try
@@ -363,6 +363,7 @@ public sealed class V152Room
     readonly List<int> stripStarts=new List<int>();
     public readonly HashSet<int> infill=new HashSet<int>();
     public int fallbackCount {get;private set;}
+    public int selectionRecoveryCount {get;private set;}
     public float corridorWidth {get;private set;}
     float bias;
     System.Random rng;
@@ -480,9 +481,17 @@ public sealed class V152Room
     void Connect(int a,int b,bool vary)
     {
         int first=steps.Count,solid=solids.Count,flight=protectedFlight.Count,link=links.Count;
-        for(int retry=0;!legacy && retry<2;retry++)
+        // Try the new selection in the normal and expanded corridors.
+        // If neither reaches the goal, retain the previous weighted scoring
+        // as a local recovery before falling back to the fixed bridge.
+        int retries=bias<1?4:2;
+        for(int retry=0;!legacy && retry<retries;retry++)
         {
-            if(Grow(a,b,corridorWidth*(retry==0?1:1.35f))) return;
+            if(Grow(a,b,corridorWidth*(retry%2==0?1:1.35f),retry<2))
+            {
+                if(retry>=2) selectionRecoveryCount++;
+                return;
+            }
             infill.RemoveWhere(i=>i>=first);
             steps.RemoveRange(first,steps.Count-first);
             stripStarts.RemoveRange(first,stripStarts.Count-first);
@@ -494,7 +503,7 @@ public sealed class V152Room
         Bridge(a,b,vary);
     }
 
-    bool Grow(int a,int b,float width)
+    bool Grow(int a,int b,float width,bool useTwoStage)
     {
         Vector2 start=Top(steps[a]),goal=Top(steps[b]),axis=(goal-start).normalized;
         Vector2 normal=new Vector2(-axis.y,axis.x);
@@ -570,23 +579,40 @@ public sealed class V152Room
             int parent=-1;
             Rect best=default;
             float high=-1;
-            // Check the strongest spatial candidates first to prune expensive arc tests.
-            float Spatial((Rect block,float density,float penalty) candidate)
+            // First establish the best reachable primary score. Only
+            // candidates within its tolerance band compete on the other
+            // score, so a small gain in growth cannot erase a large gain
+            // in density (or vice versa).
+            bool twoStage=useTwoStage && !connected && bias<1;
+            bool growthFirst=priority>=0;
+            float retention=Mathf.Lerp(.8f,.9f,Mathf.Abs(priority));
+            float primaryBest=-1;
+            var ranked=pool.ConvertAll(c=>
             {
-                Vector2 q=Top(candidate.block);
+                Vector2 q=Top(c.block);
                 float advance=remaining-Vector2.Distance(q,goal);
                 float alignment=.5f+.5f*Vector2.Dot((q-front).normalized,(goal-front).normalized);
-                float g=.4f*alignment+.6f*Mathf.Clamp01(advance/length);
-                return Mathf.Lerp(candidate.density,g,weight)*candidate.penalty;
-            }
-            var ranked=pool.ConvertAll(c=>(block:c.block,score:Spatial(c)));
-            ranked.Sort((x,y)=>y.score.CompareTo(x.score));
+                // A local hop should be judged by its jump-scale progress.
+                // Using the whole segment length makes tiny aligned hops
+                // score almost as well as a full step on long segments.
+                float progressScale=twoStage?Mathf.Max(1,span):length;
+                float g=.4f*alignment+.6f*Mathf.Clamp01(advance/progressScale);
+                float primary=(growthFirst?g:c.density)*c.penalty;
+                float secondary=(growthFirst?c.density:g)*c.penalty;
+                // Keep pure growth and post-connection infill behavior.
+                if(!twoStage)
+                    primary=secondary=Mathf.Lerp(c.density,g,weight)*c.penalty;
+                return (block:c.block,primary,secondary);
+            });
+            ranked.Sort((x,y)=>y.primary.CompareTo(x.primary));
             foreach(var candidate in ranked)
             {
+                if(twoStage && primaryBest>=0 && candidate.primary<primaryBest*retention) break;
+                if(!twoStage && candidate.primary*1.25f<=high) break;
+                float spatial=candidate.secondary;
+                if(spatial*1.25f<=high) continue;
                 Vector2 q=Top(candidate.block);
                 float advance=remaining-Vector2.Distance(q,goal);
-                float spatial=candidate.score;
-                if(spatial*1.25f<=high) break;
                 if(!connected && stalls>=2 && advance<1) continue;
                 if(!connected && advance>0 && remaining-advance<span &&
                     remaining<=span*1.5f && !Both(q,goal)) continue;
@@ -603,6 +629,7 @@ public sealed class V152Room
                     float effort=Mathf.Max(up/(2*single),Mathf.Abs(delta.x)/(2*span));
                     float score=spatial*(1+(twice ? .18f : 0)+.07f*Mathf.Clamp01(1-Mathf.Abs(effort-.75f)*2));
                     if(score<=high || !Both(p,q)) continue;
+                    if(primaryBest<0) primaryBest=candidate.primary;
                     high=score;best=candidate.block;parent=id;
                 }
             }
