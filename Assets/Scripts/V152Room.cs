@@ -435,6 +435,48 @@ public sealed class V152Room
         return (2*nearest/18+1f/(1+count)+.25f*noise)/3.25f;
     }
 
+    // Density uses the union of the current connected platforms' potential
+    // jump ranges. Cache the collision-free travel budget for each quarter
+    // height difference; Both still checks the full swept geometry.
+    readonly Dictionary<int,float> densityReach=new Dictionary<int,float>();
+
+    float DensityHorizontalReach(int heightQ)
+    {
+        heightQ=Mathf.Abs(heightQ);
+        if(densityReach.TryGetValue(heightQ,out float cached)) return cached;
+        float dt=s.fixedStep,g=s.gravity*dt;
+        int apex=Mathf.FloorToInt(s.jumpSpeed/g);
+        float Direction(float dy)
+        {
+            if(apex<1 || apex>2000) return -1;
+            float y=0,v=s.jumpSpeed;
+            int begin=-1;
+            for(int k=1;k<=5*apex+8;k++)
+            {
+                if(k==apex+1) v=s.jumpSpeed;
+                v-=g;y+=v*dt;
+                if(begin<0 && y>=Mathf.Max(0,dy)+.15f) begin=k;
+                if(k>2*apex && y<=dy)
+                    return begin<0 || k<=begin+1 ? -1 : (k-begin-1)*dt*s.runSpeed*s.safety;
+            }
+            return -1;
+        }
+        float reach=Mathf.Min(Direction(heightQ*.25f),Direction(-heightQ*.25f));
+        densityReach.Add(heightQ,reach);
+        return reach;
+    }
+
+    bool WithinDensityReach(Vector2 q,List<int> parents)
+    {
+        foreach(int id in parents)
+        {
+            Vector2 delta=q-Top(steps[id]);
+            int heightQ=Mathf.RoundToInt(Mathf.Abs(delta.y)*4);
+            if(Mathf.Abs(delta.x)<=DensityHorizontalReach(heightQ)) return true;
+        }
+        return false;
+    }
+
     void Connect(int a,int b,bool vary)
     {
         int first=steps.Count,solid=solids.Count,flight=protectedFlight.Count,link=links.Count;
@@ -476,26 +518,53 @@ public sealed class V152Room
             int added=parents.Count-(connected?2:1);
             if(connected && (added>=target || bias>=1)) return true;
             var pool=new List<(Rect block,float density,float penalty)>();
-            float gap=0;
-            for(int n=0;n<90;n++)
+            float densitySum=0;
+            int densitySamples=0;
+            // Keep the original growth proposals, and sample around all
+            // connected parents for density so the leading platform cannot
+            // monopolize the search. No extra proposals at pure growth bias.
+            int densityTries=bias<1?Mathf.Max(45,parents.Count):0;
+            int heightLimit=Mathf.FloorToInt(V14Island.DoubleJumpHeight(s)*4);
+            for(int n=0;n<90+densityTries;n++)
             {
                 float Random01()=>(float)rng.NextDouble();
-                Vector2 point=n%2==0
-                    ? start+axis*(length*Random01())+normal*((Random01()-.5f)*width*1.5f)
-                    : front+new Vector2((Random01()*2-1)*span*1.4f,(Random01()*2-1)*rise*2.4f);
+                bool localDensity=n>=90;
+                Vector2 point;
+                if(localDensity)
+                {
+                    Vector2 origin=Top(steps[parents[(n-90+pass)%parents.Count]]);
+                    int dyQ=rng.Next(-heightLimit,heightLimit+1);
+                    float reach=DensityHorizontalReach(dyQ);
+                    if(reach<=0) continue;
+                    point=origin+new Vector2((Random01()*2-1)*reach,dyQ*.25f);
+                }
+                else
+                    point=n%2==0
+                        ? start+axis*(length*Random01())+normal*((Random01()-.5f)*width*1.5f)
+                        : front+new Vector2((Random01()*2-1)*span*1.4f,(Random01()*2-1)*rise*2.4f);
                 int w=rng.Next(5,10),h=rng.Next(1,6);
                 Rect block=new Rect(Mathf.Round(point.x-w*.5f),Mathf.Round(point.y*4)*.25f-h,w,h);
                 Vector2 q=Top(block);
                 float along=Mathf.Clamp(Vector2.Dot(q-start,axis),0,length);
                 float excess=Mathf.Max(0,2*Vector2.Distance(q,start+axis*along)/width-1);
                 if(excess>.75f) continue;
+                // Samples beyond all current jump ranges must not increase
+                // density demand or compete as placement candidates.
+                bool densitySample=bias<1 && (localDensity || n%2==0);
+                if(densitySample && !WithinDensityReach(q,parents)) continue;
+                float penalty=Mathf.Exp(-4*excess*excess);
+                if(densitySample) densitySamples++;
                 float d=Gap(block);
                 if(d<0 || !Free(block)) continue;
-                gap=Mathf.Max(gap,d);
-                pool.Add((block,d,Mathf.Exp(-4*excess*excess)));
+                // Gap is RoomMaker.EmptyGapScore / 3.25. Use the original
+                // score's mean square, clamped to [0,1], for demand. This
+                // keeps normal jump-sized gaps meaningful on the same
+                // scale as growth demand. Crowded/blocked samples count zero.
+                if(densitySample) densitySum+=d*d*3.25f*3.25f*penalty;
+                pool.Add((block,d,penalty));
             }
             float growth=connected?0:bias*(remaining/length+.4f*stalls);
-            float density=(1-bias)*Mathf.Clamp01(1-added/(float)target)*(.5f+gap);
+            float density=(1-bias)*(densitySamples==0?0:Mathf.Clamp01(densitySum/densitySamples));
             float priority=(growth-density)/(growth+density+.00001f);
             float weight=(1+priority)*.5f;
             int parent=-1;
