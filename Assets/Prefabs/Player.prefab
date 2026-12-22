@@ -330,8 +330,8 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::PlayerPhysicsEffects
   rb: {fileID: 0}
   bodyCollider: {fileID: 0}
-  baseMoveSpeed: 5
-  baseJumpForce: 10
+  baseMoveSpeed: 7
+  baseJumpForce: 12
   baseMaxJumpCount: 2
 --- !u!114 &-8825564602491975920
 MonoBehaviour:
@@ -347,6 +347,9 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::IDamagable
   health: 100
   invulnerabilityDuration: 0.8
+  recoveryDelay: 5
+  recoveryInterval: 1
+  recoveryFraction: 0.05
 --- !u!114 &6100432251839877241
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -359,14 +362,36 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f4b865bc7c6a4e52b671d2c15d19e4f2, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::SwordAttack
+  bowChargeDuration: 1.2
+  bowMinSpeed: 6
+  bowMaxSpeed: 20
+  bowDamageMultiplier: 1
+  bowCooldown: 0.35
+  bowProjectileLifetime: 4
+  bowGravityMultiplier: 1
+  bowPreviewSpacing: 0.45
+  bowPreviewWidth: 0.065
+  bowPreviewMaxDashes: 80
+  bowPreviewColor: {r: 1, g: 1, b: 1, a: 0.65}
+  swordWaveChargeTime: 5
+  swordWaveDamage: 15
+  swordWaveRange: 10
+  swordWaveSpeed: 14
+  spearDashSpeedMultiplier: 1.2
+  spearDashAccelerationTime: 5
+  spearDashKillContinues: 0
+  slamReferenceSpeed: 16
+  slamMaxImpactMultiplier: 4
   baseAttackPower: 10
   attackCooldown: 0.35
   knockbackSpeed: 5
   knockbackLift: 2.7
   staggerDuration: 0.16
   poiseImpact: 1
+  parryPoiseMultiplier: 3
   reach: 1.5
   hitboxHeight: 1.35
+  swordVerticalReachMultiplier: 1.666667
   bodyOverlap: 0.12
   swingVisualDuration: 0.16
   slashRadius: 1.05
