@@ -1,0 +1,21 @@
+PatchNote - third-party visual assets
+
+Magic Cliffs Environment
+Artwork by Luis Zuno (@ansimuz), Ansimuz.com
+Original: https://opengameart.org/content/magic-cliffs-environment
+Archive license: Creative Commons Attribution 3.0 Unported
+https://creativecommons.org/licenses/by/3.0/
+The listing also identifies the work as CC0. This project honors the
+archive's more restrictive attribution notice.
+Changes: atlas samples are mapped to 1 x 0.25 world-unit visual tiles;
+sky/cloud/sea/island layers are scaled and repeated for parallax.
+
+Enemy Galore I
+Artwork by Admurin - https://admurin.itch.io/
+Original: https://opengameart.org/content/enemy-galore-i
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+Changes: selected original frames are cropped/repacked into six-row
+animation atlases, scaled to existing colliders and tinted per elite role.
+Some abilities and attacks use shared or repurposed original clips.
+No endorsement by the artists is implied.

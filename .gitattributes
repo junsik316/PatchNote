@@ -169,3 +169,7 @@ Packages/packages-lock.json linguist-generated
 
 # Exceptions for .asset files such as lightning pre-baking
 LightingData.asset     binary
+
+# Small licensed sprite atlases are intentionally ordinary Git blobs.
+# This keeps the resource PNGs and their Unity metadata in the same commit.
+Assets/Resources/PatchNoteArt/**/*.png -lfs -filter -diff -merge -text

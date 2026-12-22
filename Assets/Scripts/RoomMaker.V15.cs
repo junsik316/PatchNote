@@ -7,6 +7,9 @@ public partial class RoomMaker
 {
     [Header("V15.5 main room generation")]
     public bool UseV15Generator=true;
+    public bool UseThemedTerrain=true;
+    GameObject legacyArtRoot;
+    bool legacyRendererWasEnabled;
     [Range(.5f,1f)] public float V15GrowthShare=.7f;
     public V14Island.Settings V15Settings=new V14Island.Settings{enhancedRelief=true};
     V15RoomLayout activeV15;
@@ -125,7 +128,8 @@ public partial class RoomMaker
         var oldRenderer=tilemap.GetComponent<TilemapRenderer>();
         if(oldRenderer) renderer.sortingLayerID=oldRenderer.sortingLayerID;
         renderer.sortingOrder=-10;
-        SetV15Tiles(visual,cells,v15Assets.visual);
+        if(!UseThemedTerrain || !PatchnoteArt.ApplyTerrain(visual,cells,activeV15.roomSize,data.node,true))
+            SetV15Tiles(visual,cells,v15Assets.visual);
         if(composite.pathCount==0) Debug.LogError("[V15 Main] Empty composite collider",this);
 
         // Same V14 templates as the editor preview, with stable room-scoped
@@ -196,8 +200,56 @@ public partial class RoomMaker
         hero.TeleportForRoomTransition(v15Recovery);
     }
 
+    // Start/boss/legacy fallback continue using the original one-unit
+    // collision grid. This separate render-only grid subdivides each tile
+    // into four quarter-height colored strips. It never changes physics.
+    public void ApplyLegacyTerrainArt(MapTree.Node node)
+    {
+        if(activeV15!=null || !UseThemedTerrain || legacyArtRoot || !tilemap ||
+            !PatchnoteArt.TerrainReady) return;
+        var oldRenderer=tilemap.GetComponent<TilemapRenderer>();
+        if(!oldRenderer) return;
+        var cells=new List<Vector3Int>();
+        tilemap.CompressBounds();
+        var bounds=tilemap.cellBounds;
+        foreach(var pos in bounds.allPositionsWithin)
+        {
+            if(!tilemap.HasTile(pos)) continue;
+            for(int q=0;q<4;q++) cells.Add(new Vector3Int(pos.x,pos.y*4+q,0));
+        }
+        if(cells.Count==0) return;
+        legacyArtRoot=new GameObject("Legacy Terrain Art");
+        legacyArtRoot.transform.position=tilemap.CellToWorld(Vector3Int.zero);
+        var grid=legacyArtRoot.AddComponent<Grid>();
+        grid.cellSize=new Vector3(1,.25f,1);
+        var art=new GameObject("Quarter Tile Visuals");
+        art.transform.SetParent(grid.transform,false);
+        var visual=art.AddComponent<Tilemap>();
+        var renderer=art.AddComponent<TilemapRenderer>();
+        renderer.sortingLayerID=oldRenderer.sortingLayerID;
+        renderer.sortingOrder=oldRenderer.sortingOrder;
+        if(!PatchnoteArt.ApplyTerrain(visual,cells.ToArray(),Mapsize,node,true))
+        {
+            Destroy(legacyArtRoot);legacyArtRoot=null;
+            return;
+        }
+        legacyRendererWasEnabled=oldRenderer.enabled;
+        oldRenderer.enabled=false;
+    }
+
     void ClearV15Terrain()
     {
+        if(legacyArtRoot)
+        {
+            legacyArtRoot.SetActive(false);
+            Destroy(legacyArtRoot);
+            legacyArtRoot=null;
+            if(tilemap)
+            {
+                var renderer=tilemap.GetComponent<TilemapRenderer>();
+                if(renderer) renderer.enabled=legacyRendererWasEnabled;
+            }
+        }
         activeV15=null;
         v15Storage.Clear();
         if(!v15Root) return;

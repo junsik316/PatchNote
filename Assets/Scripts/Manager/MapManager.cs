@@ -29,6 +29,7 @@ public class MapManager : MonoBehaviour
     [Header("맵 관리")]
     public MapTree mapTree;
     public RoomMaker roomMaker;
+    public bool useSkyBackground = true;
     public MapMaker mapMaker;
     public MiniMap miniMap;
     public CardManager cardManager;
@@ -289,7 +290,13 @@ public class MapManager : MonoBehaviour
     private void SpawnCurrentRoomEnemies()
     {
         Playercontroller player = GetRegisteredPlayer();
-        if (roomMaker != null) roomMaker.BindV15Player(player);
+        if (roomMaker != null)
+        {
+            roomMaker.BindV15Player(player);
+            roomMaker.ApplyLegacyTerrainArt(currentNode);
+        }
+        if (useSkyBackground && player != null)
+            PatchnoteSky.TryAttach(player.GetComponentInChildren<Camera>());
         if (isStageCleared)
             return;
 

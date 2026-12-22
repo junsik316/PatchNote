@@ -1,0 +1,202 @@
+{
+  "Chaser": {
+    "definition": {
+      "counts": [
+        4,
+        6,
+        7,
+        4,
+        8,
+        7
+      ],
+      "idleWidth": 35,
+      "idleHeight": 23,
+      "footY": 48,
+      "pivotX": 29.5,
+      "facesLeft": true
+    },
+    "sources": [
+      "Canines/Canine_Brown_Idle.png",
+      "Canines/Canine_Brown_Run.png",
+      "Canines/Canine_Brown_Attack.png",
+      "Canines/Canine_Brown_Hit.png",
+      "Canines/Canine_Brown_Death.png",
+      "Canines/Canine_Brown_Attack.png"
+    ]
+  },
+  "Charger": {
+    "definition": {
+      "counts": [
+        4,
+        6,
+        7,
+        4,
+        8,
+        7
+      ],
+      "idleWidth": 35,
+      "idleHeight": 23,
+      "footY": 48,
+      "pivotX": 29.5,
+      "facesLeft": true
+    },
+    "sources": [
+      "Canines/Canine_Black_Idle.png",
+      "Canines/Canine_Black_Run.png",
+      "Canines/Canine_Black_Attack.png",
+      "Canines/Canine_Black_Hit.png",
+      "Canines/Canine_Black_Death.png",
+      "Canines/Canine_Black_Attack.png"
+    ]
+  },
+  "Guardian": {
+    "definition": {
+      "counts": [
+        4,
+        6,
+        10,
+        3,
+        5,
+        10
+      ],
+      "idleWidth": 22,
+      "idleHeight": 14,
+      "footY": 48,
+      "pivotX": 30.0,
+      "facesLeft": false
+    },
+    "sources": [
+      "Crab/Crab_Idle.png",
+      "Crab/Crab_Run.png",
+      "Crab/Crab_AttackA.png",
+      "Crab/Crab_Hit.png",
+      "Crab/Crab_Death.png",
+      "Crab/Crab_Ability.png"
+    ]
+  },
+  "Skirmisher": {
+    "definition": {
+      "counts": [
+        4,
+        4,
+        7,
+        5,
+        11,
+        7
+      ],
+      "idleWidth": 17,
+      "idleHeight": 19,
+      "footY": 43,
+      "pivotX": 31.5,
+      "facesLeft": false
+    },
+    "sources": [
+      "Bat/Bat_Fly.png",
+      "Bat/Bat_Fly.png",
+      "Bat/Bat_Attack.png",
+      "Bat/Bat_Hit.png",
+      "Bat/Bat_Death.png",
+      "Bat/Bat_Attack.png"
+    ]
+  },
+  "Armored": {
+    "definition": {
+      "counts": [
+        4,
+        4,
+        11,
+        5,
+        9,
+        11
+      ],
+      "idleWidth": 24,
+      "idleHeight": 26,
+      "footY": 47,
+      "pivotX": 33.0,
+      "facesLeft": false
+    },
+    "sources": [
+      "Golem/Armored/Golem_Armor_Idle.png",
+      "Golem/Armored/Golem_Armor_Run.png",
+      "Golem/Armored/Golem_Armor_AttackA.png",
+      "Golem/Armored/Golem_Armor_Hit.png",
+      "Golem/Armored/../No Armor/Golem_DeathB.png",
+      "Golem/Armored/Golem_Armor_Ability.png"
+    ]
+  },
+  "Caster": {
+    "definition": {
+      "counts": [
+        4,
+        4,
+        12,
+        5,
+        5,
+        7
+      ],
+      "idleWidth": 20,
+      "idleHeight": 24,
+      "footY": 47,
+      "pivotX": 33.0,
+      "facesLeft": false
+    },
+    "sources": [
+      "Golem/No Armor/Golem_IdleA.png",
+      "Golem/No Armor/Golem_Run.png",
+      "Golem/No Armor/Golem_AttackA.png",
+      "Golem/No Armor/Golem_HitA.png",
+      "Golem/No Armor/Golem_DeathA.png",
+      "Golem/No Armor/Golem_AttackB.png"
+    ]
+  },
+  "Healer": {
+    "definition": {
+      "counts": [
+        4,
+        4,
+        4,
+        4,
+        6,
+        4
+      ],
+      "idleWidth": 23,
+      "idleHeight": 18,
+      "footY": 48,
+      "pivotX": 30.5,
+      "facesLeft": false
+    },
+    "sources": [
+      "Slime/Slime_Spiked_Idle.png",
+      "Slime/Slime_Spiked_Run.png",
+      "Slime/Slime_Spiked_Ability.png",
+      "Slime/Slime_Spiked_Hit.png",
+      "Slime/Slime_Spiked_Death.png",
+      "Slime/Slime_Spiked_Ability.png"
+    ]
+  },
+  "Summoner": {
+    "definition": {
+      "counts": [
+        4,
+        8,
+        8,
+        4,
+        10,
+        8
+      ],
+      "idleWidth": 7,
+      "idleHeight": 12,
+      "footY": 39,
+      "pivotX": 31.5,
+      "facesLeft": false
+    },
+    "sources": [
+      "Skull/Bones_SingleSkull_Idle.png",
+      "Skull/Bones_SingleSkull_Fly.png",
+      "Skull/Bones_SingleSkull_Fly.png",
+      "Skull/Bones_SingleSkull_Hit.png",
+      "Skull/Bones_SingleSkull_Death.png",
+      "Skull/Bones_SingleSkull_Fly.png"
+    ]
+  }
+}

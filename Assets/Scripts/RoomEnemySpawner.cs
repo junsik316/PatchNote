@@ -50,6 +50,7 @@ public class RoomEnemySpawner : MonoBehaviour
 
     [Header("생성된 적의 부모")]
     public Transform enemyContainer;
+    public bool useAnimatedEnemyArt = true;
 
     private List<EnemyController> spawnedEnemies =
         new List<EnemyController>();
@@ -375,6 +376,8 @@ public class RoomEnemySpawner : MonoBehaviour
         if (newcomer == null)
             return;
 
+        if (useAnimatedEnemyArt) PatchnoteEnemyVisual.TryAttach(newcomer);
+
         Collider2D[] newcomerColliders =
             newcomer.GetComponentsInChildren<Collider2D>(true);
 
@@ -404,6 +407,7 @@ public class RoomEnemySpawner : MonoBehaviour
     // 이전 방의 적 제거
     public void ClearEnemies()
     {
+        PatchnoteDeathArt.ClearAll();
         foreach (EnemyController enemy in spawnedEnemies)
         {
             if (enemy != null)

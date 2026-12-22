@@ -101,6 +101,9 @@ public class EnemyLife : MonoBehaviour
         currentHealth = 0f;
         if (statusBars != null) statusBars.Refresh();
 
+        var art = GetComponent<PatchnoteEnemyVisual>();
+        if (art) art.PlayDeath();
+
         // Notify exactly once so MapManager can clear the room and
         // offer its card reward after the last enemy is defeated.
         if (spawner != null)

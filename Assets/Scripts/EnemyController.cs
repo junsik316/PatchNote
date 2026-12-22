@@ -122,6 +122,10 @@ public class EnemyController : MonoBehaviour
         => remaining <= 0f ? 3 : remaining <= parry ? 2 :
             remaining <= warning + parry ? 1 : 0;
     private int CurrentWarningPhase => WarningPhase(warningEnd-Time.time,warningSeconds,parrySeconds);
+    // Read-only presentation signals; parry timing and hit validation stay here.
+    public int ArtWarningPhase => ParryAttackActive ? CurrentWarningPhase : -1;
+    public bool ArtParried => ParryAttackActive && parried;
+    public float ArtWarningRemaining => ParryAttackActive ? Mathf.Max(0,warningEnd-Time.time) : 0;
     protected bool WarningVisible => parryActive && CurrentWarningPhase >= 1 && CurrentWarningPhase <= 2;
     protected Color WarningColor => parried ? new Color(.65f, 1f, 1f, 1f) : CurrentWarningPhase == 2
         ? new Color(.15f, 1f, .4f, 1f) : new Color(1f, .78f, .08f, 1f);

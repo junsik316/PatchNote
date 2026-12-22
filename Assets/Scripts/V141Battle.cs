@@ -289,6 +289,7 @@ public partial class V141Battle : MonoBehaviour
         if(!a.hp) a.hp=a.unit.gameObject.AddComponent<EnemyLife>();
         a.hp.Initialize(runtimeSpawner,a.unit,a.unit.HealthMultiplier);
         if(runtimeSpawner) runtimeSpawner.TrackV15Enemy(a.unit);
+        else PatchnoteEnemyVisual.TryAttach(a.unit); // live editor play test, including summons
         var c=a.unit.GetComponent<Collider2D>();
         foreach(var other in player.GetComponentsInChildren<Collider2D>()) Physics2D.IgnoreCollision(c,other);
         foreach(var other in agents) if(other.unit) Physics2D.IgnoreCollision(c,other.unit.GetComponent<Collider2D>());
