@@ -1530,15 +1530,14 @@ public partial class RoomMaker : MonoBehaviour
         if (secondJumpTime < 0f)
         {
             float d = v * v - 2f * g * rise;
-            return d < 0f ? 0f : (v + Mathf.Sqrt(d)) / g;
+            return d < 0f ? 0f : (v + JumpGravity.FallTimeScale * Mathf.Sqrt(d)) / g;
         }
 
         // The second jump preserves current height but resets vertical speed.
-        float firstHeight = v * secondJumpTime -
-            0.5f * g * secondJumpTime * secondJumpTime;
+        float firstHeight = JumpGravity.Height(v, g, secondJumpTime);
         float d2 = v * v - 2f * g * (rise - firstHeight);
         if (d2 < 0f) return 0f;
-        return secondJumpTime + (v + Mathf.Sqrt(d2)) / g;
+        return secondJumpTime + (v + JumpGravity.FallTimeScale * Mathf.Sqrt(d2)) / g;
     }
 
     private int SampleOptionalHorizontalGap(float safeReach, bool mergeShelf)
@@ -1909,15 +1908,13 @@ public partial class RoomMaker : MonoBehaviour
         if (arc.secondJumpTime >= 0f && time >= arc.secondJumpTime)
         {
             float t1 = arc.secondJumpTime;
-            float h1 = arc.jumpVelocity * t1 -
-                0.5f * arc.gravity * t1 * t1;
+            float h1 = JumpGravity.Height(arc.jumpVelocity, arc.gravity, t1);
             float t2 = time - t1;
             feet = arc.startFeetY + h1 +
-                arc.jumpVelocity * t2 - 0.5f * arc.gravity * t2 * t2;
+                JumpGravity.Height(arc.jumpVelocity, arc.gravity, t2);
         }
         else
-            feet = arc.startFeetY + arc.jumpVelocity * time -
-                0.5f * arc.gravity * time * time;
+            feet = arc.startFeetY + JumpGravity.Height(arc.jumpVelocity, arc.gravity, time);
         float half = PlayerWidth * 0.5f + CollisionMargin;
         return Rect.MinMaxRect(x - half, feet + CollisionMargin,
             x + half, feet + PlayerHeight + CollisionMargin);

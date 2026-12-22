@@ -99,6 +99,14 @@ public class Playercontroller : MonoBehaviour
             GameManager.Instance.uiManager.ToggleInventory();
     }
 
+    private void ApplyFallBoost()
+    {
+        if (isOnGround || rb.linearVelocity.y >= 0f) return;
+        // Unity integrates the base gravity. Add only the downward difference.
+        float extra = Physics2D.gravity.y * rb.gravityScale * (JumpGravity.FallMultiplier - 1f);
+        if (extra < 0f) rb.AddForce(Vector2.up * (extra * rb.mass));
+    }
+
     private void FixedUpdate()
     {
         if (rb == null || physicsEffects == null || playerCollider == null)
@@ -118,6 +126,7 @@ public class Playercontroller : MonoBehaviour
             // the same short grounded ledges. Hammer slam never uses this.
             if (weapons.AllowsMotionJump && isOnGround && maxStepHeight > 0f)
                 TryStepOverShortLedge(rb.linearVelocity.x);
+            if (weapons.AllowsMotionJump) ApplyFallBoost();
             return;
         }
 
@@ -139,6 +148,7 @@ public class Playercontroller : MonoBehaviour
             targetX = 0f;
 
         rb.linearVelocity = new Vector2(targetX, rb.linearVelocity.y);
+        ApplyFallBoost();
     }
 
     private bool IsGroundCollider(Collider2D other)
@@ -472,5 +482,26 @@ public static class TerrainStepAssist
         rb.position+=Vector2.up*lift;
         rb.linearVelocity=new Vector2(rb.linearVelocity.x,0f);
         return true;
+    }
+}
+
+internal static class JumpGravity
+{
+    public const float FallMultiplier = 1.5f;
+    public static readonly float FallTimeScale = 1f / Mathf.Sqrt(FallMultiplier);
+
+    public static float Height(float speed, float gravity, float time)
+    {
+        float falling = Mathf.Max(0f, time - speed / gravity);
+        return speed * time - .5f * gravity *
+            (time * time + (FallMultiplier - 1f) * falling * falling);
+    }
+
+    // First descending tick still starts at non-negative vertical speed.
+    public static float StepHeight(float speed, float gravityStep, float dt, int apex, int n)
+    {
+        int falling = Mathf.Max(0, n - apex - 1);
+        return dt * (n * (speed - gravityStep * (n + 1) * .5f)
+            - .5f * gravityStep * (FallMultiplier - 1f) * falling * (falling + 1));
     }
 }

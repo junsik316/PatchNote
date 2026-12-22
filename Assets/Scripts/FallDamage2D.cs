@@ -62,6 +62,13 @@ public sealed class FallDamage2D : MonoBehaviour
     // Also used by V15 recovery when there is no physical floor to land on.
     public void ApplyFallImpact(float downwardSpeed)
     {
+        // Keep the old safe drop height for normal jumps. Slam uses its own velocity.
+        if (playerHealth != null && enemyLife == null && TryGetComponent<Playercontroller>(out var hero))
+        {
+            var attack = GetComponent<SwordAttack>();
+            if (hero.enabled && (!attack || !attack.SlamProtected))
+                downwardSpeed *= JumpGravity.FallTimeScale;
+        }
         if (Time.time < nextImpactTime || downwardSpeed <= safeLandingSpeed) return;
         float damage = (downwardSpeed - safeLandingSpeed) *
             damagePerExcessSpeed;

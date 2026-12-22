@@ -302,7 +302,7 @@ public static class V14Island
                     int deckRise=Mathf.Min(Mathf.FloorToInt(4*rise*s.safety*1.65f),MaxTerrainRiseQ(s));
                     float remaining=DoubleJumpHeight(s)-deckRise*.25f;
                     if(deckRise<8 || remaining<=0f ||
-                       2*Mathf.Sqrt(2*remaining/s.gravity)*s.runSpeed*s.safety<1.5f)
+                       (1f+JumpGravity.FallTimeScale)*Mathf.Sqrt(2*remaining/s.gravity)*s.runSpeed*s.safety<1.5f)
                     {
                         // Preserve the assigned actor and width draw when
                         // physics cards make an overhead deck impossible.
