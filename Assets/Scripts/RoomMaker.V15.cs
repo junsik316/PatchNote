@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Tilemaps;
 
-public partial class RoomMaker
+public partial class RoomMaker:MonoBehaviour
 {
     [Header("V15.5 main room generation")]
     public bool UseV15Generator=true;
