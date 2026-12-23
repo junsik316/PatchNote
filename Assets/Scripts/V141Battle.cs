@@ -224,8 +224,8 @@ public partial class V141Battle : MonoBehaviour
             if(tokenOwner && !retiring && until<=Time.time && !unit.V141Engaged)
             {
                 float max=role=="Armored"?owner.armoredRush:role=="Guardian"?owner.guardianRush:owner.chaserRush;
-                float t=Mathf.InverseLerp(.75f*Mathf.Max(.01f,unit.detectionRange),0f,Distance);
-                factor=delta*(owner.PlayerBounds.center.x-X)>0f ? Mathf.Lerp(1f,max,t) : 1f;
+                float tT=Mathf.InverseLerp(.75f*Mathf.Max(.01f,unit.detectionRange),0f,Distance);
+                factor=delta*(owner.PlayerBounds.center.x-X)>0f ? Mathf.Lerp(1f,max,tT) : 1f;
             }
             float speed=unit.moveSpeed*factor;
             float vx=Mathf.Clamp(delta/Time.fixedDeltaTime,-speed,speed);
