@@ -49,6 +49,8 @@ public sealed partial class SwordAttack : MonoBehaviour
     private LineRenderer slashLine;
     private Material slashMaterial;
     private Coroutine slashRoutine;
+    private SpriteRenderer bladeView;
+    private Sprite bladeSprite;
     private readonly HashSet<EnemyLife> hitThisSwing =
         new HashSet<EnemyLife>();
 
@@ -108,6 +110,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
         if (slashLine != null)
             slashLine.enabled = false;
+        if (bladeView) bladeView.enabled = false;
     }
 
     private void UnsubscribeInput()
@@ -212,12 +215,7 @@ public sealed partial class SwordAttack : MonoBehaviour
             }
         }
 
-        if (slashLine != null)
-        {
-            if (slashRoutine != null)
-                StopCoroutine(slashRoutine);
-            slashRoutine = StartCoroutine(AnimateSlash(axis));
-        }
+        PlaySwordSwing(axis);
     }
 
     private static float HitDistance(Collider2D c,Vector2 origin) => c ? ((Vector2)c.bounds.center-origin).sqrMagnitude : float.PositiveInfinity;
@@ -260,6 +258,7 @@ public sealed partial class SwordAttack : MonoBehaviour
         slashLine.widthMultiplier = slashWidth;
         slashLine.numCapVertices = 4;
         slashLine.enabled = false;
+        if (bladeView) bladeView.enabled = false;
 
         SpriteRenderer sprite = GetComponent<SpriteRenderer>();
         if (sprite != null)
@@ -267,6 +266,30 @@ public sealed partial class SwordAttack : MonoBehaviour
             slashLine.sortingLayerID = sprite.sortingLayerID;
             slashLine.sortingOrder = sprite.sortingOrder + 2;
         }
+    }
+
+    // Both inputs play this effect. Only Swing() evaluates melee hits.
+    private void PlaySwordSwing(Vector2 axis)
+    {
+        if (!slashLine) return;
+        if (slashRoutine != null) StopCoroutine(slashRoutine);
+        if (!bladeView)
+        {
+            var texture = Resources.Load<Texture2D>("PatchNoteArt/Player/Blade");
+            if (texture)
+            {
+                bladeSprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height),
+                    new Vector2(.15f, .5f), 32f, 0, SpriteMeshType.FullRect);
+                var blade = new GameObject("Sword blade");
+                blade.layer = gameObject.layer;
+                blade.transform.SetParent(transform, false);
+                bladeView = blade.AddComponent<SpriteRenderer>();
+                bladeView.sprite = bladeSprite;
+                bladeView.sortingLayerID = slashLine.sortingLayerID;
+                bladeView.sortingOrder = slashLine.sortingOrder - 1;
+            }
+        }
+        slashRoutine = StartCoroutine(AnimateSlash(axis));
     }
 
     private IEnumerator AnimateSlash(Vector2 axis)
@@ -284,6 +307,7 @@ public sealed partial class SwordAttack : MonoBehaviour
         }
 
         slashLine.enabled = false;
+        if (bladeView) bladeView.enabled = false;
         slashRoutine = null;
     }
 
@@ -305,6 +329,16 @@ public sealed partial class SwordAttack : MonoBehaviour
             slashLine.SetPosition(i, point);
         }
 
+        if (bladeView)
+        {
+            Vector2 tip = slashLine.GetPosition(points - 1);
+            Vector2 direction = tip - origin;
+            bladeView.transform.position = new Vector3(origin.x, origin.y, transform.position.z);
+            bladeView.transform.rotation = Quaternion.Euler(0f, 0f, SwordAngle(direction));
+            bladeView.transform.localScale = Vector3.one * (direction.magnitude / .85f);
+            bladeView.enabled = true;
+        }
+
         float alpha = 1f - progress * 0.65f;
         Color color = new Color(0.9f, 0.98f, 1f, alpha);
         slashLine.startColor = color;
@@ -323,10 +357,12 @@ public sealed partial class SwordAttack : MonoBehaviour
         hitThisSwing.Clear();
         if (slashRoutine != null) { StopCoroutine(slashRoutine); slashRoutine = null; }
         if (slashLine != null) slashLine.enabled = false;
+        if (bladeView) bladeView.enabled = false;
     }
 
     private void OnDestroy()
     {
+        if (bladeSprite) Destroy(bladeSprite);
         if (slashMaterial != null)
             Destroy(slashMaterial);
     }

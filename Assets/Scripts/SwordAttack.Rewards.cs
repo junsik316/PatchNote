@@ -95,6 +95,7 @@ public sealed partial class SwordAttack
     {
         Vector2 pos = bodyCollider.bounds.center;
         Vector2 axis = SwordAim();
+        PlaySwordSwing(axis);
         float angle = SwordAngle(axis);
         float remaining = swordWaveRange;
         var waveHits = new HashSet<EnemyLife>();

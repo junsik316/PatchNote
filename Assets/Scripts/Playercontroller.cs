@@ -65,6 +65,8 @@ public class Playercontroller : MonoBehaviour
 
     private void Awake()
     {
+        if (!TryGetComponent<PatchnoteHeroVisual>(out _))
+            gameObject.AddComponent<PatchnoteHeroVisual>();
         weapons = GetComponent<SwordAttack>();
         rb = GetComponent<Rigidbody2D>();
         physicsEffects = GetComponent<PlayerPhysicsEffects>();
