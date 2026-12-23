@@ -331,7 +331,7 @@ MonoBehaviour:
   rb: {fileID: 0}
   bodyCollider: {fileID: 0}
   baseMoveSpeed: 7
-  baseJumpForce: 12
+  baseJumpForce: 8
   baseMaxJumpCount: 2
 --- !u!114 &-8825564602491975920
 MonoBehaviour:

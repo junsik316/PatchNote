@@ -8,8 +8,8 @@ GameObject:
   m_PrefabAsset: {fileID: 0}
   serializedVersion: 6
   m_Component:
-  - component: {fileID: -7456102038984483211}
   - component: {fileID: 2580696079037951183}
+  - component: {fileID: -7456102038984483211}
   - component: {fileID: 3377615663981300475}
   - component: {fileID: 3449090254080314095}
   - component: {fileID: 8703128147124175721}
@@ -32,11 +32,27 @@ Transform:
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
-  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_LocalScale: {x: 2, y: 2, z: 2}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &-7456102038984483211
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5326051388432116745}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1a6fcb0295d84dd986ab2d1b4eff9b67, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::FallDamage2D
+  safeLandingSpeed: 15
+  damagePerExcessSpeed: 4
+  minLandingNormalY: 0.65
+  repeatedLandingCooldown: 0.2
 --- !u!212 &3377615663981300475
 SpriteRenderer:
   serializedVersion: 2
@@ -87,7 +103,7 @@ SpriteRenderer:
   m_SortingOrder: 0
   m_MaskInteraction: 0
   m_Sprite: {fileID: 7482667652216324306, guid: 311925a002f4447b3a28927169b83ea6, type: 3}
-  m_Color: {r: 0.23921568627450981, g: 0.8352941176470589, b: 0.7764705882352941, a: 1}
+  m_Color: {r: 0.23921569, g: 0.8352941, b: 0.7764706, a: 1}
   m_FlipX: 0
   m_FlipY: 0
   m_DrawMode: 0
@@ -157,15 +173,38 @@ MonoBehaviour:
   rb: {fileID: -3959729378442348651}
   moveSpeed: 4.2
   archetype: 1
+  poiseThresholdOverride: 0
+  poiseBreakHorizontalMultiplier: 1.5
+  poiseBreakLiftMultiplier: 1.15
+  poiseBreakStunDuration: 1.5
+  poiseRecoveryDelay: 3
+  poiseRecoveryPerSecond: 0.2
+  warningSeconds: 0.2
+  parrySeconds: 0.2
+  attackStartFraction: 0.75
   knockbackResistance: 0
+  minGroundNormalY: 0.65
+  groundProbeDistance: 0.12
+  landingRecovery: 0.15
   detectionRange: 16
   loseRange: 20
   attackRange: 12
   attackDamage: 10
   attackInterval: 1.5
+  edgeLookAhead: 0.22
+  maxVoluntaryDrop: 0.45
+  landingMargin: 0.12
   preferredMinDistance: 9
   preferredMaxDistance: 12
+  windup: 0.45
   leapDistance: 12
+  leapUpSpeed: 4.8
+  leapPoiseDamageMultiplier: 1
+  contactRange: 0.55
+  retreatDistance: 2.8
+  retreatUpSpeed: 3.8
+  retreatRecovery: 0.35
+  maxAimedLeapSpeedMultiplier: 1.5
 --- !u!50 &-3959729378442348651
 Rigidbody2D:
   serializedVersion: 5
@@ -206,19 +245,3 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::EnemyLife
   maxHealth: 21
---- !u!114 &-7456102038984483211
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 5326051388432116745}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 1a6fcb0295d84dd986ab2d1b4eff9b67, type: 3}
-  m_Name:
-  m_EditorClassIdentifier: Assembly-CSharp::FallDamage2D
-  safeLandingSpeed: 15
-  damagePerExcessSpeed: 4
-  minLandingNormalY: 0.65
-  repeatedLandingCooldown: 0.2
