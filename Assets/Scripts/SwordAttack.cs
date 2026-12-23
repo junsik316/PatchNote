@@ -97,6 +97,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private void OnDisable()
     {
+        if (swingFx) swingFx.Stop();
         StopSwordWave();
         ClearBowProjectiles();
         CancelWeaponMotion();
@@ -269,8 +270,12 @@ public sealed partial class SwordAttack : MonoBehaviour
     }
 
     // Both inputs play this effect. Only Swing() evaluates melee hits.
+    private PatchVfx swingFx;
     private void PlaySwordSwing(Vector2 axis)
     {
+        if (swingFx) swingFx.Stop();
+        swingFx = PatchVfx.Play("Slash", bodyCollider.bounds.center + (Vector3)axis * .65f,
+            transform, SwordAngle(axis), false, swingVisualDuration, 4);
         if (!slashLine) return;
         if (slashRoutine != null) StopCoroutine(slashRoutine);
         if (!bladeView)
@@ -294,7 +299,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private IEnumerator AnimateSlash(Vector2 axis)
     {
-        slashLine.enabled = true;
+        slashLine.enabled = !swingFx;
         float elapsed = 0f;
         float duration = Mathf.Max(0.05f, swingVisualDuration);
 

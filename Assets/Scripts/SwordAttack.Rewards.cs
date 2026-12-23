@@ -18,6 +18,7 @@ public sealed partial class SwordAttack
     private float swordWaveReadyAt;
     private Coroutine swordWaveRoutine;
     private LineRenderer swordWaveVisual;
+    private PatchVfx waveFx;
     private float direction, dashStartX, dashSpeed, dashAcceleration, landedAt = -1f;
     [SerializeField, Min(1f)] private float spearDashSpeedMultiplier = 1.2f;
     [SerializeField, Min(.01f)] private float spearDashAccelerationTime = 5f;
@@ -97,6 +98,7 @@ public sealed partial class SwordAttack
         Vector2 axis = SwordAim();
         PlaySwordSwing(axis);
         float angle = SwordAngle(axis);
+        waveFx = PatchVfx.Play("Wave", pos, null, angle, true);
         float remaining = swordWaveRange;
         var waveHits = new HashSet<EnemyLife>();
         if (slashMaterial != null && swordWaveVisual == null)
@@ -141,11 +143,14 @@ public sealed partial class SwordAttack
             RenderSwordWave(pos, axis);
         }
         if (swordWaveVisual != null) swordWaveVisual.enabled = false;
+        if (waveFx) waveFx.Stop();
+        waveFx = null;
         swordWaveRoutine = null;
     }
 
     private void RenderSwordWave(Vector2 pos, Vector2 axis)
     {
+        if (waveFx) { waveFx.transform.position = pos; return; }
         if (swordWaveVisual == null) return;
         swordWaveVisual.enabled = true;
         swordWaveVisual.SetPosition(0, pos + Vector2.Perpendicular(axis) * .65f - axis * .25f);
@@ -155,6 +160,8 @@ public sealed partial class SwordAttack
 
     private void StopSwordWave()
     {
+        if (waveFx) waveFx.Stop();
+        waveFx = null;
         if (swordWaveRoutine != null) StopCoroutine(swordWaveRoutine);
         swordWaveRoutine = null;
         if (swordWaveVisual != null) swordWaveVisual.enabled = false;
@@ -185,6 +192,8 @@ public sealed partial class SwordAttack
         }
         else
             Strike(false);
+        if (!hammer) PatchVfx.Play(dash ? "Dash" : "Thrust", bodyCollider.bounds.center,
+            transform, direction < 0 ? 180f : 0f);
         ShowWeapon(dash ? .32f : hammer ? .29f : .2f, false);
     }
 
@@ -211,7 +220,10 @@ public sealed partial class SwordAttack
         float previousCharge = dashChargeTime;
         dashChargeTime += Time.fixedDeltaTime;
         if (previousCharge < spearDashAccelerationTime && dashChargeTime >= spearDashAccelerationTime)
+        {
             dashFullChargeAt = Time.time;
+            PatchVfx.Play("Charge", bodyCollider.bounds.center + Vector3.right * direction, transform);
+        }
         Strike(false);
         if (motion != Motion.Dash) return true;
         dashSpeed = Mathf.MoveTowards(dashSpeed, motor.RunSpeed * spearDashSpeedMultiplier,
@@ -251,6 +263,7 @@ public sealed partial class SwordAttack
             slamDownwardSpeed = 0f;
             Strike(true, impactMultiplier);
             RestoreSlamEnemyCollisions();
+            PatchVfx.Play("Slam", new Vector3(bodyCollider.bounds.center.x, bodyCollider.bounds.min.y, transform.position.z));
             ShowWeapon(.3f, true);
             return;
         }

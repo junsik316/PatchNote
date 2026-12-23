@@ -63,12 +63,16 @@ public sealed class V142Elite : EnemyController
     {
         float now=Time.time;
         v141.state="Special";
+        if (Role=="Summoner") PatchVfx.Play("Summon", new Vector2(Origin.x,FormationBody.min.y), transform);
         if(Role=="Summoner"){specialAt=now+20;Summon();return;}
         bool command=Role=="Commander";
         specialAt=now+(command?40:Role=="Healer"?healInterval:guardInterval);
         foreach(var ally in Battle.ModuleMembers(v141.HomeModule,true))
         {
             if(ally==v141) continue;
+            var bounds=ally.unit.FormationBody;
+            PatchVfx.Play(command?"Command":Role=="Healer"?"Heal":"Guard",
+                new Vector2(bounds.center.x,bounds.min.y),ally.unit.transform);
             if(command) ally.boostEnd=now+20;
             else if(Role=="Healer") ally.hp.HealFraction(healFraction);
             else ally.guardEnd=Mathf.Max(ally.guardEnd,now+guardDuration);
@@ -83,7 +87,11 @@ public sealed class V142Elite : EnemyController
             if(a==v141 || a.shield>0 && a.shieldEnd>Time.time) continue;
             if(best==null || a.hp.CurrentHealth/a.hp.MaxHealth<best.hp.CurrentHealth/best.hp.MaxHealth) best=a;
         }
-        if(best!=null){best.shield=shieldHP;best.shieldEnd=Time.time+shieldDuration;}
+        if(best!=null)
+        {
+            var bounds=best.unit.FormationBody;
+            PatchVfx.Play("Shield",new Vector2(bounds.center.x,bounds.min.y),best.unit.transform);
+            best.shield=shieldHP;best.shieldEnd=Time.time+shieldDuration;}
         nextAttackTime=Time.time+supportAttackInterval;
     }
 
@@ -185,6 +193,7 @@ public sealed class V142Elite : EnemyController
         if(phase==Phase.Swing)
         {
             if(Time.time<end) return;
+            PatchVfx.Play("EnemySlash",center,null,angle,false,.16f);
             foreach(var hit in Physics2D.OverlapBoxAll(center,size,angle))
             {
                 if(hit.isTrigger || (hit.transform!=player && !hit.transform.IsChildOf(player))) continue;
@@ -220,6 +229,7 @@ public sealed class V142Elite : EnemyController
         }
         Draw(Origin,Origin+direction*length,fire?.3f:phase==Phase.Lock?.08f:.035f,fire?Color.yellow:Color.red);
         if(!fire) return;
+        PatchVfx.Play("Charge",Origin);
         phase=Phase.Beam;
         end=Time.time+.2f;
         var hp=player.GetComponentInChildren<IDamagable>();

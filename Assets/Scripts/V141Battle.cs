@@ -34,6 +34,7 @@ public partial class V141Battle : MonoBehaviour
     [Min(.1f)] public float approachTimeout=1.25f;
     [Min(0f)] public float meleeStartGap=.25f;
     float nextMeleeStart;
+    public bool showFormationDebugText;
     public V144Rock pressurePrefab;
     Collider2D playerBody;
     Rigidbody2D playerRb;
@@ -105,6 +106,18 @@ public partial class V141Battle : MonoBehaviour
         internal EnemyLife hp;
         internal G origin,anchor;
         internal TextMesh label;
+        internal PatchVfx emote;
+        internal string emoteKey;
+        internal void UpdateEmote(string key)
+        {
+            if(key==emoteKey) return;
+            if(emote) emote.Stop();
+            emoteKey=key;
+            if(key==null) return;
+            Bounds b=unit.FormationBody;
+            emote=PatchVfx.Play(key,new Vector3(b.center.x,b.max.y+.56f,b.center.z),
+                unit.transform,0f,key!="Alert",key=="Alert"?.7f:0f,101);
+        }
         internal float target,start,last,wait,change,until,reserved,launch,land,timeout,phase;
         internal bool freeAttack,seen,held,broken,patrol,rest,disrupted;
         internal int side,rank;
@@ -418,6 +431,13 @@ public partial class V141Battle : MonoBehaviour
             else if(a.until>now && Mathf.Abs(a.target-a.X)<.2f) a.state="Recovery";
             float t=Mathf.Repeat(now,1.6f);
             bool sleep=a.rest&&!a.seen;
+            a.UpdateEmote(showFormationDebugText ? null :
+                a.unit.IsPoiseStunned ? "Stun" :
+                active && now-a.change<.7f ? "Alert" :
+                a.retiring || a.until>now ? "Retreat" :
+                !active && sleep ? "Sleep" : !active && !a.patrol ? "Idle" : null);
+            if(showFormationDebugText)
+            {
             a.label.text=a.timeout>0?"Hop":a.unit.IsPoiseStunned?"Stagger":
                 a.retiring?"Yield":a.unit.V141Engaged && a.freeAttack?"Throw":a.state;
             if(a.OpportunityPending || a.opportunityAttack) a.label.text+=" O";
@@ -431,6 +451,8 @@ public partial class V141Battle : MonoBehaviour
             if(a.shieldEnd>now && a.shield>0) a.label.text+=" Shield";
             a.label.color=a.timeout>0?Color.cyan:active?new Color(1f,.65f,.25f):Color.white;
             a.label.transform.position=new Vector3(a.unit.FormationBody.center.x,a.unit.FormationBody.max.y+1.1f,-2);
+            }
+            else if(a.label.text.Length>0) a.label.text="";
             bool broke=a.unit.IsPoiseStunned && !a.broken;
             a.broken=a.unit.IsPoiseStunned;
             if(a.selected && !a.retiring && (broke || a.held && !a.unit.V141Engaged && a.Weak)) Swap(a);

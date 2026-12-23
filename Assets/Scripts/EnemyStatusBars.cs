@@ -140,7 +140,8 @@ public sealed class EnemyStatusBars : MonoBehaviour
         if (stunned && !wasStunned) stunStartedAt = Time.time;
         wasStunned = stunned;
         foreach (var piece in fragments) piece.enabled = stunned;
-        foreach (var star in stars) star.enabled = stunned;
+        bool legacyStars = stunned && (enemy.v141 == null || !enemy.v141.emote);
+        foreach (var star in stars) star.enabled = legacyStars;
         if (stunTextRenderer != null) stunTextRenderer.enabled = stunned;
         if (!alive) return;
 

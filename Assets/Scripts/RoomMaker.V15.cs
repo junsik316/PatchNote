@@ -143,7 +143,11 @@ public partial class RoomMaker:MonoBehaviour
                 string asset=g.module=="Camp"?"CampMain":"CampSupply";
                 var prefab=Resources.Load<GameObject>("Structures/Camp/"+asset);
                 Vector3 center=origin+new Vector3(g.x+g.width*.5f,g.yQ*.25f,0);
-                if(ShowCampStructures && prefab) Instantiate(prefab,center,Quaternion.identity,v15Root.transform);
+                if(ShowCampStructures && prefab)
+                {
+                    var propRoot=Instantiate(prefab,center,Quaternion.identity,v15Root.transform);
+                    if(g.module=="Camp") PatchVfx.Play("Camp",center,propRoot.transform,0f,true);
+                }
                 if(g.module!="Storage") continue;
                 for(int j=-1;j<=1;j++)
                 {
@@ -152,6 +156,7 @@ public partial class RoomMaker:MonoBehaviour
                     var box=new GameObject(j==0?"Chest":"Breakable");
                     box.transform.SetParent(v15Root.transform,false);
                     box.transform.position=center+new Vector3(j*2,.55f,-.3f);
+                    if(j==0) PatchVfx.Play("Chest",box.transform.position,box.transform,0f,true);
                     var prop=box.AddComponent<V141Storage>();
                     prop.roomData=data;prop.rewardId=rewardId;prop.chest=j==0;
                     var sprite=box.AddComponent<SpriteRenderer>();

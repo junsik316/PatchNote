@@ -303,11 +303,12 @@ public sealed partial class SwordAttack
             bool collision = TryGetBowCollision(shot.position, end, out Vector2 impactPoint, out EnemyLife target);
             var rock=V144Rock.FirstOnSegment(shot.position,end,out Vector2 rockPoint,dt);
             if(rock && (!collision || (rockPoint-shot.position).sqrMagnitude<(impactPoint-shot.position).sqrMagnitude))
-            { rock.Remove(); collision=true; target=null; }
+            { rock.Remove(); impactPoint=rockPoint; collision=true; target=null; }
 
             shot.remaining -= dt;
             if (collision || shot.remaining <= 0f)
             {
+                if (collision) PatchVfx.Play("Arrow", impactPoint, null, SwordAngle(shot.velocity));
                 RemoveBowShot(i);
                 if (target != null)
                 {
