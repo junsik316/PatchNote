@@ -64,8 +64,9 @@ public class EnemyController : MonoBehaviour
     public virtual bool IsAttackWindup => false;
     public virtual bool IsAttackPoiseActive => IsAttackWindup;
     protected virtual bool AllowAirborneAttackPoise => false;
-    public float PoiseThreshold => poiseThresholdOverride > 0f
-        ? poiseThresholdOverride : DefaultPoiseThreshold(Archetype);
+    internal float StagePoiseMultiplier { get; set; } = 1f;
+    public float PoiseThreshold => StagePoiseMultiplier * (poiseThresholdOverride > 0f
+        ? poiseThresholdOverride : DefaultPoiseThreshold(Archetype));
     public float AccumulatedPoiseDamage => accumulatedPoiseDamage;
     public float RemainingPoiseFraction => Mathf.Clamp01(
         1f - accumulatedPoiseDamage / Mathf.Max(0.01f, PoiseThreshold));

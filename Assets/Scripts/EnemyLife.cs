@@ -13,6 +13,31 @@ public class EnemyLife : MonoBehaviour
     private bool isDead;
     private int bleedStacks;
     private float nextBleed, bleedUntil;
+    private PatchVfx bleedFx;
+
+    private void StopBleedFx()
+    {
+        if (bleedFx) bleedFx.Stop();
+        bleedFx = null;
+    }
+
+    private void OnDisable() => StopBleedFx();
+
+    private void ShowBleed()
+    {
+        if (bleedFx || !enemy || !isActiveAndEnabled) return;
+        var bounds = enemy.FormationBody;
+        var feet = new Vector3(bounds.center.x, bounds.min.y, bounds.center.z);
+        // The 40x56 sheet has its foot pivot 49 pixels below the top.
+        float scale = bounds.size.y / Mathf.Max(.01f, bounds.size.x, bounds.size.y) * (40f / 49f);
+        bleedFx = PatchVfx.Play("Bleeding", feet, enemy.transform, loop:true,
+            order:16, scale:scale, target:enemy.transform);
+    }
+
+    private void OnEnable()
+    {
+        if (!isDead && bleedStacks > 0 && Time.time < bleedUntil) ShowBleed();
+    }
 
     public void ApplyBleed()
     {
@@ -21,6 +46,7 @@ public class EnemyLife : MonoBehaviour
         if (bleedStacks == 0) nextBleed = Time.time + 1f;
         bleedStacks = Mathf.Min(2, bleedStacks + 1);
         bleedUntil = Time.time + 4f;
+        ShowBleed();
     }
 
     private void Update()
@@ -31,7 +57,11 @@ public class EnemyLife : MonoBehaviour
             nextBleed += 1f;
             TakeDamage(2f * bleedStacks);
         }
-        if (Time.time >= bleedUntil) bleedStacks = 0;
+        if (Time.time >= bleedUntil)
+        {
+            bleedStacks = 0;
+            StopBleedFx();
+        }
     }
     private EnemyStatusBars statusBars;
 
@@ -62,8 +92,12 @@ public class EnemyLife : MonoBehaviour
         enemy = controller;
         isDead = false;
         bleedStacks = 0;
+        StopBleedFx();
+        // Stage 1 is baseline. Derive both stats anew, including for summoned units.
+        int stage = owner ? Mathf.Clamp(owner.StageNumber, 1, 4) : 1;
+        if (enemy) enemy.StagePoiseMultiplier = Mathf.Lerp(1f, 1.5f, (stage - 1) / 3f);
         effectiveMaxHealth = Mathf.Max(1f,
-            Mathf.Max(1f, maxHealth) * Mathf.Max(0.1f, healthMultiplier));
+            Mathf.Max(1f, maxHealth) * Mathf.Max(0.1f, healthMultiplier) * stage);
         currentHealth = effectiveMaxHealth;
     }
 
@@ -100,6 +134,7 @@ public class EnemyLife : MonoBehaviour
             return;
 
         isDead = true;
+        StopBleedFx();
         if (enemy) PatchVfx.Play("Death", enemy.FormationBody.center, target: enemy.transform);
         currentHealth = 0f;
         if (statusBars != null) statusBars.Refresh();

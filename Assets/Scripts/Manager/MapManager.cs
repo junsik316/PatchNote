@@ -307,7 +307,7 @@ public class MapManager : MonoBehaviour
         }
 
         enemySpawner.SpawnEnemies(
-            currentNode, roomMaker.platforms, roomMaker.tilemap, player.transform);
+            currentNode, roomMaker.platforms, roomMaker.tilemap, player.transform, stageNumber);
 
         int enemyCount = enemySpawner.GetAliveEnemyCount();
         if (enemyCount > 0)

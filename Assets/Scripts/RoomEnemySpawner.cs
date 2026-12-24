@@ -58,12 +58,16 @@ public class RoomEnemySpawner : MonoBehaviour
     public event Action AllEnemiesDefeated;
 
     // 현재 방에 적 생성
+    public int StageNumber { get; private set; } = 1;
+
     public void SpawnEnemies(
         MapTree.Node node,
         List<RoomMaker.Platform> platforms,
         Tilemap tilemap,
-        Transform player)
+        Transform player,
+        int stageNumber = 1)
     {
+        StageNumber = Mathf.Max(1, stageNumber);
         if (node == null)
         {
             ClearEnemies();
