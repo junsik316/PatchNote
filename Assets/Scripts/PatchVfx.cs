@@ -59,7 +59,7 @@ public sealed class PatchVfx : MonoBehaviour
     }
 
     public static PatchVfx Play(string key,Vector3 position,Transform anchor=null,float angle=0f,
-        bool loop=false,float seconds=0f,int order=12)
+        bool loop=false,float seconds=0f,int order=12, float scale =1f, Transform target = null)
     {
         var c=Get(key);
         if(c==null) return null;
@@ -76,6 +76,46 @@ public sealed class PatchVfx : MonoBehaviour
         fx.attached=anchor!=null;
         if(anchor) fx.offset=position-anchor.position;
         go.transform.SetPositionAndRotation(position,Quaternion.Euler(0,0,angle));
+        // 기본 크기 배율
+        float finalScale = scale;
+
+        // 대상 오브젝트에 맞춰 크기 자동 조절
+        if (target != null)
+        {
+            float targetSize = 0f;
+
+            // 콜라이더 크기 우선 사용
+            if (target.TryGetComponent<Collider2D>(out var col))
+            {
+                targetSize = Mathf.Max(
+                    col.bounds.size.x,
+                    col.bounds.size.y
+                );
+            }
+
+            // 콜라이더가 없으면 스프라이트 크기 사용
+            if (targetSize <= 0f &&
+                target.TryGetComponent<SpriteRenderer>(out var sr))
+            {
+                targetSize = Mathf.Max(
+                    sr.bounds.size.x,
+                    sr.bounds.size.y
+                );
+            }
+
+            // 기존 이펙트 크기를 대상 크기에 맞춰 보정
+            if (targetSize > 0f && c.width > 0f)
+            {
+                finalScale *= targetSize / c.width;
+            }
+        }
+
+        // 원본 비율을 유지하며 크기 적용
+        go.transform.localScale = new Vector3(
+            finalScale,
+            finalScale,
+            1f
+        );
         return fx;
     }
 

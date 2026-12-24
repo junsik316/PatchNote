@@ -98,7 +98,7 @@ public sealed partial class SwordAttack
         Vector2 axis = SwordAim();
         PlaySwordSwing(axis);
         float angle = SwordAngle(axis);
-        waveFx = PatchVfx.Play("Wave", pos, null, angle, true);
+        waveFx = PatchVfx.Play("Wave", pos, null, angle, true, 0f, slashLine.sortingOrder + 1, 1.5f ,this.transform);
         float remaining = swordWaveRange;
         var waveHits = new HashSet<EnemyLife>();
         if (slashMaterial != null && swordWaveVisual == null)
