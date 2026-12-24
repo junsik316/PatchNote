@@ -173,7 +173,7 @@ public abstract class TelegraphedMeleeController : EnemyController
         if (fill != null) fill.enabled = false;
         recoverAt = Time.time + attackRecovery;
         nextAttackTime = Time.time + Mathf.Max(attackInterval, attackRecovery);
-        PatchVfx.Play("EnemySlash",attackCenter,null,attackAngle,false,.16f);
+        PatchVfx.Play("EnemySlash",attackCenter,null,attackAngle,false,.16f, target: transform);
         foreach (Collider2D hit in Physics2D.OverlapBoxAll(attackCenter, area.size, attackAngle))
         {
             if (hit == null || hit.isTrigger || player == null ||

@@ -308,7 +308,7 @@ public sealed partial class SwordAttack
             shot.remaining -= dt;
             if (collision || shot.remaining <= 0f)
             {
-                if (collision) PatchVfx.Play("Arrow", impactPoint, null, SwordAngle(shot.velocity));
+                if (collision) PatchVfx.Play("Arrow", impactPoint, null, SwordAngle(shot.velocity), target: target != null ? target.transform : transform);
                 RemoveBowShot(i);
                 if (target != null)
                 {

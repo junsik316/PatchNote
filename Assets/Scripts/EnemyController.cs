@@ -137,7 +137,7 @@ public class EnemyController : MonoBehaviour
             player.GetComponentInParent<Playercontroller>() != attacker ||
             CurrentWarningPhase != 2) return false;
         parried = true;
-        PatchVfx.Play("Parry", (FormationBody.center + attacker.transform.position) * .5f, null, 0f, false, .32f, 20);
+        PatchVfx.Play("Parry", (FormationBody.center + attacker.transform.position) * .5f, null, 0f, false, .32f, 20, target: transform);
         return true;
     }
 
@@ -538,7 +538,7 @@ public class EnemyController : MonoBehaviour
         if (pendingPoiseStun)
         {
             pendingPoiseStun = false;
-            PatchVfx.Play("Break", FormationBody.center);
+            PatchVfx.Play("Break", FormationBody.center, target: transform);
             poiseStunUntil = Time.time + Mathf.Max(0f, poiseBreakStunDuration);
             needsLandingRecovery = false;
             recoveryUntil = 0f;

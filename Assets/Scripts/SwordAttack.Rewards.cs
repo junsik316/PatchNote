@@ -98,7 +98,7 @@ public sealed partial class SwordAttack
         Vector2 axis = SwordAim();
         PlaySwordSwing(axis);
         float angle = SwordAngle(axis);
-        waveFx = PatchVfx.Play("Wave", pos, null, angle, true, 0f, slashLine.sortingOrder + 1, 1.5f ,this.transform);
+        waveFx = PatchVfx.Play("Wave", pos, null, angle, true, 0f, slashLine.sortingOrder + 1, target: transform);
         float remaining = swordWaveRange;
         var waveHits = new HashSet<EnemyLife>();
         if (slashMaterial != null && swordWaveVisual == null)
@@ -193,7 +193,7 @@ public sealed partial class SwordAttack
         else
             Strike(false);
         if (!hammer) PatchVfx.Play(dash ? "Dash" : "Thrust", bodyCollider.bounds.center,
-            transform, direction < 0 ? 180f : 0f);
+            transform, direction < 0 ? 180f : 0f, target: transform);
         ShowWeapon(dash ? .32f : hammer ? .29f : .2f, false);
     }
 
@@ -222,7 +222,7 @@ public sealed partial class SwordAttack
         if (previousCharge < spearDashAccelerationTime && dashChargeTime >= spearDashAccelerationTime)
         {
             dashFullChargeAt = Time.time;
-            PatchVfx.Play("Charge", bodyCollider.bounds.center + Vector3.right * direction, transform);
+            PatchVfx.Play("Charge", bodyCollider.bounds.center + Vector3.right * direction, transform, target: transform);
         }
         Strike(false);
         if (motion != Motion.Dash) return true;
@@ -263,7 +263,7 @@ public sealed partial class SwordAttack
             slamDownwardSpeed = 0f;
             Strike(true, impactMultiplier);
             RestoreSlamEnemyCollisions();
-            PatchVfx.Play("Slam", new Vector3(bodyCollider.bounds.center.x, bodyCollider.bounds.min.y, transform.position.z));
+            PatchVfx.Play("Slam", new Vector3(bodyCollider.bounds.center.x, bodyCollider.bounds.min.y, transform.position.z), target: transform);
             ShowWeapon(.3f, true);
             return;
         }

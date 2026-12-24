@@ -59,7 +59,7 @@ public sealed class PatchVfx : MonoBehaviour
     }
 
     public static PatchVfx Play(string key,Vector3 position,Transform anchor=null,float angle=0f,
-        bool loop=false,float seconds=0f,int order=12, float scale =1f, Transform target = null)
+        bool loop=false,float seconds=0f,int order=12, float scale = 1.3f, Transform target = null)
     {
         var c=Get(key);
         if(c==null) return null;
@@ -76,15 +76,15 @@ public sealed class PatchVfx : MonoBehaviour
         fx.attached=anchor!=null;
         if(anchor) fx.offset=position-anchor.position;
         go.transform.SetPositionAndRotation(position,Quaternion.Euler(0,0,angle));
-        // ±âº» Å©±â ¹èÀ²
+        // ê¸°ë³¸ í¬ê¸° ë°°ìœ¨
         float finalScale = scale;
 
-        // ´ë»ó ¿ÀºêÁ§Æ®¿¡ ¸ÂÃç Å©±â ÀÚµ¿ Á¶Àı
+        // ëŒ€ìƒ ì˜¤ë¸Œì íŠ¸ì— ë§ì¶° í¬ê¸° ìë™ ì¡°ì ˆ
         if (target != null)
         {
             float targetSize = 0f;
 
-            // Äİ¶óÀÌ´õ Å©±â ¿ì¼± »ç¿ë
+            // ì½œë¼ì´ë” í¬ê¸° ìš°ì„  ì‚¬ìš©
             if (target.TryGetComponent<Collider2D>(out var col))
             {
                 targetSize = Mathf.Max(
@@ -93,7 +93,7 @@ public sealed class PatchVfx : MonoBehaviour
                 );
             }
 
-            // Äİ¶óÀÌ´õ°¡ ¾øÀ¸¸é ½ºÇÁ¶óÀÌÆ® Å©±â »ç¿ë
+            // ì½œë¼ì´ë”ê°€ ì—†ìœ¼ë©´ ìŠ¤í”„ë¼ì´íŠ¸ í¬ê¸° ì‚¬ìš©
             if (targetSize <= 0f &&
                 target.TryGetComponent<SpriteRenderer>(out var sr))
             {
@@ -103,14 +103,14 @@ public sealed class PatchVfx : MonoBehaviour
                 );
             }
 
-            // ±âÁ¸ ÀÌÆåÆ® Å©±â¸¦ ´ë»ó Å©±â¿¡ ¸ÂÃç º¸Á¤
+            // ê¸°ì¡´ ì´í™íŠ¸ í¬ê¸°ë¥¼ ëŒ€ìƒ í¬ê¸°ì— ë§ì¶° ë³´ì •
             if (targetSize > 0f && c.width > 0f)
             {
                 finalScale *= targetSize / c.width;
             }
         }
 
-        // ¿øº» ºñÀ²À» À¯ÁöÇÏ¸ç Å©±â Àû¿ë
+        // ì›ë³¸ ë¹„ìœ¨ì„ ìœ ì§€í•˜ë©° í¬ê¸° ì ìš©
         go.transform.localScale = new Vector3(
             finalScale,
             finalScale,

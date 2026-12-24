@@ -275,7 +275,7 @@ public sealed partial class SwordAttack : MonoBehaviour
     {
         if (swingFx) swingFx.Stop();
         swingFx = PatchVfx.Play("Slash", bodyCollider.bounds.center + (Vector3)axis * .65f,
-            transform, SwordAngle(axis), false, swingVisualDuration, 4);
+            transform, SwordAngle(axis), false, swingVisualDuration, 4, target: transform);
         if (!slashLine) return;
         if (slashRoutine != null) StopCoroutine(slashRoutine);
         if (!bladeView)

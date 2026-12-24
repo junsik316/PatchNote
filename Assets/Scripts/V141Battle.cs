@@ -116,7 +116,7 @@ public partial class V141Battle : MonoBehaviour
             if(key==null) return;
             Bounds b=unit.FormationBody;
             emote=PatchVfx.Play(key,new Vector3(b.center.x,b.max.y+.56f,b.center.z),
-                unit.transform,0f,key!="Alert",key=="Alert"?.7f:0f,101);
+                unit.transform,0f,key!="Alert",key=="Alert"?.7f:0f,101, target: unit.transform);
         }
         internal float target,start,last,wait,change,until,reserved,launch,land,timeout,phase;
         internal bool freeAttack,seen,held,broken,patrol,rest,disrupted;

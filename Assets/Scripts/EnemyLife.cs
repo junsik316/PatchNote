@@ -86,7 +86,7 @@ public class EnemyLife : MonoBehaviour
         if (enemy && enemy.v141 != null && !float.IsInfinity(amount))
             safeDamage = enemy.v141.AbsorbShield(safeDamage);
         if (enemy && safeDamage > 0 && currentHealth > safeDamage)
-            PatchVfx.Play("Hit", enemy.FormationBody.center, null, 0f, false, .18f);
+            PatchVfx.Play("Hit", enemy.FormationBody.center, null, 0f, false, .18f, target: enemy.transform);
         currentHealth = Mathf.Max(0f, currentHealth - safeDamage);
         if (statusBars != null) statusBars.Refresh();
 
@@ -100,7 +100,7 @@ public class EnemyLife : MonoBehaviour
             return;
 
         isDead = true;
-        if (enemy) PatchVfx.Play("Death", enemy.FormationBody.center);
+        if (enemy) PatchVfx.Play("Death", enemy.FormationBody.center, target: enemy.transform);
         currentHealth = 0f;
         if (statusBars != null) statusBars.Refresh();
 

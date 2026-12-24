@@ -208,7 +208,7 @@ public class Playercontroller : MonoBehaviour
             if (!isOnGround)
             {
                 if (rb.linearVelocity.y < -1f || usedJumps > 0)
-                    PatchVfx.Play("Land", new Vector3(playerCollider.bounds.center.x, playerCollider.bounds.min.y, transform.position.z));
+                    PatchVfx.Play("Land", new Vector3(playerCollider.bounds.center.x, playerCollider.bounds.min.y, transform.position.z), target: transform);
                 usedJumps = 0;
             }
 
@@ -243,7 +243,7 @@ public class Playercontroller : MonoBehaviour
         isJumping = true;
         isDoubleJumped = usedJumps >= 2;
         PatchVfx.Play(isDoubleJumped ? "Double" : "Jump",
-            new Vector3(playerCollider.bounds.center.x, playerCollider.bounds.min.y, transform.position.z));
+            new Vector3(playerCollider.bounds.center.x, playerCollider.bounds.min.y, transform.position.z), target: transform);
 
         // Critical fix: RESET vertical ascent speed rather than ADDING
         // an impulse to the first jump's remaining upward velocity.
