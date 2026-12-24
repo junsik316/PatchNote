@@ -124,21 +124,49 @@ public class EnemyController : MonoBehaviour
     private int CurrentWarningPhase => WarningPhase(warningEnd-Time.time,warningSeconds,parrySeconds);
     // Read-only presentation signals; parry timing and hit validation stay here.
     public int ArtWarningPhase => ParryAttackActive ? CurrentWarningPhase : -1;
-    public bool ArtParried => ParryAttackActive && parried;
+    private float recoilUntil;
+    private float recoilSide;
+    public bool ArtParried => Time.time < recoilUntil;
+    internal float ParryLean
+    {
+        get
+        {
+            float t = .35f - (recoilUntil - Time.time);
+            return -recoilSide * 25f * Mathf.SmoothStep(0, 1, t / .04f)
+                * (1f - Mathf.SmoothStep(0, 1, (t - .1f) / .25f));
+        }
+    }
     public float ArtWarningRemaining => ParryAttackActive ? Mathf.Max(0,warningEnd-Time.time) : 0;
     protected bool WarningVisible => parryActive && CurrentWarningPhase >= 1 && CurrentWarningPhase <= 2;
     protected Color WarningColor => parried ? new Color(.65f, 1f, 1f, 1f) : CurrentWarningPhase == 2
         ? new Color(.15f, 1f, .4f, 1f) : new Color(1f, .78f, .08f, 1f);
     // Called only after the player's real weapon hitbox/projectile has
     // connected. A single attack ID can be parried at most once.
-    public bool TryParryHit(Playercontroller attacker)
+    public bool TryParryHit(Playercontroller attacker, float impact = 0f)
     {
         if (!ParryAttackActive || parried || !player || !attacker ||
             player.GetComponentInParent<Playercontroller>() != attacker ||
             CurrentWarningPhase != 2) return false;
         parried = true;
-        PatchVfx.Play("Parry", (FormationBody.center + attacker.transform.position) * .5f, null, 0f, false, .32f, 20, scale:3f, target: transform, unscaledTime:true);
-        if (attacker.TryGetComponent<SwordAttack>(out var weapon)) weapon.PlayParryFeedback();
+        Vector3 origin = attacker.TryGetComponent<Collider2D>(out var body)
+            ? body.bounds.center : attacker.transform.position;
+        Vector3 contact = (FormationBody.center + origin) * .5f;
+        recoilSide = Mathf.Sign(FormationBody.center.x - origin.x);
+        recoilUntil = Time.time + .35f;
+        PatchVfx.Play("Parry", contact, null, 0f, false, .32f, 20, scale:3f, target: transform, unscaledTime:true);
+        if (attacker.TryGetComponent<SwordAttack>(out var weapon))
+            weapon.PlayParryFeedback(origin, contact);
+        // Cancel before damage callbacks. Preserve the windup multiplier for this single impact.
+        if (pressurePending && v141 != null && v141.freeAttack) v141.disrupted = true;
+        if ((v141 != null && v141.Protected) || !rb || rb.bodyType != RigidbodyType2D.Dynamic)
+        {
+            CancelPressure();
+            CloseParryWarning();
+            CancelAttack();
+            ResetWindupPoise();
+            staggerUntil = Mathf.Max(staggerUntil, recoilUntil);
+        }
+        else ApplyImpact(recoilSide, 4f, 2.4f, .35f, impact, false, parryRecoil:true);
         return true;
     }
 
@@ -354,6 +382,7 @@ public class EnemyController : MonoBehaviour
         CloseParryWarning();
         accumulatedPoiseDamage = 0f;
         poiseRecoveryAt = 0f;
+        recoilUntil = 0f;
         staggerUntil = 0f;
         pendingPoiseStun = false;
         poiseStunUntil = 0f;
@@ -378,7 +407,7 @@ public class EnemyController : MonoBehaviour
     }
 
     private void ApplyImpact(float horizontalDirection, float horizontalSpeed, float upwardSpeed,
-        float staggerDuration, float poiseImpact, bool poiseOnly, bool interruptOnly = false)
+        float staggerDuration, float poiseImpact, bool poiseOnly, bool interruptOnly = false, bool parryRecoil = false)
     {
         if (v141 != null && v141.Protected) return;
         if (formationStopped || rb == null || rb.bodyType != RigidbodyType2D.Dynamic)
@@ -400,7 +429,7 @@ public class EnemyController : MonoBehaviour
         bool pressureInterrupted = !IsPoiseStunned && active && v141 != null &&
             pressurePending && v141.freeAttack && (effective > 0f || !poiseOnly || interruptOnly);
         if (pressureInterrupted) v141.disrupted = true;
-        if (!poiseBroken && !pressureInterrupted &&
+        if (!parryRecoil && !poiseBroken && !pressureInterrupted &&
             (poiseOnly || (active && (AllowAirborneAttackPoise || IsGrounded())))) return;
 
         float horizontalMultiplier = poiseBroken
@@ -422,6 +451,14 @@ public class EnemyController : MonoBehaviour
         CancelAttack();
         ResetWindupPoise();
         if (v141 != null) v141.timeout = 0f;
+        if (parryRecoil)
+        {
+            // Remove incoming momentum without adding a second weapon impulse.
+            var velocity = rb.linearVelocity;
+            rb.linearVelocity = new Vector2(0f, Mathf.Max(0f, velocity.y));
+            impulse.x = direction * horizontalSpeed * horizontalMultiplier * strength;
+            staggerUntil = Mathf.Max(staggerUntil, recoilUntil);
+        }
         rb.AddForce(impulse, ForceMode2D.Impulse);
         if (impulse.sqrMagnitude > .001f) launchedByHit = true;
         if (poiseBroken)

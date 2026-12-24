@@ -21,12 +21,11 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     // Calculate exactly one poise impact per successful basic hit.
     // One melee swing can parry one enemy; normal HP damage is retained.
-    private float BasicHitPoise(EnemyController enemy,float basePoise,ref bool used, bool parryOnly = false)
+    private float BasicHitPoise(EnemyController enemy,float basePoise,ref bool used, out bool deflected, bool parryOnly = false)
     {
-        if(used || !enemy || !enemy.TryParryHit(motor)) return parryOnly ? 0f : basePoise;
-        used=true;
-        Debug.Log("[V14.2.3] Parry success",this);
-        return basePoise*Mathf.Max(1f,parryPoiseMultiplier);
+        deflected = !used && enemy && enemy.TryParryHit(motor, basePoise * Mathf.Max(1f, parryPoiseMultiplier));
+        used |= deflected;
+        return deflected || parryOnly ? 0f : basePoise;
     }
 
     [Header("Forward hit area")]
@@ -206,10 +205,11 @@ public sealed partial class SwordAttack : MonoBehaviour
 
             if (enemy.IsDead) continue;
             var controller = enemy.GetComponent<EnemyController>();
-            float impact=attackPower>0f ? BasicHitPoise(controller,poiseImpact,ref parryUsed,true) : 0f;
+            bool deflected = false;
+            float impact=attackPower>0f ? BasicHitPoise(controller,poiseImpact,ref parryUsed,out deflected,true) : 0f;
             enemy.TakeDamage(attackPower);
 
-            if (!enemy.IsDead && attackPower > 0f)
+            if (!deflected && !enemy.IsDead && attackPower > 0f)
             {
                 if (controller != null)
                     controller.ReceiveKnockback(Mathf.Abs(axis.x) < .001f ? Mathf.Sign(target.bounds.center.x - origin.x) : Mathf.Sign(axis.x),
@@ -370,7 +370,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private void OnDestroy()
     {
-        if (edgeMask) Destroy(edgeMask);
+        DisposeParryView();
         if (bladeSprite) Destroy(bladeSprite);
         if (slashMaterial != null)
             Destroy(slashMaterial);

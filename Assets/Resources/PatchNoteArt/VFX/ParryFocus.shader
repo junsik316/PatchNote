@@ -1,0 +1,51 @@
+Shader "Hidden/PatchNote/ParryFocus"
+{
+    SubShader
+    {
+        Tags { "RenderPipeline"="UniversalPipeline" }
+        Pass
+        {
+            ZTest Always ZWrite Off Cull Off
+            HLSLPROGRAM
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #pragma target 3.5
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
+
+            float4 _ViewMap; // inverse zoom, source offset xy, aspect
+            float4 _Focus;   // projected contact xy, blur, streak opacity
+
+            half4 Frag(Varyings input) : SV_Target
+            {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+                float2 uv = input.texcoord;
+                float2 source = uv * _ViewMap.x + _ViewMap.yz;
+                float2 radial = uv - _Focus.xy;
+                float2 edgeXY = abs(uv * 2.0 - 1.0);
+                float edge = max(edgeXY.x, edgeXY.y);
+                float2 direction = radial * float2(_ViewMap.w, 1.0);
+                float outside = smoothstep(.2, .5, length(direction));
+                float amount = smoothstep(.4, 1.0, edge) * outside;
+                float2 delta = radial * (_Focus.z * amount * .25);
+                half4 color = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, source);
+                [unroll] for (int i = 1; i <= 4; i++)
+                    color += SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, source - i * delta);
+                color *= .2;
+
+                // One tapered streak per sector. No animated noise or full-screen flash.
+                float angle = atan2(direction.y, direction.x + 1e-6);
+                float sector = (angle / 6.2831853 + .5) * 28.0;
+                float seed = frac(sin(floor(sector) * 43.71 + .31) * 1547.42);
+                float start = lerp(.56, .89, seed);
+                float taper = smoothstep(start, 1.04, edge);
+                float dist = abs(frac(sector) - lerp(.2, .8, frac(seed * 7.1)));
+                float width = lerp(.015, .075, frac(seed * 17.3)) * taper;
+                float streak = (1.0 - smoothstep(width, width + .009, dist)) * taper;
+                color.rgb = lerp(color.rgb, half3(.96,.97,1), streak * _Focus.w * outside);
+                return color;
+            }
+            ENDHLSL
+        }
+    }
+}

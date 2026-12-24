@@ -1,0 +1,137 @@
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+using UnityEngine.Rendering.RenderGraphModule;
+using UnityEngine.Rendering.RenderGraphModule.Util;
+
+public sealed partial class SwordAttack
+{
+    [Header("Parry presentation")]
+    [SerializeField, Range(1f, 1.15f)] float parryZoom = 1.08f;
+    [SerializeField, Range(0f, .008f)] float parryShake = .004f;
+    [SerializeField, Range(0f, .06f)] float parryBlur = .025f;
+    [SerializeField, Range(0f, .5f)] float parryLines = .28f;
+
+    Camera parryCamera;
+    Material parryMaterial;
+    ParryPass parryPass;
+    Vector3 contactWorld, pivotWorld;
+    Vector2 kickDirection;
+    float startZoom, startFocus;
+    bool listening;
+
+    float Envelope(float age, float start, float rise) =>
+        Mathf.SmoothStep(start, 1f, age / rise) *
+        (1f - Mathf.SmoothStep(0f, 1f, (age - .4f) / .3f));
+
+    public void PlayParryFeedback(Vector3 origin, Vector3 contact)
+    {
+        if (!isActiveAndEnabled || Time.timeScale <= 0f) return;
+        float age = Time.unscaledTime - parryStart;
+        startZoom = parryFeedback ? Envelope(age, startZoom, .15f) : 0f;
+        startFocus = parryFeedback ? Envelope(age, startFocus, .05f) : 0f;
+        contactWorld = contact;
+        pivotWorld = Vector3.Lerp(origin, contact, .5f);
+        kickDirection = ((Vector2)(contact - origin)).normalized;
+        parryStart = Time.unscaledTime;
+        parryFeedback = true;
+        SyncCombatClock();
+        if (!parryFeedback) return;
+
+        parryCamera = GetComponentInChildren<Camera>();
+        if (!parryCamera || !parryCamera.isActiveAndEnabled) parryCamera = Camera.main;
+        if (!parryMaterial)
+        {
+            var shader = Resources.Load<Shader>("PatchNoteArt/VFX/ParryFocus");
+            if (!shader || !shader.isSupported) return;
+            parryMaterial = CoreUtils.CreateEngineMaterial(shader);
+            parryPass = new ParryPass(parryMaterial);
+        }
+        if (!listening)
+        {
+            RenderPipelineManager.beginCameraRendering += RenderParry;
+            listening = true;
+        }
+    }
+
+    void EndParryView()
+    {
+        if (listening) RenderPipelineManager.beginCameraRendering -= RenderParry;
+        listening = false;
+    }
+
+    void DisposeParryView()
+    {
+        EndParryView();
+        CoreUtils.Destroy(parryMaterial);
+    }
+
+    // Output viewport UV -> original world-camera UV. The same mapping drives cursor aim.
+    Vector4 ViewMap(Camera cam, float age)
+    {
+        float inv = 1f / Mathf.Lerp(1f, parryZoom, Envelope(age, startZoom, .15f));
+        Vector2 pivot = cam.WorldToViewportPoint(pivotWorld);
+        pivot.x = Mathf.Clamp(pivot.x, .2f, .8f);
+        pivot.y = Mathf.Clamp(pivot.y, .2f, .8f);
+        float fade = 1f - Mathf.SmoothStep(0f, 1f, age / .12f);
+        Vector2 wave = kickDirection * Mathf.Sin(age * 155f) +
+            Vector2.Perpendicular(kickDirection) * (.32f * Mathf.Sin(age * 214f));
+        Vector2 offset = pivot * (1f - inv) + Vector2.Scale(Vector2.ClampMagnitude(wave, 1f),
+            new Vector2(1f / cam.aspect, 1f)) * (parryShake * fade);
+        return new Vector4(inv, offset.x, offset.y, cam.aspect);
+    }
+
+    Vector2 ParryAimPixel(Camera cam, Vector2 pixel)
+    {
+        if (!listening || cam != parryCamera || !parryPass.rendered) return pixel;
+        Vector4 map = ViewMap(cam, Time.unscaledTime - parryStart);
+        Rect rect = cam.pixelRect;
+        return rect.position + (pixel - rect.position) * map.x +
+            Vector2.Scale(rect.size, new Vector2(map.y, map.z));
+    }
+
+    void RenderParry(ScriptableRenderContext context, Camera cam)
+    {
+        if (cam != parryCamera || !parryFeedback || !parryMaterial || Time.timeScale <= 0f) return;
+        var renderer = cam.GetUniversalAdditionalCameraData().scriptableRenderer;
+        if (renderer == null) return;
+        float age = Time.unscaledTime - parryStart;
+        float focus = Envelope(age, startFocus, .05f);
+        var map = ViewMap(cam, age);
+        Vector2 hit = cam.WorldToViewportPoint(contactWorld);
+        hit = (hit - new Vector2(map.y, map.z)) / map.x;
+        parryMaterial.SetVector("_ViewMap", map);
+        parryMaterial.SetVector("_Focus", new Vector4(hit.x, hit.y, parryBlur * focus, parryLines * focus));
+        renderer.EnqueuePass(parryPass);
+    }
+
+    sealed class ParryPass : ScriptableRenderPass
+    {
+        readonly Material material;
+        public bool rendered;
+        public ParryPass(Material mat)
+        {
+            material = mat;
+            renderPassEvent = RenderPassEvent.BeforeRenderingPostProcessing;
+            requiresIntermediateTexture = true;
+            ConfigureInput(ScriptableRenderPassInput.Color);
+        }
+
+        public override void RecordRenderGraph(RenderGraph graph, ContextContainer frameData)
+        {
+            var resources = frameData.Get<UniversalResourceData>();
+            rendered = false;
+            if (resources.isActiveTargetBackBuffer || !material) return;
+            var src = resources.activeColorTexture;
+            var desc = graph.GetTextureDesc(src);
+            desc.name = "Parry focus";
+            desc.clearBuffer = false;
+            desc.msaaSamples = MSAASamples.None;
+            desc.bindTextureMS = false;
+            var dst = graph.CreateTexture(desc);
+            graph.AddBlitPass(new RenderGraphUtils.BlitMaterialParameters(src, dst, material, 0), "Parry focus");
+            resources.cameraColor = dst;
+            rendered = true;
+        }
+    }
+}

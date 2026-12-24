@@ -126,7 +126,7 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
         art.transform.localScale=new Vector3(size/Mathf.Max(.001f,Mathf.Abs(scale.x)),
             size/Mathf.Max(.001f,Mathf.Abs(scale.y)),1);
         // Pose only the child sprite around its foot pivot.
-        art.transform.localRotation = Quaternion.Euler(0f, 0f, unit.HitLean);
+        art.transform.localRotation = Quaternion.Euler(0f, 0f, unit.ArtParried ? unit.ParryLean : unit.HitLean);
         float squash = unit.HitSquash * .15f;
         art.transform.localScale = Vector3.Scale(art.transform.localScale,
             new Vector3(1f + squash, 1f - squash, 1f));
@@ -175,7 +175,8 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
         art.color=tint;
         if(stunned || parried || now<hitUntil)
         {
-            if(stunned) Loop(Hurt,5);
+            if(parried) OneShot(Hurt,1-(hitUntil-now)/.27f);
+            else if(stunned) Loop(Hurt,5);
             else OneShot(Hurt,1-(hitUntil-now)/.27f);
             art.color=parried?new Color(.60f,1,1):Color.Lerp(tint,new Color(1,.62f,.62f),.45f);
             strikeUntil=0;

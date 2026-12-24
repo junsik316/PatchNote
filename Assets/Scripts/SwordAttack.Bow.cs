@@ -90,7 +90,7 @@ public sealed partial class SwordAttack
         if (!cam) cam = Camera.main;
         if (cam != null)
         {
-            Ray ray = cam.ScreenPointToRay(mouse.position.ReadValue());
+            Ray ray = cam.ScreenPointToRay(ParryAimPixel(cam, mouse.position.ReadValue()));
             Plane plane = new Plane(Vector3.forward, bodyCollider.bounds.center);
             if (plane.Raycast(ray, out float distance))
             {
@@ -314,9 +314,10 @@ public sealed partial class SwordAttack
                 {
                     bool parryUsed=false;
                     var controller=target.GetComponent<EnemyController>();
-                    float impact=shot.damage>0f ? BasicHitPoise(controller,1f,ref parryUsed) : 1f;
+                    bool deflected = false;
+                    float impact=shot.damage>0f ? BasicHitPoise(controller,1f,ref parryUsed,out deflected) : 1f;
                     target.TakeDamage(shot.damage);
-                    if (target != null && !target.IsDead && shot.damage > 0f)
+                    if (!deflected && target != null && !target.IsDead && shot.damage > 0f)
                         controller?.ReceivePoiseDamage(impact);
                 }
                 // A final hit may synchronously advance the stage.

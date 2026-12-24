@@ -56,33 +56,23 @@ public sealed partial class SwordAttack
     private bool wheelOpen;
     private float previousTimeScale, appliedTimeScale;
     private bool ownsClock, parryFeedback;
-    private float parryStart, edgeAtStart;
-    private Texture2D edgeMask;
-    [SerializeField, Range(0f, .5f)] private float parryEdgeOpacity = .35f;
-
-    private float EdgeStrength(float t) => t < .05f
-        ? Mathf.SmoothStep(edgeAtStart, 1f, t / .05f)
-        : 1f - Mathf.SmoothStep(0f, 1f, (t - .2f) / .2f);
-
-    public void PlayParryFeedback()
-    {
-        if (!isActiveAndEnabled || Time.timeScale <= 0f) return;
-        edgeAtStart = parryFeedback ? EdgeStrength(Time.unscaledTime - parryStart) : 0f;
-        parryStart = Time.unscaledTime;
-        parryFeedback = true;
-        SyncCombatClock();
-    }
+    private float parryStart;
 
     private void SyncCombatClock()
     {
         if (ownsClock && !Mathf.Approximately(Time.timeScale, appliedTimeScale))
         {
             // An external pause or scene transition owns the new value.
+            EndParryView();
             ownsClock = wheelOpen = parryFeedback = false;
             return;
         }
         float age = Time.unscaledTime - parryStart;
-        if (age >= .4f) parryFeedback = false;
+        if (parryFeedback && age >= .7f)
+        {
+            EndParryView();
+            parryFeedback = false;
+        }
         if (!wheelOpen && !parryFeedback)
         {
             if (ownsClock) Time.timeScale = previousTimeScale;
@@ -94,43 +84,18 @@ public sealed partial class SwordAttack
         float factor = wheelOpen ? Mathf.Clamp(wheelTimeScale, .05f, 1f) : 1f;
         if (parryFeedback)
             factor = Mathf.Min(factor, age < .05f ? .05f :
-                Mathf.SmoothStep(.25f, 1f, (age - .25f) / .15f));
+                age < .15f ? .15f : Mathf.SmoothStep(.3f, 1f, (age - .4f) / .3f));
         appliedTimeScale = previousTimeScale * factor;
         Time.timeScale = appliedTimeScale;
     }
 
     private void CancelCombatFeedback()
     {
+        EndParryView();
         wheelOpen = parryFeedback = false;
         SyncCombatClock();
     }
 
-    private void DrawParryEdges()
-    {
-        if (!parryFeedback || parryEdgeOpacity <= 0f) return;
-        if (!edgeMask)
-        {
-            const int size = 96;
-            edgeMask = new Texture2D(size, size, TextureFormat.RGBA32, false)
-                { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
-            var pixels = new Color32[size * size];
-            for (int y = 0; y < size; y++)
-            for (int x = 0; x < size; x++)
-            {
-                float u = x * 2f / (size - 1) - 1f, v = y * 2f / (size - 1) - 1f;
-                float alpha = Mathf.SmoothStep(0, 1, (u*u + v*v - .32f) / .88f);
-                pixels[y * size + x] = new Color32(0, 0, 0, (byte)(255 * alpha));
-            }
-            edgeMask.SetPixels32(pixels);
-            edgeMask.Apply(false, true);
-        }
-        var saved = GUI.color;
-        GUI.color = new Color(1, 1, 1, parryEdgeOpacity * EdgeStrength(Time.unscaledTime - parryStart));
-        GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), edgeMask);
-        GUI.color = saved;
-    }
-    private Vector2 wheelDrag;
-    private int wheelChoice = -1;
     private static readonly Vector2[] wheelSlots =
         { Vector2.up, Vector2.right, Vector2.down, Vector2.left };
 
@@ -523,9 +488,10 @@ public sealed partial class SwordAttack
                 (DashDamageFactor(enemy.MaxHealth, Mathf.Abs(origin.x - dashStartX)) * DashChargeDamageMultiplier()) : .8f;
             float push = slam ? Mathf.Sign(target.bounds.center.x - origin.x) : direction;
             var controller = enemy.GetComponent<EnemyController>();
+            bool deflected = false;
             float impact=slam ? 3f*slamImpactMultiplier : hammer ? 3f : 0f;
             if (!dash && !slam && power>0f)
-                impact=BasicHitPoise(controller,hammer ? impact : .65f,ref parryUsed,!hammer);
+                impact=BasicHitPoise(controller,hammer ? impact : .65f,ref parryUsed,out deflected,!hammer);
             enemy.TakeDamage(Mathf.Max(0, power) * factor);
             if (dash)
             {
@@ -542,7 +508,7 @@ public sealed partial class SwordAttack
             }
             if (enemy.IsDead || power <= 0) continue;
             if (!hammer && !dash) enemy.ApplyBleed();
-            if (controller != null)
+            if (!deflected && controller != null)
                 controller.ReceiveKnockback(push, hammer ? 11f : 1.2f, slam ? 7f : hammer ? 4f : .4f,
                     hammer ? .28f : .08f, impact);
         }
@@ -783,7 +749,6 @@ public sealed partial class SwordAttack
     private void OnGUI()
     {
         if (Time.timeScale <= 0 || Event.current.type != EventType.Repaint) return;
-        DrawParryEdges();
         if (slotIcons == null) slotIcons = new Texture2D[4];
         if (slotText == null)
         {
