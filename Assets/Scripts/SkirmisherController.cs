@@ -300,8 +300,9 @@ public sealed class SkirmisherController : EnemyController
         if (warning != null) warning.enabled = false;
     }
 
-    private void OnDisable()
+    protected override void OnDisable()
     {
+        base.OnDisable();
         CancelAttack();
         retreatQueued = false;
     }

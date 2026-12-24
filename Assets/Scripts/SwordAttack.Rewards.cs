@@ -55,6 +55,80 @@ public sealed partial class SwordAttack
     [SerializeField, Min(1f)] private float wheelDeadZone = 24f;
     private bool wheelOpen;
     private float previousTimeScale, appliedTimeScale;
+    private bool ownsClock, parryFeedback;
+    private float parryStart, edgeAtStart;
+    private Texture2D edgeMask;
+    [SerializeField, Range(0f, .5f)] private float parryEdgeOpacity = .35f;
+
+    private float EdgeStrength(float t) => t < .05f
+        ? Mathf.SmoothStep(edgeAtStart, 1f, t / .05f)
+        : 1f - Mathf.SmoothStep(0f, 1f, (t - .2f) / .2f);
+
+    public void PlayParryFeedback()
+    {
+        if (!isActiveAndEnabled || Time.timeScale <= 0f) return;
+        edgeAtStart = parryFeedback ? EdgeStrength(Time.unscaledTime - parryStart) : 0f;
+        parryStart = Time.unscaledTime;
+        parryFeedback = true;
+        SyncCombatClock();
+    }
+
+    private void SyncCombatClock()
+    {
+        if (ownsClock && !Mathf.Approximately(Time.timeScale, appliedTimeScale))
+        {
+            // An external pause or scene transition owns the new value.
+            ownsClock = wheelOpen = parryFeedback = false;
+            return;
+        }
+        float age = Time.unscaledTime - parryStart;
+        if (age >= .4f) parryFeedback = false;
+        if (!wheelOpen && !parryFeedback)
+        {
+            if (ownsClock) Time.timeScale = previousTimeScale;
+            ownsClock = false;
+            return;
+        }
+        if (!ownsClock) previousTimeScale = Time.timeScale;
+        ownsClock = true;
+        float factor = wheelOpen ? Mathf.Clamp(wheelTimeScale, .05f, 1f) : 1f;
+        if (parryFeedback)
+            factor = Mathf.Min(factor, age < .05f ? .05f :
+                Mathf.SmoothStep(.25f, 1f, (age - .25f) / .15f));
+        appliedTimeScale = previousTimeScale * factor;
+        Time.timeScale = appliedTimeScale;
+    }
+
+    private void CancelCombatFeedback()
+    {
+        wheelOpen = parryFeedback = false;
+        SyncCombatClock();
+    }
+
+    private void DrawParryEdges()
+    {
+        if (!parryFeedback || parryEdgeOpacity <= 0f) return;
+        if (!edgeMask)
+        {
+            const int size = 96;
+            edgeMask = new Texture2D(size, size, TextureFormat.RGBA32, false)
+                { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+            var pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                float u = x * 2f / (size - 1) - 1f, v = y * 2f / (size - 1) - 1f;
+                float alpha = Mathf.SmoothStep(0, 1, (u*u + v*v - .32f) / .88f);
+                pixels[y * size + x] = new Color32(0, 0, 0, (byte)(255 * alpha));
+            }
+            edgeMask.SetPixels32(pixels);
+            edgeMask.Apply(false, true);
+        }
+        var saved = GUI.color;
+        GUI.color = new Color(1, 1, 1, parryEdgeOpacity * EdgeStrength(Time.unscaledTime - parryStart));
+        GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), edgeMask);
+        GUI.color = saved;
+    }
     private Vector2 wheelDrag;
     private int wheelChoice = -1;
     private static readonly Vector2[] wheelSlots =
@@ -69,19 +143,17 @@ public sealed partial class SwordAttack
         wheelOpen = false;
         if (commit && wheelChoice >= 0 && wheelChoice < UnlockedCount)
             selected = (Weapon)wheelChoice;
-        // A pause screen may have taken ownership of the clock.
-        if (Mathf.Approximately(Time.timeScale, appliedTimeScale))
-            Time.timeScale = previousTimeScale;
+        SyncCombatClock();
     }
 
     private void OnApplicationFocus(bool focused)
     {
-        if (!focused) CloseWheel(false);
+        if (!focused) CancelCombatFeedback();
     }
 
     private void OnApplicationPause(bool paused)
     {
-        if (paused) CloseWheel(false);
+        if (paused) CancelCombatFeedback();
     }
 
     private bool UpdateWheel()
@@ -95,9 +167,7 @@ public sealed partial class SwordAttack
             wheelOpen = true;
             wheelDrag = Vector2.zero;
             wheelChoice = -1;
-            previousTimeScale = Time.timeScale;
-            appliedTimeScale = previousTimeScale * Mathf.Clamp(wheelTimeScale, .05f, 1f);
-            Time.timeScale = appliedTimeScale;
+            SyncCombatClock();
         }
         if (keys == null || mouse == null || keys.escapeKey.wasPressedThisFrame ||
             wheelKey == Key.None || !Mathf.Approximately(Time.timeScale, appliedTimeScale))
@@ -143,6 +213,7 @@ public sealed partial class SwordAttack
 
     private void Update()
     {
+        if (ownsClock) SyncCombatClock();
         if (Time.timeScale <= 0 || motor == null || motor.HitLocked || motion != Motion.None ||
             playerInput == null || !playerInput.inputIsActive)
         {
@@ -712,6 +783,7 @@ public sealed partial class SwordAttack
     private void OnGUI()
     {
         if (Time.timeScale <= 0 || Event.current.type != EventType.Repaint) return;
+        DrawParryEdges();
         if (slotIcons == null) slotIcons = new Texture2D[4];
         if (slotText == null)
         {

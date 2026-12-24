@@ -23,7 +23,9 @@ public sealed class PatchVfx : MonoBehaviour
     SpriteRenderer view;
     Transform follow;
     Vector3 offset;
-    float started,period;
+    float elapsed,period,lastTick;
+    bool unscaled;
+    public float PlaybackRate { get; set; } = 1f;
     bool looping,attached;
 
     static Clip Get(string id)
@@ -59,7 +61,7 @@ public sealed class PatchVfx : MonoBehaviour
     }
 
     public static PatchVfx Play(string key,Vector3 position,Transform anchor=null,float angle=0f,
-        bool loop=false,float seconds=0f,int order=12, float scale = 1.3f, Transform target = null)
+        bool loop=false,float seconds=0f,int order=12, float scale = 1.3f, Transform target = null, bool unscaledTime = false)
     {
         var c=Get(key);
         if(c==null) return null;
@@ -69,7 +71,8 @@ public sealed class PatchVfx : MonoBehaviour
         fx.view=go.AddComponent<SpriteRenderer>();
         fx.view.sortingOrder=order;
         fx.view.sprite=c.sprites[0];
-        fx.started=Time.time;
+        fx.unscaled=unscaledTime;
+        fx.lastTick = unscaledTime ? Time.unscaledTime : Time.time;
         fx.period=seconds>0?seconds:c.duration*.001f;
         fx.looping=loop;
         fx.follow=anchor;
@@ -132,7 +135,9 @@ public sealed class PatchVfx : MonoBehaviour
             if(!follow || !follow.gameObject.activeInHierarchy){Stop();return;}
             transform.position=follow.position+offset;
         }
-        float elapsed=Time.time-started;
+        float now = unscaled ? Time.unscaledTime : Time.time;
+        if(Time.timeScale > 0f) elapsed += Mathf.Max(0f, now - lastTick) * PlaybackRate;
+        lastTick = now;
         if(!looping && elapsed>=period){Stop();return;}
         float ms=Mathf.Repeat(elapsed,period)/period*clip.duration;
         for(int i=0;i<clip.frames.Length;i++)

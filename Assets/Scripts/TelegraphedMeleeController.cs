@@ -200,7 +200,11 @@ public abstract class TelegraphedMeleeController : EnemyController
         if (outline != null) outline.enabled = false;
         if (fill != null) fill.enabled = false;
     }
-    protected virtual void OnDisable() => CancelAttack();
+    protected override void OnDisable()
+    {
+        base.OnDisable();
+        CancelAttack();
+    }
     protected virtual void OnDestroy()
     {
         if (fillSprite != null) Destroy(fillSprite);

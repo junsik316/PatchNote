@@ -125,6 +125,11 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
         Vector3 scale=transform.lossyScale;
         art.transform.localScale=new Vector3(size/Mathf.Max(.001f,Mathf.Abs(scale.x)),
             size/Mathf.Max(.001f,Mathf.Abs(scale.y)),1);
+        // Pose only the child sprite around its foot pivot.
+        art.transform.localRotation = Quaternion.Euler(0f, 0f, unit.HitLean);
+        float squash = unit.HitSquash * .15f;
+        art.transform.localScale = Vector3.Scale(art.transform.localScale,
+            new Vector3(1f + squash, 1f - squash, 1f));
         art.transform.position=new Vector3(bounds.center.x,bounds.min.y,transform.position.z);
     }
     void Pose(int clip,int frame)

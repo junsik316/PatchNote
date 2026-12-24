@@ -137,7 +137,8 @@ public class EnemyController : MonoBehaviour
             player.GetComponentInParent<Playercontroller>() != attacker ||
             CurrentWarningPhase != 2) return false;
         parried = true;
-        PatchVfx.Play("Parry", (FormationBody.center + attacker.transform.position) * .5f, null, 0f, false, .32f, 20, scale:3f, target: transform);
+        PatchVfx.Play("Parry", (FormationBody.center + attacker.transform.position) * .5f, null, 0f, false, .32f, 20, scale:3f, target: transform, unscaledTime:true);
+        if (attacker.TryGetComponent<SwordAttack>(out var weapon)) weapon.PlayParryFeedback();
         return true;
     }
 
@@ -422,6 +423,7 @@ public class EnemyController : MonoBehaviour
         ResetWindupPoise();
         if (v141 != null) v141.timeout = 0f;
         rb.AddForce(impulse, ForceMode2D.Impulse);
+        if (impulse.sqrMagnitude > .001f) launchedByHit = true;
         if (poiseBroken)
         {
             pendingPoiseStun = poiseBreakStunDuration > 0f;
@@ -510,6 +512,69 @@ public class EnemyController : MonoBehaviour
         if(pressureWarning) pressureWarning.enabled=false;
         CloseParryWarning();
         ResetWindupPoise();
+    }
+
+    private bool launchedByHit, wasOffFloor;
+    private PatchVfx skid;
+    private float skidBaseScale;
+    internal float HitLean { get; private set; }
+    internal float HitSquash { get; private set; }
+
+    private void StopSkid()
+    {
+        if (skid) skid.Stop();
+        skid = null;
+    }
+
+    protected virtual void OnDisable()
+    {
+        StopSkid();
+        launchedByHit = wasOffFloor = false;
+        HitLean = HitSquash = 0f;
+    }
+
+    private void LateUpdate()
+    {
+        if (Time.timeScale <= 0f) return;
+        HitSquash = Mathf.MoveTowards(HitSquash, 0f, Time.deltaTime * 7f);
+        float lean = 0f;
+        if (launchedByHit && rb && !formationStopped)
+        {
+            bool grounded = IsGrounded();
+            float vx = rb.linearVelocity.x;
+            float speed = Mathf.Abs(vx);
+            var bounds = FormationBody;
+            Vector3 feet = new Vector3(bounds.center.x, bounds.min.y, transform.position.z);
+            if (grounded && wasOffFloor)
+            {
+                HitSquash = 1f;
+                PatchVfx.Play("Land", feet, scale:1f, target:transform);
+            }
+            wasOffFloor = !grounded;
+            if (grounded && Time.time >= staggerUntil && !needsLandingRecovery)
+                launchedByHit = false;
+            if (launchedByHit)
+                lean = -Mathf.Sign(vx) * Mathf.Lerp(0f, 18f, speed / 10f);
+            if (launchedByHit && grounded && speed >= 2f)
+            {
+                if (!skid)
+                {
+                    skid = PatchVfx.Play("GroundSlide", feet, loop:true, scale:1f, target:transform);
+                    if (skid) skidBaseScale = skid.transform.localScale.x;
+                }
+                if (skid)
+                {
+                    float t = Mathf.InverseLerp(2f, 12f, speed);
+                    float size = skidBaseScale * Mathf.Lerp(.6f, 1.6f, t);
+                    skid.transform.position = feet;
+                    skid.transform.localScale = new Vector3(Mathf.Sign(vx) * size, size, 1f);
+                    skid.PlaybackRate = Mathf.Lerp(.7f, 1.5f, t);
+                }
+            }
+            else StopSkid();
+        }
+        else if (skid) StopSkid();
+        HitLean = Mathf.MoveTowards(HitLean, lean, Time.deltaTime * 175f);
     }
 
     protected virtual void FixedUpdate()

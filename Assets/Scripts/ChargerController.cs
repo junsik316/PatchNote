@@ -279,7 +279,11 @@ public sealed class ChargerController : EnemyController
         if (fill != null) fill.enabled = false;
     }
 
-    private void OnDisable() => CancelAttack();
+    protected override void OnDisable()
+    {
+        base.OnDisable();
+        CancelAttack();
+    }
     private void OnDestroy()
     {
         if (fillSprite != null) Destroy(fillSprite);

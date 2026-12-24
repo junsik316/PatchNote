@@ -220,7 +220,11 @@ public abstract class AreaWindupEnemyController : EnemyController
         if (fill != null) fill.enabled = false;
     }
 
-    protected virtual void OnDisable() => CancelAttack();
+    protected override void OnDisable()
+    {
+        base.OnDisable();
+        CancelAttack();
+    }
     protected virtual void OnDestroy()
     {
         if (fillSprite != null) Destroy(fillSprite);

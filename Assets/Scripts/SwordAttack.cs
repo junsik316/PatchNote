@@ -97,7 +97,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private void OnDisable()
     {
-        CloseWheel(false);
+        CancelCombatFeedback();
         if (swingFx) swingFx.Stop();
         StopSwordWave();
         ClearBowProjectiles();
@@ -354,7 +354,7 @@ public sealed partial class SwordAttack : MonoBehaviour
     public void ResetForNewRun()
     {
         StopSwordWave();
-        CloseWheel(false);
+        CancelCombatFeedback();
         slamReadyAt = 0f;
         swordWaveReadyAt = 0f;
         ClearBowProjectiles();
@@ -370,6 +370,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (edgeMask) Destroy(edgeMask);
         if (bladeSprite) Destroy(bladeSprite);
         if (slashMaterial != null)
             Destroy(slashMaterial);
