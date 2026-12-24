@@ -26,7 +26,7 @@ Shader "Hidden/PatchNote/ParryFocus"
                 float edge = max(edgeXY.x, edgeXY.y);
                 float2 direction = radial * float2(_ViewMap.w, 1.0);
                 float outside = smoothstep(.2, .5, length(direction));
-                float amount = smoothstep(.4, 1.0, edge) * outside;
+                float amount = smoothstep(_Focus.w == 0 ? .85 : .4, 1.0, edge) * outside;
                 float2 delta = radial * (_Focus.z * amount * .25);
                 half4 color = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, source);
                 [unroll] for (int i = 1; i <= 4; i++)

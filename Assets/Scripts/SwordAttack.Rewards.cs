@@ -5,7 +5,7 @@ using UnityEngine.InputSystem;
 public sealed partial class SwordAttack
 {
     private enum Weapon { Sword, Spear, Hammer, Bow }
-    private enum Motion { None, Dash, Slam }
+    private enum Motion { None, Dash, Slam, Brake }
     private Playercontroller motor;
     private Weapon selected, unlocked;
     public int UnlockedCount => (int)unlocked + 1;
@@ -79,7 +79,7 @@ public sealed partial class SwordAttack
             EndParryView();
             parryFeedback = false;
         }
-        if (!wheelOpen && !parryFeedback)
+        if (!wheelOpen && !parryFeedback && !Braking)
         {
             if (ownsClock) Time.timeScale = previousTimeScale;
             ownsClock = false;
@@ -88,6 +88,7 @@ public sealed partial class SwordAttack
         if (!ownsClock) previousTimeScale = Time.timeScale;
         ownsClock = true;
         float factor = wheelOpen ? Mathf.Clamp(wheelTimeScale, .05f, 1f) : 1f;
+        if (Braking) factor = Mathf.Min(.2f, factor);
         if (parryFeedback)
             factor = Mathf.Min(factor, age < .05f ? .05f :
                 age < .15f ? .15f : Mathf.SmoothStep(.3f, 1f, (age - .4f) / .3f));
@@ -99,6 +100,7 @@ public sealed partial class SwordAttack
     {
         EndParryView();
         wheelOpen = parryFeedback = false;
+        if (Braking) CancelWeaponMotion();
         SyncCombatClock();
     }
 
@@ -186,6 +188,7 @@ public sealed partial class SwordAttack
     private void Update()
     {
         if (ownsClock) SyncCombatClock();
+        if (UpdateBrake()) return;
         if (Time.timeScale <= 0 || motor == null || motor.HitLocked || motion != Motion.None ||
             playerInput == null || !playerInput.inputIsActive)
         {
@@ -308,6 +311,7 @@ public sealed partial class SwordAttack
 
     private void BeginRewardAttack(bool dash)
     {
+        if (selected == Weapon.Spear && Time.time < spearReady) return;
         direction = facing;
         hitThisSwing.Clear();
         bool hammer = selected == Weapon.Hammer;
@@ -315,6 +319,7 @@ public sealed partial class SwordAttack
         if (dash)
         {
             motion = Motion.Dash;
+            dashStarted = Time.time;
             float forward = direction * GetComponent<Rigidbody2D>().linearVelocity.x;
             dashStartSpeedRatio = Mathf.Clamp(forward / Mathf.Max(.01f, motor.RunSpeed), 1f, spearDashSpeedMultiplier);
             dashSpeed = motor.RunSpeed * dashStartSpeedRatio;
@@ -342,6 +347,7 @@ public sealed partial class SwordAttack
     public bool TickWeaponMotion(Rigidbody2D body)
     {
         if (motion == Motion.None) return false;
+        if (Braking) return true;
         var v = body.linearVelocity;
         if (motion == Motion.Slam)
         {
@@ -389,7 +395,7 @@ public sealed partial class SwordAttack
             for (int i = 0; i < collision.contactCount; i++)
                 if (collision.GetContact(i).normal.x * direction < -.6f)
                 {
-                    CancelWeaponMotion();
+                    if (!BeginBrake(true, collision.GetContact(i).point)) CancelWeaponMotion();
                     return;
                 }
         TrySlam(collision);
@@ -443,6 +449,7 @@ public sealed partial class SwordAttack
 
     public void CancelWeaponMotion()
     {
+        if (Braking) LeaveBrake();
         CancelBowCharge();
         RestoreSlamEnemyCollisions();
         motion = Motion.None;
@@ -573,7 +580,8 @@ public sealed partial class SwordAttack
 
     private void LateUpdate()
     {
-        if (motion != Motion.Dash) HideDashWind();
+        UpdateBrakeView();
+        if (motion != Motion.Dash && !Braking) HideDashWind();
         if (shaft == null) return;
         float t = visualDuration > 0 ? Mathf.Clamp01((Time.time - visualStart) / visualDuration) : 1f;
         shaft.enabled = !shock && (t < 1 || motion != Motion.None);
@@ -602,9 +610,16 @@ public sealed partial class SwordAttack
         }
         float angle = !hammer ? 0 : motion == Motion.Slam ? -1.15f : Mathf.Lerp(1.3f, -.7f, Mathf.Sqrt(t));
         Vector3 axis = new Vector3(direction * Mathf.Cos(angle), Mathf.Sin(angle));
+        if (Braking) axis = brakeAim;
         Vector3 side = new Vector3(-axis.y, axis.x);
-        Vector3 end = pivot + axis * (hammer ? 1.7f : motion == Motion.Dash ? 2.85f : 1.3f + 1.55f * Mathf.Sin(t * Mathf.PI));
-        if (motion == Motion.Dash)
+        Vector3 end = pivot + axis * (hammer ? 1.7f : (motion == Motion.Dash || Braking) ? 2.85f : 1.3f + 1.55f * Mathf.Sin(t * Mathf.PI));
+        if (Braking && wallBrake && !leaped)
+        {
+            HideDashWind();
+            shaft.enabled = head.enabled = false;
+            return;
+        }
+        if (motion == Motion.Dash || Braking)
         {
             if (dashAura == null)
             {
@@ -637,7 +652,7 @@ public sealed partial class SwordAttack
             // Hold the peak for 0.10 seconds, then fade through the remaining 0.20.
             float flash = Mathf.Clamp01((.30f - (Time.time - dashFullChargeAt)) / .20f);
             float recoil = Mathf.SmoothStep(.68f, 1f, (Time.time - dashPiercedAt) / .15f);
-            float expansion = Mathf.Lerp(1f, 1.4f, flash) * recoil;
+            float expansion = Mathf.Lerp(1f, 1.4f, flash) * recoil * (1f + .4f * Mathf.Clamp01((flareUntil - Time.unscaledTime) / .16f));
             Color glow = Color.Lerp(new Color(1f,.55f,.05f,.85f), new Color(1f,.08f,.025f,.95f), charge);
             glow = Color.Lerp(glow, new Color(1f,.55f,.025f,1f), flash);
             Color core = Color.Lerp(new Color(1f,.91f,.56f,1f), new Color(1f,.99f,.83f,1f), flash);
@@ -680,7 +695,7 @@ public sealed partial class SwordAttack
             {
                 var wind = i == 0 ? dashWindUpper : dashWindLower;
                 float sign = i == 0 ? 1f : -1f;
-                float flicker = Mathf.Sin(Time.time * 31f + i * 2.4f);
+                float flicker = Mathf.Sin(Time.unscaledTime * 31f + i * 2.4f);
                 wind.enabled = true;
                 wind.loop = false;
                 wind.positionCount = 9;
@@ -814,17 +829,20 @@ public sealed partial class SwordAttack
             GUI.DrawTexture(Slot(9, 5, 46, 46), slotIcons[i]);
             GUI.Label(Slot(4, 4, 14, 16), slotKeys[i], slotText);
             float fill = -1;
-            if (i == (int)Weapon.Hammer && Time.time < slamReadyAt)
+            bool spearSlot = i == (int)Weapon.Spear;
+            if (spearSlot && Time.time >= spearReady && Time.time < spearReady + .3f && spearReady > 0)
+                HudRect(Slot(4,4,52,46), new Color(1,.8f,.2f,.4f));
+            if ((i == (int)Weapon.Hammer && Time.time < slamReadyAt) || (spearSlot && Time.time < spearReady))
             {
-                float remaining = slamReadyAt - Time.time;
-                fill = 1f - remaining / Mathf.Max(.01f, slamCooldown);
+                float remaining = (spearSlot ? spearReady : slamReadyAt) - Time.time;
+                fill = 1f - remaining / (spearSlot ? 4f : Mathf.Max(.01f, slamCooldown));
                 HudRect(Slot(4, 4, 52, 46 * (1f - Mathf.Clamp01(fill))), new Color(0,0,0,.65f));
                 GUI.color = Color.white;
                 GUI.Label(Slot(4, 19, 52, 22), $"{remaining:F1}s", slotText);
             }
             if (i == (int)Weapon.Sword)
                 fill = 1 - (swordWaveReadyAt - Time.time) / Mathf.Max(.01f, swordWaveChargeTime);
-            if (i == (int)Weapon.Spear && motion == Motion.Dash)
+            if (spearSlot && (motion == Motion.Dash || Braking))
                 fill = DashCharge;
             if (i == (int)Weapon.Bow && bowCharging) fill = BowCharge;
             if (fill >= 0)
@@ -837,7 +855,7 @@ public sealed partial class SwordAttack
                         HudRect(Slot(7 + 46f * tier / DashSegments, 50, 1, 5), dark);
             }
         }
-        string hint = selected == Weapon.Bow ? BowHint : selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :
+        string hint = Braking ? "Move + Space: Leap    Release LMB: Dash / Throw outside" : selected == Weapon.Bow ? BowHint : selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :
             selected == Weapon.Hammer ? (Time.time < slamReadyAt ? "LMB Swing / Slam cooling" : "LMB Swing / Air slam") : (Time.time >= swordWaveReadyAt ? "LMB Slash / RMB Wave READY" : $"LMB Slash / Wave {swordWaveReadyAt - Time.time:F1}s");
         if (UnlockedCount > 1 && wheelKey != Key.None) hint += "   Hold " + wheelKey;
         var label = new GUIContent(selected + "   ·   " + hint);

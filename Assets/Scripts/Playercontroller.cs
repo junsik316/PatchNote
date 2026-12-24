@@ -272,8 +272,16 @@ public class Playercontroller : MonoBehaviour
             isRunning = false;
     }
 
+    public void OnSpearLeap()
+    {
+        pendingJump = isOnGround = false;
+        lastGroundedAt = float.NegativeInfinity;
+        riseTicks = 0;
+    }
+
     public void Jump(InputAction.CallbackContext context)
     {
+        if (weapons && weapons.Braking) { pendingJump = false; return; }
         if (!context.performed || rb == null || physicsEffects == null ||
             Time.timeScale <= 0f || Time.time < hitControlUntil)
             return;

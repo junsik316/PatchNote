@@ -355,7 +355,7 @@ public sealed partial class SwordAttack : MonoBehaviour
     {
         StopSwordWave();
         CancelCombatFeedback();
-        slamReadyAt = 0f;
+        spearReady = brakeReady = slamReadyAt = 0f;
         swordWaveReadyAt = 0f;
         ClearBowProjectiles();
         CancelWeaponMotion();
@@ -370,6 +370,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (brakeMaterial) Destroy(brakeMaterial);
         DisposeParryView();
         if (bladeSprite) Destroy(bladeSprite);
         if (slashMaterial != null)

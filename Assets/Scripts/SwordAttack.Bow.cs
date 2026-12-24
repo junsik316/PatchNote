@@ -293,6 +293,7 @@ public sealed partial class SwordAttack
 
     private void FixedUpdate()
     {
+        TickSpear();
         // Projectiles outlive weapon switching but not a room transition.
         int generation = bowRoomGeneration;
         for (int i = bowShots.Count - 1; i >= 0; i--)
@@ -349,6 +350,8 @@ public sealed partial class SwordAttack
 
     public void ClearBowProjectiles()
     {
+        ResetSpearView();
+        StopSpear();
         bowRoomGeneration++;
         CancelBowCharge();
         for (int i = bowShots.Count - 1; i >= 0; i--) RemoveBowShot(i);

@@ -1,0 +1,420 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+
+public sealed partial class SwordAttack
+{
+    public bool Braking => motion == Motion.Brake;
+    float dashStarted, brakeReady, spearReady, brakeEnd, radius, flareUntil;
+    bool leaped, wallBrake, armed;
+    Vector2 brakeAim, wallPoint;
+    Rigidbody2D brakeBody;
+    RigidbodyConstraints2D savedLocks;
+    readonly List<Collider2D> probes = new();
+    readonly List<RaycastHit2D> spearHits = new();
+    const float ThrowRange = 15f;
+
+    bool BeginBrake(bool wall, Vector2 point)
+    {
+        if (Time.time < brakeReady || Time.timeScale <= 0 || !isActiveAndEnabled ||
+            Mouse.current == null || !Mouse.current.rightButton.isPressed) return false;
+        brakeBody = bodyCollider.attachedRigidbody;
+        if (!brakeBody) return false;
+        savedLocks = brakeBody.constraints;
+        brakeBody.linearVelocity = Vector2.zero;
+        brakeBody.constraints |= RigidbodyConstraints2D.FreezePosition;
+        var stats = GetComponent<PlayerPhysicsEffects>();
+        float ratio = stats ? stats.MoveSpeed / Mathf.Max(.01f, stats.baseMoveSpeed) : 1;
+        radius = (2 + 3 * DashCharge) * Mathf.Sqrt(Mathf.Max(.01f,ratio)) * (wall ? 1.5f : 1);
+        brakeAim = Vector2.right * direction;
+        wallPoint = point;
+        wallBrake = wall;
+        leaped = false;
+        armed = Mouse.current.leftButton.isPressed;
+        brakeEnd = Time.unscaledTime + 2;
+        motion = Motion.Brake;
+        SyncCombatClock();
+        StartBrakeView();
+        Bounds b = bodyCollider.bounds;
+        if (wall) Dirt(point, -brakeAim);
+        else if (motor.isOnGround)
+            PatchVfx.Play("GroundSlide",new Vector2(b.center.x,b.min.y), seconds:.3f,target:transform,unscaledTime:true);
+        else PatchVfx.Play("AirBrake",b.center,seconds:.3f,target:transform,unscaledTime:true);
+        return true;
+    }
+
+    void Dirt(Vector2 point, Vector2 normal)
+    {
+        PatchVfx.Play("DirtImpact",point,angle: SwordAngle(normal)-90, target:transform);
+    }
+
+    void LeaveBrake()
+    {
+        motion = Motion.None;
+        if (brakeBody) brakeBody.constraints = savedLocks;
+        brakeReady = Time.time + 2;
+        HideGuides(0);
+        SyncCombatClock();
+    }
+
+    bool UpdateBrake()
+    {
+        var mouse = Mouse.current;
+        if (motion == Motion.Dash && mouse != null && mouse.leftButton.isPressed &&
+            Time.time - dashStarted >= 1 && playerInput && playerInput.inputIsActive)
+            BeginBrake(false,default);
+        if (!Braking) return false;
+        if (!ownsClock || !motor || motor.HitLocked || !playerInput || !playerInput.inputIsActive ||
+            mouse == null || !mouse.rightButton.isPressed || Time.unscaledTime >= brakeEnd || !brakeCam)
+        {
+            CancelWeaponMotion();
+            return true;
+        }
+        armed |= mouse.leftButton.isPressed || mouse.leftButton.wasPressedThisFrame;
+        Vector2 start = bodyCollider.bounds.center;
+        Ray ray = brakeCam.ScreenPointToRay(ParryAimPixel(brakeCam,mouse.position.ReadValue()));
+        if (!new Plane(Vector3.forward,bodyCollider.bounds.center).Raycast(ray,out float depth)) return true;
+        Vector2 delta = (Vector2)ray.GetPoint(depth) - start;
+        if (delta.sqrMagnitude > .0001f) brakeAim = delta.normalized;
+        bool throwing = delta.magnitude > radius;
+        Vector2 step = Vector2.ClampMagnitude(delta,radius);
+        float thickness = 0;
+        bool clear = !leaped && step.magnitude > .05f && (!wallBrake || direction*step.x <= 0)
+            && CheckLeap(start, step, out thickness);
+        DrawGuides(start,step,clear,thickness,throwing);
+        float x = moveAction != null ? moveAction.ReadValue<Vector2>().x : 0;
+        if (clear && Mathf.Abs(x) > .05f && Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
+        {
+            Leap(start,step,thickness,Mathf.Sign(x));
+            if (mouse.leftButton.isPressed) return true;
+            throwing = false;
+        }
+        if (!armed || mouse.leftButton.isPressed) return true;
+        LeaveBrake();
+        if (throwing) ThrowSpear(start);
+        else
+        {
+            if (!leaped && wallBrake) direction = -direction;
+            else if (!leaped && Mathf.Abs(x) > .05f) direction = Mathf.Sign(x);
+            facing = direction;
+            dashRampStart = dashChargeTime;
+            if (!wallBrake && DashCharge < 1) dashSpeed = motor.RunSpeed;
+            dashStartSpeedRatio = dashSpeed / Mathf.Max(.01f,motor.RunSpeed);
+            dashStartX = bodyCollider.bounds.center.x;
+            hitThisSwing.Clear();
+            motion = Motion.Dash;
+            brakeBody.linearVelocity = Vector2.right * direction * dashSpeed;
+        }
+        return true;
+    }
+
+    // Use the centre line for penetration and the full footprint only for landing.
+    bool CheckLeap(Vector2 from, Vector2 step, out float thickness)
+    {
+        thickness = 0;
+        float length = step.magnitude;
+        float allowance = .25f * (1 + Mathf.FloorToInt(dashChargeTime * 2));
+        int count = Mathf.CeilToInt(length / .025f);
+        float stride = length / count;
+        var filter = new ContactFilter2D { useTriggers = true };
+        Physics2D.OverlapBox(from+step,(Vector2)bodyCollider.bounds.size-Vector2.one*.02f,0,filter,probes);
+        foreach (var col in probes)
+            if (Solid(col) || Locked(col)) return false;
+        int inside = 0;
+        for (int i=0; i<count; i++)
+        {
+            Vector2 sample = from + step*((i+.5f)/count);
+            Physics2D.OverlapPoint(sample,filter,probes);
+            bool blocked = false;
+            foreach (var col in probes)
+            {
+                if (Locked(col)) return false;
+                if (!Solid(col)) continue;
+                if (col is UnityEngine.Tilemaps.TilemapCollider2D || col is CompositeCollider2D)
+                {
+                    Bounds bounds = col.bounds;
+                    if (bounds.size.x > 30 && bounds.size.y > 20 &&
+                        (sample.x < bounds.min.x+1 || sample.x > bounds.max.x-1 ||
+                         sample.y < bounds.min.y+1 || sample.y > bounds.max.y-1)) return false;
+                }
+                blocked = true;
+            }
+            if (blocked && ++inside * stride > allowance + .0001f) return false;
+        }
+        thickness = inside * stride;
+        return true;
+    }
+
+    static bool Solid(Collider2D col) => !col.isTrigger && col.CompareTag("Ground");
+    static bool Locked(Collider2D col) => col.GetComponentInParent<Door>() is Door door && !door.isOpen;
+
+    void Leap(Vector2 start,Vector2 step,float thickness,float next)
+    {
+        if (wallBrake) PatchVfx.Play("WallKick",wallPoint,angle:direction>0?180:0,target:transform,unscaledTime:true);
+        PatchVfx.Play("Dash",start,angle:SwordAngle(step),seconds:.25f,target:transform,unscaledTime:true);
+        MakeGhosts(start,step);
+        Vector3 oldCamera = brakeCam.transform.position;
+        brakeBody.position += step;
+        motor.OnSpearLeap();
+        Physics2D.SyncTransforms();
+        brakeCam.transform.position = oldCamera;
+        followOffset = brakeCam.transform.localPosition - home - pan*Mathf.SmoothStep(0,1,zoom);
+        flareUntil = Time.unscaledTime + .16f;
+        dashChargeTime = Mathf.Max(0,dashChargeTime-(wallBrake?0:.5f)-Mathf.Ceil(thickness*4-.0001f)*.25f);
+        if (DashCharge < 1) dashFullChargeAt = float.NegativeInfinity;
+        direction = facing = next;
+        leaped = true;
+        brakeEnd = Mathf.Max(brakeEnd,Time.unscaledTime+.5f);
+        HideGuides(0);
+    }
+
+    LineRenderer missile;
+    Vector2 shotStart, shotAxis;
+    float travelled, shotPower;
+    int hitsLeft;
+    readonly HashSet<EnemyLife> pierced = new();
+
+    void ThrowSpear(Vector2 start)
+    {
+        CancelWeaponMotion();
+        shotStart = start;
+        shotAxis = brakeAim;
+        travelled = 0;
+        pierced.Clear();
+        hitsLeft = 1 + Mathf.FloorToInt(DashCharge*DashSegments+.00001f);
+        float power = CardManager.Instance != null ?
+            CardManager.Instance.GetModifiedStatValue(EffectTarget.Player,StatType.AttackPower,baseAttackPower) : baseAttackPower;
+        shotPower = Mathf.Max(0,power)*1.2f*DashChargeDamageMultiplier();
+        dashChargeTime = 0;
+        selected = Weapon.Sword;
+        spearReady = Time.time + 4;
+        if (!missile && slashLine) missile = MakeLine("Thrown spear");
+        if (!missile) return;
+        missile.startColor = new Color(1,.4f,.04f,.1f);
+        missile.endColor = Color.white;
+        missile.startWidth = .04f;
+        missile.endWidth = .17f;
+    }
+
+    void StopSpear()
+    {
+        hitsLeft = 0;
+        if (missile) missile.enabled = false;
+        pierced.Clear();
+    }
+
+    void TickSpear()
+    {
+        if (hitsLeft <= 0) return;
+        Vector2 from = shotStart + shotAxis*travelled;
+        travelled = Mathf.Min(ThrowRange,travelled+30*Time.fixedDeltaTime);
+        Vector2 end = shotStart + shotAxis*travelled;
+        Physics2D.Linecast(from,end,new ContactFilter2D {useTriggers=true},spearHits);
+        foreach (var hit in spearHits)
+        {
+            if (Solid(hit.collider) || Locked(hit.collider))
+            {
+                Dirt(hit.point,hit.normal);
+                end = hit.point;
+                hitsLeft = 0;
+                break;
+            }
+            if (hit.collider.isTrigger) continue;
+            var enemy = hit.collider.GetComponentInParent<EnemyLife>();
+            if (!enemy || enemy.IsDead || !pierced.Add(enemy)) continue;
+            enemy.TakeDamage(shotPower*DashDamageFactor(enemy.MaxHealth,Vector2.Distance(shotStart,hit.point)));
+            if (hitsLeft <= 0) return;
+            if (enemy && !enemy.IsDead) enemy.ApplyBleed();
+            if (--hitsLeft == 0) { end = hit.point; break; }
+        }
+        if (hitsLeft == 0 || travelled >= ThrowRange)
+        {
+            StopSpear();
+            Trail(end,shotAxis);
+            return;
+        }
+        if (!missile) return;
+        missile.enabled = true;
+        missile.SetPosition(0,end-shotAxis*Mathf.Min(2,travelled));
+        missile.SetPosition(1,end);
+    }
+
+    readonly List<LineRenderer> guides = new();
+    int usedGuides;
+    void Segment(Vector2 a,Vector2 b,Color color)
+    {
+        if (usedGuides == guides.Count) guides.Add(MakeLine("Leap preview"));
+        var line = guides[usedGuides++];
+        line.enabled = true;
+        line.startWidth = line.endWidth = .055f;
+        line.startColor = line.endColor = color;
+        line.SetPosition(0,a);
+        line.SetPosition(1,b);
+    }
+
+    void HideGuides(int keep)
+    {
+        for (int i=keep;i<guides.Count;i++) guides[i].enabled = false;
+    }
+
+    void DrawGuides(Vector2 start,Vector2 step,bool legal,float thickness,bool throwing)
+    {
+        if (!slashLine) return;
+        usedGuides = 0;
+        if (!leaped)
+        {
+            Vector2 Point(float a) => start + radius*new Vector2(Mathf.Cos(a),Mathf.Sin(a));
+            for (int i=0;i<48;i++)
+            {
+                float a = i*Mathf.PI/24;
+                if (!wallBrake || Mathf.Cos(a+.04f)*direction <= 0)
+                    Segment(Point(a),Point(a+.068f),new Color(.65f,.92f,1,.75f));
+            }
+            Color color = !legal ? Color.red : thickness > 0 ? Color.yellow : Color.cyan;
+            Segment(start,start+step,color);
+            Vector2 tick = Vector2.Perpendicular(brakeAim)*.18f;
+            Segment(start+step-tick,start+step+tick,color);
+        }
+        if (leaped && !throwing)
+            Segment(start+brakeAim*(radius-.15f),start+brakeAim*radius,Color.cyan);
+        if (throwing)
+        {
+            Vector2 end = start + brakeAim*ThrowRange;
+            Physics2D.Linecast(start,end,new ContactFilter2D {useTriggers=true},spearHits);
+            foreach (var hit in spearHits)
+                if (Solid(hit.collider) || Locked(hit.collider)) { end = hit.point; break; }
+            float length = Vector2.Distance(start,end);
+            for (float d=0;d<length;d+=.5f)
+                Segment(start+brakeAim*d,start+brakeAim*Mathf.Min(length,d+.24f),new Color(1,.5f,.04f));
+        }
+        HideGuides(usedGuides);
+    }
+
+    Camera brakeCam;
+    Material brakeMaterial;
+    ParryPass brakePass;
+    Vector3 home, pan, followOffset;
+    float zoom, homeSize;
+    LineRenderer trailLine;
+    float trailEnd;
+    readonly List<SpriteRenderer> ghosts = new();
+
+    void Trail(Vector2 point,Vector2 axis)
+    {
+        if (!slashLine) return;
+        if (!trailLine) trailLine = MakeLine("Spear impact");
+        trailLine.enabled = true;
+        trailLine.startWidth = .02f;
+        trailLine.endWidth = .14f;
+        trailLine.SetPosition(0,point-axis*2);
+        trailLine.SetPosition(1,point);
+        trailEnd = Time.unscaledTime+.12f;
+    }
+
+    void MakeGhosts(Vector2 start, Vector2 step)
+    {
+        SpriteRenderer source = null;
+        foreach (var sr in GetComponentsInChildren<SpriteRenderer>())
+            if (sr.enabled && sr.sprite && !sr.GetComponentInParent<PatchVfx>() &&
+                (!source || source.bounds.size.y < sr.bounds.size.y)) source = sr;
+        if (!source) return;
+        for (int i=1;i<=3;i++)
+        {
+            Vector2 offset = step.normalized*Mathf.Min(1,step.magnitude*.2f)*i/3;
+            Physics2D.OverlapPoint(start+step-offset,new ContactFilter2D(),probes);
+            if (probes.Exists(Solid)) continue;
+            var ghost = new GameObject("Leap echo").AddComponent<SpriteRenderer>();
+            ghost.transform.SetPositionAndRotation(source.transform.position+(Vector3)(step-offset),source.transform.rotation);
+            ghost.transform.localScale = source.transform.lossyScale;
+            ghost.sprite = source.sprite;
+            ghost.flipX = source.flipX;
+            ghost.flipY = source.flipY;
+            ghost.sortingLayerID = source.sortingLayerID;
+            ghost.sortingOrder = source.sortingOrder-1;
+            ghosts.Add(ghost);
+        }
+    }
+
+    void StartBrakeView()
+    {
+        if (wallBrake) Trail(wallPoint,brakeAim);
+        if (brakeCam) return;
+        brakeCam = GetComponentInChildren<Camera>();
+        if (!brakeCam) brakeCam = Camera.main;
+        if (!brakeCam) return;
+        home = brakeCam.transform.localPosition;
+        homeSize = brakeCam.orthographicSize;
+        if (!brakeMaterial)
+        {
+            var shader = Resources.Load<Shader>("PatchNoteArt/VFX/ParryFocus");
+            if (!shader) return;
+            brakeMaterial = new Material(shader);
+            brakePass = new ParryPass(brakeMaterial);
+        }
+        RenderPipelineManager.beginCameraRendering += RenderBrake;
+    }
+
+    void RenderBrake(ScriptableRenderContext context, Camera cam)
+    {
+        if (cam != brakeCam || !brakeMaterial || zoom <= 0 || Time.timeScale <= 0) return;
+        brakeMaterial.SetVector("_ViewMap",new Vector4(1,0,0,cam.aspect));
+        brakeMaterial.SetVector("_Focus",new Vector4(.5f,.5f,.04f*zoom,0));
+        cam.GetUniversalAdditionalCameraData().scriptableRenderer?.EnqueuePass(brakePass);
+    }
+
+    void UpdateBrakeView()
+    {
+        if (trailLine && trailLine.enabled)
+        {
+            float alpha = Mathf.Clamp01((trailEnd-Time.unscaledTime)/.12f);
+            trailLine.startColor = new Color(1,.5f,.1f,0);
+            trailLine.endColor = new Color(1,.9f,.55f,alpha);
+            trailLine.enabled = alpha > 0;
+        }
+        FadeEchoes(Mathf.Clamp01((flareUntil-Time.unscaledTime-.04f)/.12f));
+        if (!brakeCam) return;
+        float dt = Time.unscaledDeltaTime;
+        zoom = Mathf.MoveTowards(zoom,Braking?1:0,dt/(Braking ? .25f : .35f));
+        if (zoom <= 0 && !Braking) { RestoreView(); return; }
+        float blend = Mathf.SmoothStep(0,1,zoom);
+        brakeCam.orthographicSize = homeSize*(1+.25f*blend);
+        Vector2 aim = Mouse.current == null ? Vector2.zero :
+            (Vector2)brakeCam.ScreenToViewportPoint(Mouse.current.position.ReadValue())*2-Vector2.one;
+        pan = Vector3.Lerp(pan,Vector2.ClampMagnitude(aim,1)*(.12f*homeSize),1-Mathf.Exp(-14*dt));
+        followOffset *= Mathf.Exp(-25*dt);
+        brakeCam.transform.localPosition = home + pan*blend + followOffset;
+    }
+
+    void FadeEchoes(float alpha)
+    {
+        for (int i=0;i<ghosts.Count;i++)
+            if (ghosts[i])
+            {
+                if (alpha<=0) Destroy(ghosts[i].gameObject);
+                else ghosts[i].color = new Color(.6f,.9f,1,alpha*(.4f-.12f*i));
+            }
+        if (alpha<=0) ghosts.Clear();
+    }
+
+    void RestoreView()
+    {
+        RenderPipelineManager.beginCameraRendering -= RenderBrake;
+        if (brakeCam)
+        {
+            brakeCam.orthographicSize = homeSize;
+            brakeCam.transform.localPosition = home;
+        }
+        brakeCam = null;
+        zoom = 0;
+        pan = followOffset = Vector3.zero;
+    }
+
+    void ResetSpearView()
+    {
+        RestoreView();
+        FadeEchoes(0);
+        if (trailLine) trailLine.enabled = false;
+    }
+}
