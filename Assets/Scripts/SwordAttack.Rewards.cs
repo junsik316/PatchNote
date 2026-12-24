@@ -19,9 +19,15 @@ public sealed partial class SwordAttack
     private Coroutine swordWaveRoutine;
     private LineRenderer swordWaveVisual;
     private PatchVfx waveFx;
-    private float direction, dashStartX, dashSpeed, dashAcceleration, landedAt = -1f;
-    [SerializeField, Min(1f)] private float spearDashSpeedMultiplier = 1.2f;
-    [SerializeField, Min(.01f)] private float spearDashAccelerationTime = 5f;
+    private float direction, dashStartX, dashSpeed, dashStartSpeedRatio, dashRampStart, landedAt = -1f;
+    [SerializeField, Min(1f)] private float spearDashSpeedMultiplier = 1.5f;
+    [SerializeField, Min(.01f)] private float spearDashAccelerationTime = 3f;
+    [SerializeField, Range(1f, 8f)] private float dashEasePower = 5f;
+    [SerializeField, Range(0f, 1f)] private float dashPierceSpeedLoss = .15f;
+    private const int DashSegments = 3;
+    private float DashDuration => Mathf.Max(.01f, spearDashAccelerationTime);
+    private float DashCharge => Mathf.Clamp01(dashChargeTime / DashDuration);
+    private float dashPiercedAt = float.NegativeInfinity;
     [SerializeField, Min(0)] private int spearDashKillContinues;
     private int dashContinuesRemaining;
     private float dashChargeTime;
@@ -308,9 +314,11 @@ public sealed partial class SwordAttack
         if (dash)
         {
             motion = Motion.Dash;
-            float maxSpeed = motor.RunSpeed * spearDashSpeedMultiplier;
-            dashSpeed = Mathf.Clamp(direction * GetComponent<Rigidbody2D>().linearVelocity.x, 0f, maxSpeed);
-            dashAcceleration = (maxSpeed - dashSpeed) / Mathf.Max(.01f, spearDashAccelerationTime);
+            float forward = direction * GetComponent<Rigidbody2D>().linearVelocity.x;
+            dashStartSpeedRatio = Mathf.Clamp(forward / Mathf.Max(.01f, motor.RunSpeed), 1f, spearDashSpeedMultiplier);
+            dashSpeed = motor.RunSpeed * dashStartSpeedRatio;
+            dashRampStart = 0f;
+            dashPiercedAt = float.NegativeInfinity;
             dashContinuesRemaining = spearDashKillContinues;
             dashChargeTime = 0f;
             dashFullChargeAt = float.NegativeInfinity;
@@ -350,16 +358,23 @@ public sealed partial class SwordAttack
             return false;
         }
         float previousCharge = dashChargeTime;
-        dashChargeTime += Time.fixedDeltaTime;
-        if (previousCharge < spearDashAccelerationTime && dashChargeTime >= spearDashAccelerationTime)
+        float duration = DashDuration;
+        dashChargeTime = Mathf.Min(duration, previousCharge + Time.fixedDeltaTime);
+        // Snap physics-step rounding at tier boundaries, including 150 x 0.02s.
+        float boundary = Mathf.Round(DashCharge * DashSegments) / DashSegments * duration;
+        if (Mathf.Abs(dashChargeTime - boundary) < .00001f) dashChargeTime = boundary;
+
+        // Rebuild speed from the post-impact value, never from the pre-hit curve.
+        float t = Mathf.InverseLerp(dashRampStart, duration, dashChargeTime);
+        float ease = 1f - Mathf.Pow(1f - t, dashEasePower);
+        dashSpeed = motor.RunSpeed * Mathf.Lerp(dashStartSpeedRatio, spearDashSpeedMultiplier, ease);
+        if (previousCharge < duration && dashChargeTime >= duration)
         {
             dashFullChargeAt = Time.time;
             PatchVfx.Play("Charge", bodyCollider.bounds.center + Vector3.right * direction, transform, target: transform);
         }
         Strike(false);
         if (motion != Motion.Dash) return true;
-        dashSpeed = Mathf.MoveTowards(dashSpeed, motor.RunSpeed * spearDashSpeedMultiplier,
-            dashAcceleration * Time.fixedDeltaTime);
         body.linearVelocity = new Vector2(direction * dashSpeed, v.y);
         return true;
     }
@@ -443,9 +458,22 @@ public sealed partial class SwordAttack
         return (1f + bonus) * Mathf.Lerp(1f, 1.4f, Mathf.Clamp01(distance / 4f));
     }
 
+    private bool SpendDashPierce()
+    {
+        float cost = DashDuration / DashSegments;
+        if (dashChargeTime + .00001f < cost) return false;
+        dashChargeTime = Mathf.Max(0f, dashChargeTime - cost);
+        dashSpeed *= 1f - Mathf.Clamp01(dashPierceSpeedLoss);
+        dashRampStart = dashChargeTime;
+        dashStartSpeedRatio = dashSpeed / Mathf.Max(.01f, motor.RunSpeed);
+        dashPiercedAt = Time.time;
+        dashFullChargeAt = float.NegativeInfinity;
+        return true;
+    }
+
     private float DashChargeDamageMultiplier()
     {
-        float charge = Mathf.Clamp01(dashChargeTime / Mathf.Max(.01f, spearDashAccelerationTime));
+        float charge = DashCharge;
         var effects = GetComponent<PlayerPhysicsEffects>();
         float speedRatio = effects != null
             ? effects.MoveSpeed / Mathf.Max(.01f, effects.baseMoveSpeed) : 1f;
@@ -476,7 +504,7 @@ public sealed partial class SwordAttack
             : baseAttackPower;
         bool parryUsed=false;
         if (!dash && !slam) V144Rock.BreakBox(origin,center,new Vector2(reachX+.24f,hammer?1.65f:.85f));
-        if (!dash && !slam) System.Array.Sort(hits,(a,b)=>HitDistance(a,origin).CompareTo(HitDistance(b,origin)));
+        if (!slam && hits.Length > 1) System.Array.Sort(hits,(a,b)=>HitDistance(a,origin).CompareTo(HitDistance(b,origin)));
         foreach (var target in hits)
         {
             if (target == null || target.isTrigger) continue;
@@ -498,11 +526,12 @@ public sealed partial class SwordAttack
                 if (enemy != null && !enemy.IsDead && power > 0f)
                     enemy.GetComponent<EnemyController>()?.InterruptPressureOnHit();
                 if (motion != Motion.Dash) return;
-                if (enemy.IsDead && dashContinuesRemaining > 0)
+                if ((!enemy || enemy.IsDead) && dashContinuesRemaining > 0)
                 {
                     dashContinuesRemaining--;
                     continue;
                 }
+                if (SpendDashPierce()) continue;
                 CancelWeaponMotion();
                 return;
             }
@@ -603,10 +632,11 @@ public sealed partial class SwordAttack
                     new GradientAlphaKey(0f, 1f)
                 };
             }
-            float charge = Mathf.Clamp01(dashChargeTime / Mathf.Max(.01f, spearDashAccelerationTime));
+            float charge = DashCharge;
             // Hold the peak for 0.10 seconds, then fade through the remaining 0.20.
             float flash = Mathf.Clamp01((.30f - (Time.time - dashFullChargeAt)) / .20f);
-            float expansion = Mathf.Lerp(1f, 1.4f, flash);
+            float recoil = Mathf.SmoothStep(.68f, 1f, (Time.time - dashPiercedAt) / .15f);
+            float expansion = Mathf.Lerp(1f, 1.4f, flash) * recoil;
             Color glow = Color.Lerp(new Color(1f,.55f,.05f,.85f), new Color(1f,.08f,.025f,.95f), charge);
             glow = Color.Lerp(glow, new Color(1f,.55f,.025f,1f), flash);
             Color core = Color.Lerp(new Color(1f,.91f,.56f,1f), new Color(1f,.99f,.83f,1f), flash);
@@ -794,13 +824,16 @@ public sealed partial class SwordAttack
             if (i == (int)Weapon.Sword)
                 fill = 1 - (swordWaveReadyAt - Time.time) / Mathf.Max(.01f, swordWaveChargeTime);
             if (i == (int)Weapon.Spear && motion == Motion.Dash)
-                fill = dashChargeTime / Mathf.Max(.01f, spearDashAccelerationTime);
+                fill = DashCharge;
             if (i == (int)Weapon.Bow && bowCharging) fill = BowCharge;
             if (fill >= 0)
             {
                 HudRect(Slot(7, 51, 46, 3), dark);
                 HudRect(Slot(7, 51, 46 * Mathf.Clamp01(fill), 3),
                     fill >= 1 ? new Color32(134, 230, 181, 255) : gold);
+                if (i == (int)Weapon.Spear)
+                    for (int tier = 1; tier < DashSegments; tier++)
+                        HudRect(Slot(7 + 46f * tier / DashSegments, 50, 1, 5), dark);
             }
         }
         string hint = selected == Weapon.Bow ? BowHint : selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :

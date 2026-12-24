@@ -377,8 +377,10 @@ MonoBehaviour:
   swordWaveDamage: 15
   swordWaveRange: 10
   swordWaveSpeed: 14
-  spearDashSpeedMultiplier: 1.2
-  spearDashAccelerationTime: 5
+  spearDashSpeedMultiplier: 1.5
+  spearDashAccelerationTime: 3
+  dashEasePower: 5
+  dashPierceSpeedLoss: 0.15
   spearDashKillContinues: 0
   slamReferenceSpeed: 16
   slamMaxImpactMultiplier: 4
