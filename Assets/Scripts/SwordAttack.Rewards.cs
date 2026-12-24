@@ -198,7 +198,7 @@ public sealed partial class SwordAttack
         }
         if (Mouse.current != null)
         {
-            float scroll = Mouse.current.scroll.ReadValue().y;
+            float scroll = Mouse.current.scroll.ReadValue().y * -1f;
             if (Mathf.Abs(scroll) > .01f)
             {
                 int count = UnlockedCount;
