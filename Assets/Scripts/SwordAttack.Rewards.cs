@@ -107,7 +107,8 @@ public sealed partial class SwordAttack
 
     private bool WheelPressed() => UnlockedCount > 1 && Mouse.current != null &&
         Keyboard.current != null && wheelKey != Key.None && Keyboard.current[wheelKey].wasPressedThisFrame;
-
+    private Vector2 wheelDrag;
+    private int wheelChoice = -1;
     private void CloseWheel(bool commit)
     {
         if (!wheelOpen) return;

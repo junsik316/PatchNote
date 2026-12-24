@@ -373,6 +373,10 @@ MonoBehaviour:
   bowPreviewWidth: 0.065
   bowPreviewMaxDashes: 80
   bowPreviewColor: {r: 1, g: 1, b: 1, a: 0.65}
+  parryZoom: 1.08
+  parryShake: 0.004
+  parryBlur: 0.025
+  parryLines: 0.28
   swordWaveChargeTime: 5
   swordWaveDamage: 15
   swordWaveRange: 10
@@ -384,6 +388,10 @@ MonoBehaviour:
   spearDashKillContinues: 0
   slamReferenceSpeed: 16
   slamMaxImpactMultiplier: 4
+  slamCooldown: 2.5
+  wheelKey: 31
+  wheelTimeScale: 0.2
+  wheelDeadZone: 24
   baseAttackPower: 10
   attackCooldown: 0.35
   knockbackSpeed: 5
@@ -426,7 +434,7 @@ Transform:
   m_GameObject: {fileID: 5533711451756117618}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: -20}
+  m_LocalPosition: {x: 0, y: 0, z: -15}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -467,7 +475,7 @@ Camera:
   far clip plane: 1000
   field of view: 65
   orthographic: 1
-  orthographic size: 10
+  orthographic size: 8
   m_Depth: 0
   m_CullingMask:
     serializedVersion: 2
