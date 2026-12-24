@@ -72,6 +72,12 @@ public partial class V141Battle
                 unit.rb.position+=(Vector2)(feet-new Vector2(bounds.center.x,bounds.min.y))+Vector2.up*.025f;
                 Physics2D.SyncTransforms();
                 RegisterEnemy(new Agent{unit=unit,home=home,role=Types[type]},caster);
+                PatchVfx.Play(
+    "Summon",
+    feet,
+    scale: 2.0f,
+    target: unit.transform
+);
                 return true;
             }
         }

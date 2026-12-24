@@ -137,7 +137,7 @@ public class EnemyController : MonoBehaviour
             player.GetComponentInParent<Playercontroller>() != attacker ||
             CurrentWarningPhase != 2) return false;
         parried = true;
-        PatchVfx.Play("Parry", (FormationBody.center + attacker.transform.position) * .5f, null, 0f, false, .32f, 20, target: transform);
+        PatchVfx.Play("Parry", (FormationBody.center + attacker.transform.position) * .5f, null, 0f, false, .32f, 20, scale:3f, target: transform);
         return true;
     }
 

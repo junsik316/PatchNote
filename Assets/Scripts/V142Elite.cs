@@ -63,7 +63,7 @@ public sealed class V142Elite : EnemyController
     {
         float now=Time.time;
         v141.state="Special";
-        if (Role=="Summoner") PatchVfx.Play("Summon", new Vector2(Origin.x,FormationBody.min.y), transform, target: transform);
+        if (Role=="Summoner") PatchVfx.Play("Summon", new Vector2(Origin.x,FormationBody.min.y), transform, scale:2.0f, target: transform);
         if(Role=="Summoner"){specialAt=now+20;Summon();return;}
         bool command=Role=="Commander";
         specialAt=now+(command?40:Role=="Healer"?healInterval:guardInterval);
