@@ -28,6 +28,8 @@ public sealed partial class SwordAttack
     [Header("Hammer slam impact")]
     [SerializeField, Min(.1f)] private float slamReferenceSpeed = 16f;
     [SerializeField, Min(1f)] private float slamMaxImpactMultiplier = 4f;
+    [SerializeField, Min(0f)] private float slamCooldown = 2.5f;
+    private float slamReadyAt;
     private float slamDownwardSpeed;
     private readonly List<(Collider2D player, Collider2D enemy)> slamIgnored = new();
     public bool AllowsMotionJump => motion == Motion.Dash;
@@ -47,14 +49,108 @@ public sealed partial class SwordAttack
         if (unlocked != Weapon.Bow) unlocked++;
     }
 
+    [Header("Weapon wheel")]
+    [SerializeField] private Key wheelKey = Key.Q;
+    [SerializeField, Range(.05f, 1f)] private float wheelTimeScale = .2f;
+    [SerializeField, Min(1f)] private float wheelDeadZone = 24f;
+    private bool wheelOpen;
+    private float previousTimeScale, appliedTimeScale;
+    private Vector2 wheelDrag;
+    private int wheelChoice = -1;
+    private static readonly Vector2[] wheelSlots =
+        { Vector2.up, Vector2.right, Vector2.down, Vector2.left };
+
+    private bool WheelPressed() => UnlockedCount > 1 && Mouse.current != null &&
+        Keyboard.current != null && wheelKey != Key.None && Keyboard.current[wheelKey].wasPressedThisFrame;
+
+    private void CloseWheel(bool commit)
+    {
+        if (!wheelOpen) return;
+        wheelOpen = false;
+        if (commit && wheelChoice >= 0 && wheelChoice < UnlockedCount)
+            selected = (Weapon)wheelChoice;
+        // A pause screen may have taken ownership of the clock.
+        if (Mathf.Approximately(Time.timeScale, appliedTimeScale))
+            Time.timeScale = previousTimeScale;
+    }
+
+    private void OnApplicationFocus(bool focused)
+    {
+        if (!focused) CloseWheel(false);
+    }
+
+    private void OnApplicationPause(bool paused)
+    {
+        if (paused) CloseWheel(false);
+    }
+
+    private bool UpdateWheel()
+    {
+        var keys = Keyboard.current;
+        var mouse = Mouse.current;
+        if (!wheelOpen)
+        {
+            if (!WheelPressed()) return false;
+            CancelBowCharge();
+            wheelOpen = true;
+            wheelDrag = Vector2.zero;
+            wheelChoice = -1;
+            previousTimeScale = Time.timeScale;
+            appliedTimeScale = previousTimeScale * Mathf.Clamp(wheelTimeScale, .05f, 1f);
+            Time.timeScale = appliedTimeScale;
+        }
+        if (keys == null || mouse == null || keys.escapeKey.wasPressedThisFrame ||
+            wheelKey == Key.None || !Mathf.Approximately(Time.timeScale, appliedTimeScale))
+        {
+            CloseWheel(false);
+            return true;
+        }
+        // Relative input works even when the pointer starts near a screen edge.
+        wheelDrag = Vector2.ClampMagnitude(wheelDrag + mouse.delta.ReadValue(), wheelDeadZone * 4f);
+        wheelChoice = -1;
+        if (wheelDrag.magnitude >= wheelDeadZone)
+        {
+            int slot = Mathf.RoundToInt(Mathf.Atan2(wheelDrag.x, wheelDrag.y) * 2f / Mathf.PI);
+            slot = (slot + 4) % 4;
+            if (slot < UnlockedCount) wheelChoice = slot;
+        }
+        if (!keys[wheelKey].isPressed) CloseWheel(true);
+        return true;
+    }
+
+    private void DrawWheel(float scale, Color dark, Color gold)
+    {
+        Vector2 center = new Vector2(Screen.width, Screen.height) * .5f;
+        HudRect(new Rect(0, 0, Screen.width, Screen.height), new Color(0,0,0,.35f));
+        for (int i = 0; i < UnlockedCount; i++)
+        {
+            Vector2 d = wheelSlots[i];
+            Vector2 pos = center + new Vector2(d.x, -d.y) * (93f * scale);
+            Rect Box(float size) => new Rect(pos.x - size * scale / 2, pos.y - size * scale / 2,
+                size * scale, size * scale);
+            bool hover = i == wheelChoice;
+            float side = hover ? 82 : 66;
+            HudRect(Box(side), hover ? gold : i == (int)selected ? Color.white : Color.gray);
+            HudRect(Box(side - 6), dark);
+            GUI.color = Color.white;
+            GUI.DrawTexture(Box(side - 14), slotIcons[i]);
+        }
+        Rect title = new Rect(center.x - 58 * scale, center.y - 13 * scale, 116 * scale, 26 * scale);
+        HudRect(title, dark);
+        GUI.color = Color.white;
+        GUI.Label(title, wheelChoice < 0 ? "Keep " + selected : ((Weapon)wheelChoice).ToString(), slotText);
+    }
+
     private void Update()
     {
         if (Time.timeScale <= 0 || motor == null || motor.HitLocked || motion != Motion.None ||
             playerInput == null || !playerInput.inputIsActive)
         {
+            CloseWheel(false);
             CancelBowCharge();
             return;
         }
+        if (UpdateWheel()) return;
         Weapon previous = selected;
         var keys = Keyboard.current;
         if (keys != null)
@@ -135,7 +231,7 @@ public sealed partial class SwordAttack
                 waveHits.Add(enemy);
                 enemy.TakeDamage(swordWaveDamage);
                 if (enemy != null && !enemy.IsDead && swordWaveDamage > 0f)
-                    enemy.GetComponent<EnemyController>()?.ReceivePoiseDamage(poiseImpact);
+                    enemy.GetComponent<EnemyController>()?.InterruptPressureOnHit();
             }
             if (stopped) break;
             pos += axis * step;
@@ -184,7 +280,7 @@ public sealed partial class SwordAttack
             dashFullChargeAt = float.NegativeInfinity;
             dashStartX = bodyCollider.bounds.center.x;
         }
-        else if (hammer && !motor.isOnGround)
+        else if (hammer && !motor.isOnGround && Time.time >= slamReadyAt)
         {
             motion = Motion.Slam;
             slamDownwardSpeed = Mathf.Max(0f, -GetComponent<Rigidbody2D>().linearVelocity.y);
@@ -254,6 +350,7 @@ public sealed partial class SwordAttack
         {
             if (collision.GetContact(i).normal.y < .65f) continue;
             landedAt = Time.fixedTime;
+            slamReadyAt = Time.time + slamCooldown;
             motion = Motion.None;
             nextAttackTime = Mathf.Max(nextAttackTime, Time.time + .35f);
             // Ground is static; relative velocity also captures the final physics step.
@@ -355,14 +452,14 @@ public sealed partial class SwordAttack
                 (DashDamageFactor(enemy.MaxHealth, Mathf.Abs(origin.x - dashStartX)) * DashChargeDamageMultiplier()) : .8f;
             float push = slam ? Mathf.Sign(target.bounds.center.x - origin.x) : direction;
             var controller = enemy.GetComponent<EnemyController>();
-            float impact=slam ? 3f*slamImpactMultiplier : hammer ? 3f : .65f;
+            float impact=slam ? 3f*slamImpactMultiplier : hammer ? 3f : 0f;
             if (!dash && !slam && power>0f)
-                impact=BasicHitPoise(controller,impact,ref parryUsed);
+                impact=BasicHitPoise(controller,hammer ? impact : .65f,ref parryUsed,!hammer);
             enemy.TakeDamage(Mathf.Max(0, power) * factor);
             if (dash)
             {
                 if (enemy != null && !enemy.IsDead && power > 0f)
-                    enemy.GetComponent<EnemyController>()?.ReceivePoiseDamage(.65f);
+                    enemy.GetComponent<EnemyController>()?.InterruptPressureOnHit();
                 if (motion != Motion.Dash) return;
                 if (enemy.IsDead && dashContinuesRemaining > 0)
                 {
@@ -649,6 +746,14 @@ public sealed partial class SwordAttack
             GUI.DrawTexture(Slot(9, 5, 46, 46), slotIcons[i]);
             GUI.Label(Slot(4, 4, 14, 16), slotKeys[i], slotText);
             float fill = -1;
+            if (i == (int)Weapon.Hammer && Time.time < slamReadyAt)
+            {
+                float remaining = slamReadyAt - Time.time;
+                fill = 1f - remaining / Mathf.Max(.01f, slamCooldown);
+                HudRect(Slot(4, 4, 52, 46 * (1f - Mathf.Clamp01(fill))), new Color(0,0,0,.65f));
+                GUI.color = Color.white;
+                GUI.Label(Slot(4, 19, 52, 22), $"{remaining:F1}s", slotText);
+            }
             if (i == (int)Weapon.Sword)
                 fill = 1 - (swordWaveReadyAt - Time.time) / Mathf.Max(.01f, swordWaveChargeTime);
             if (i == (int)Weapon.Spear && motion == Motion.Dash)
@@ -662,13 +767,15 @@ public sealed partial class SwordAttack
             }
         }
         string hint = selected == Weapon.Bow ? BowHint : selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :
-            selected == Weapon.Hammer ? "LMB Swing / Air slam" : (Time.time >= swordWaveReadyAt ? "LMB Slash / RMB Wave READY" : $"LMB Slash / Wave {swordWaveReadyAt - Time.time:F1}s");
+            selected == Weapon.Hammer ? (Time.time < slamReadyAt ? "LMB Swing / Slam cooling" : "LMB Swing / Air slam") : (Time.time >= swordWaveReadyAt ? "LMB Slash / RMB Wave READY" : $"LMB Slash / Wave {swordWaveReadyAt - Time.time:F1}s");
+        if (UnlockedCount > 1 && wheelKey != Key.None) hint += "   Hold " + wheelKey;
         var label = new GUIContent(selected + "   ·   " + hint);
         float width = Mathf.Min(Screen.width - 8, hintText.CalcSize(label).x + 22 * scale);
         var caption = new Rect(mid - width / 2, top - 38 * scale, width, 24 * scale);
         HudRect(caption, dark);
         GUI.color = Color.white;
         GUI.Label(caption, label, hintText);
+        if (wheelOpen) DrawWheel(scale, dark, gold);
         GUI.color = previousColor;
     }
 }

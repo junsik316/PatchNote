@@ -173,6 +173,21 @@ public partial class V141Battle : MonoBehaviour
         internal float X=>unit.FormationBody.center.x-owner.Offset.x;
         internal float Y=>unit.FormationBody.min.y-owner.Offset.y;
         internal V142Elite elite, summoner;
+        internal bool summoned;
+
+        // One battle owns one large island. Membership survives movement between modules.
+        internal float ReduceEliteDamage(float damage)
+        {
+            if (!elite || !owner) return damage;
+            int alive = 0;
+            foreach (var other in owner.agents)
+            {
+                if (other == this || other.summoned || other.elite ||
+                    !other.unit || !other.hp || other.hp.IsDead) continue;
+                if (++alive >= 6) break;
+            }
+            return damage * (1f - Mathf.Min(.8f, .15f * alive));
+        }
         internal float boostEnd, guardEnd, shieldEnd, shield;
         public bool Protected => Time.time < guardEnd;
         public float DamageScale => Time.time < boostEnd ? 1.3f : 1f;
@@ -306,6 +321,7 @@ public partial class V141Battle : MonoBehaviour
     {
         a.elite=a.unit as V142Elite;
         a.summoner=source;
+        a.summoned=source != null; // Keep provenance after the caster is destroyed.
         if(a.elite) a.elite.Seed(seed,++serial);
         if(source)
         {

@@ -84,7 +84,7 @@ public class EnemyLife : MonoBehaviour
         float safeDamage = float.IsInfinity(amount)
             ? currentHealth : Mathf.Max(0f, amount);
         if (enemy && enemy.v141 != null && !float.IsInfinity(amount))
-            safeDamage = enemy.v141.AbsorbShield(safeDamage);
+            safeDamage = enemy.v141.AbsorbShield(enemy.v141.ReduceEliteDamage(safeDamage));
         if (enemy && safeDamage > 0 && currentHealth > safeDamage)
             PatchVfx.Play("Hit", enemy.FormationBody.center, null, 0f, false, .18f, target: enemy.transform);
         currentHealth = Mathf.Max(0f, currentHealth - safeDamage);

@@ -21,9 +21,9 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     // Calculate exactly one poise impact per successful basic hit.
     // One melee swing can parry one enemy; normal HP damage is retained.
-    private float BasicHitPoise(EnemyController enemy,float basePoise,ref bool used)
+    private float BasicHitPoise(EnemyController enemy,float basePoise,ref bool used, bool parryOnly = false)
     {
-        if(used || !enemy || !enemy.TryParryHit(motor)) return basePoise;
+        if(used || !enemy || !enemy.TryParryHit(motor)) return parryOnly ? 0f : basePoise;
         used=true;
         Debug.Log("[V14.2.3] Parry success",this);
         return basePoise*Mathf.Max(1f,parryPoiseMultiplier);
@@ -97,6 +97,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private void OnDisable()
     {
+        CloseWheel(false);
         if (swingFx) swingFx.Stop();
         StopSwordWave();
         ClearBowProjectiles();
@@ -134,7 +135,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private void HandleAttack(InputAction.CallbackContext context)
     {
-        if (!context.performed || !isActiveAndEnabled ||
+        if (wheelOpen || WheelPressed() || !context.performed || !isActiveAndEnabled ||
             Time.timeScale <= 0f || Time.time < nextAttackTime)
             return;
 
@@ -205,7 +206,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
             if (enemy.IsDead) continue;
             var controller = enemy.GetComponent<EnemyController>();
-            float impact=attackPower>0f ? BasicHitPoise(controller,poiseImpact,ref parryUsed) : poiseImpact;
+            float impact=attackPower>0f ? BasicHitPoise(controller,poiseImpact,ref parryUsed,true) : 0f;
             enemy.TakeDamage(attackPower);
 
             if (!enemy.IsDead && attackPower > 0f)
@@ -353,6 +354,8 @@ public sealed partial class SwordAttack : MonoBehaviour
     public void ResetForNewRun()
     {
         StopSwordWave();
+        CloseWheel(false);
+        slamReadyAt = 0f;
         swordWaveReadyAt = 0f;
         ClearBowProjectiles();
         CancelWeaponMotion();

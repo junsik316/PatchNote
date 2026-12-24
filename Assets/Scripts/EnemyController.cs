@@ -370,8 +370,14 @@ public class EnemyController : MonoBehaviour
 
     public void ReceivePoiseDamage(float amount) => ApplyImpact(0f, 0f, 0f, 0f, amount, true);
 
+    // A damaging wave or dash can interrupt a throw without damaging the permanent meter.
+    public void InterruptPressureOnHit()
+    {
+        if (pressurePending) ApplyImpact(0f, 0f, 0f, 0f, 0f, true, true);
+    }
+
     private void ApplyImpact(float horizontalDirection, float horizontalSpeed, float upwardSpeed,
-        float staggerDuration, float poiseImpact, bool poiseOnly)
+        float staggerDuration, float poiseImpact, bool poiseOnly, bool interruptOnly = false)
     {
         if (v141 != null && v141.Protected) return;
         if (formationStopped || rb == null || rb.bodyType != RigidbodyType2D.Dynamic)
@@ -391,7 +397,7 @@ public class EnemyController : MonoBehaviour
         // Pressure attacks have a separate one-point interrupt threshold;
         // switching formation roles never changes the permanent meter.
         bool pressureInterrupted = !IsPoiseStunned && active && v141 != null &&
-            pressurePending && v141.freeAttack && effective > 0f;
+            pressurePending && v141.freeAttack && (effective > 0f || !poiseOnly || interruptOnly);
         if (pressureInterrupted) v141.disrupted = true;
         if (!poiseBroken && !pressureInterrupted &&
             (poiseOnly || (active && (AllowAirborneAttackPoise || IsGrounded())))) return;
