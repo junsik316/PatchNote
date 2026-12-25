@@ -168,7 +168,8 @@ public sealed partial class SwordAttack
         bool throwing = delta.magnitude > radius;
         Vector2 step = Vector2.ClampMagnitude(delta,radius);
         float thickness = 0;
-        bool clear = !leaped && step.magnitude > .05f && (!wallBrake || Vector2.Dot(surfaceNormal,step) >= -.0001f)
+        // Surface contact does not restrict aim. CheckLeap tests material depth and landing space.
+        bool clear = !leaped && step.magnitude > .05f
             && CheckLeap(start, step, out thickness);
         DrawGuides(start,step,clear,thickness,throwing);
         Vector2 move = moveAction != null ? moveAction.ReadValue<Vector2>() : Vector2.zero;
@@ -366,8 +367,7 @@ public sealed partial class SwordAttack
             for (int i=0;i<48;i++)
             {
                 float a = i*Mathf.PI/24;
-                if (!wallBrake || Vector2.Dot(Point(a+.04f)-start,surfaceNormal) >= 0)
-                    Segment(Point(a),Point(a+.068f),new Color(.65f,.92f,1,.75f));
+                Segment(Point(a),Point(a+.068f),new Color(.65f,.92f,1,.75f));
             }
             Color color = !legal ? Color.red : thickness > 0 ? Color.yellow : Color.cyan;
             Segment(start,start+step,color);
