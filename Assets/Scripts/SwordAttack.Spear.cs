@@ -15,7 +15,12 @@ public sealed partial class SwordAttack
     const float BrakeDuration = 2f;
     [SerializeField, Range(0f, .5f)] float leapInputDelay = .25f;
     [SerializeField, Range(1.25f, 2.5f)] float throwViewScale = 1.65f;
+    [SerializeField, Range(0f, .5f)] float throwBufferRatio = .20f;
     bool aimingThrow;
+
+    // Keep a full-distance leap selectable outside the ring. Use a smaller
+    // return margin so small cursor movements do not toggle the camera.
+    float ThrowThreshold => radius * (1f + throwBufferRatio * (aimingThrow ? .5f : 1f));
     float throwZoom;
     float brakeStarted, brakeProgress;
     PatchVfx slideFx;
@@ -170,7 +175,7 @@ public sealed partial class SwordAttack
         if (!new Plane(Vector3.forward,bodyCollider.bounds.center).Raycast(ray,out float depth)) return true;
         Vector2 delta = (Vector2)ray.GetPoint(depth) - start;
         if (delta.sqrMagnitude > .0001f) brakeAim = delta.normalized;
-        bool throwing = delta.magnitude > radius;
+        bool throwing = delta.magnitude > ThrowThreshold;
         aimingThrow = throwing;
         Vector2 step = Vector2.ClampMagnitude(delta,radius);
         float thickness = 0;
@@ -381,6 +386,13 @@ public sealed partial class SwordAttack
             Segment(start,start+step,color);
             Vector2 tick = Vector2.Perpendicular(brakeAim)*.18f;
             Segment(start+step-tick,start+step+tick,color);
+        }
+        if (!throwing && throwBufferRatio > 0f && (leaped || step.magnitude >= radius * .85f))
+        {
+            // A short amber tick marks the throw boundary along the aim ray.
+            Vector2 edge = start + brakeAim * ThrowThreshold;
+            Vector2 halfTick = Vector2.Perpendicular(brakeAim) * .12f;
+            Segment(edge-halfTick, edge+halfTick, new Color(1f,.65f,.15f,.85f));
         }
         if (leaped && !throwing)
             Segment(start+brakeAim*(radius-.15f),start+brakeAim*radius,Color.cyan);
