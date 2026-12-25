@@ -12,8 +12,7 @@ public sealed partial class SwordAttack
     public float BrakeFacing { get; private set; }
     [SerializeField, Range(.15f, .8f)] float groundSlideDuration = .45f;
     [SerializeField, Range(.04f, .2f)] float brakeBlur = .105f;
-    [SerializeField, Range(0, 10)] int leapAssistSteps = 6;
-    const float LeapAngleStep = 2f;
+    [SerializeField, Range(0, 30)] int leapAssistDegrees = 15;
     const float BrakeDuration = 2f;
     [SerializeField, Range(0f, .5f)] float leapInputDelay = .25f;
     [SerializeField, Range(1.25f, 2.5f)] float throwViewScale = 1.65f;
@@ -184,6 +183,7 @@ public sealed partial class SwordAttack
         // Surface contact does not restrict aim. CheckLeap tests material depth and landing space.
         bool clear = !leaped && step.magnitude > .05f
             && ResolveLeap(start, ref step, out thickness);
+        if (clear && !throwing) brakeAim = step.normalized;
         DrawGuides(start,step,clear,thickness,throwing);
         Vector2 move = moveAction != null ? moveAction.ReadValue<Vector2>() : Vector2.zero;
         float x = move.x;
@@ -225,22 +225,44 @@ public sealed partial class SwordAttack
     {
         if (CheckLeap(start, step, out thickness)) return true;
 
-        Vector2 perpendicular = Vector2.Perpendicular(step);
-        for (int i = 1; i <= leapAssistSteps; i++)
+        Vector2 original = step;
+        Vector2 tangent = Vector2.Perpendicular(original);
+        if (tangent.y < 0f) tangent = -tangent;
+
+        Vector2 Rotate(float degrees)
         {
-            float angle = i * LeapAngleStep * Mathf.Deg2Rad;
-            Vector2 along = step * Mathf.Cos(angle);
-            Vector2 offset = perpendicular * Mathf.Sin(angle);
-            // At equal angles, try the higher landing first to help clear ledges.
-            if (offset.y < 0f) offset = -offset;
-            Vector2 candidate = along + offset;
-            if (!CheckLeap(start, candidate, out thickness))
+            float radians = degrees * Mathf.Deg2Rad;
+            return original * Mathf.Cos(radians) + tangent * Mathf.Sin(radians);
+        }
+
+        // Probe both sides of the cursor in the same degree band. Refine
+        // each valid boundary, retaining the thickness of the winning ray.
+        for (int degree = 1; degree <= leapAssistDegrees; degree++)
+        {
+            float best = float.PositiveInfinity;
+            for (int sign = 1; sign >= -1; sign -= 2)
             {
-                candidate = along - offset;
-                if (!CheckLeap(start, candidate, out thickness)) continue;
+                float low = degree - 1, high = degree;
+                Vector2 candidate = Rotate(sign * high);
+                if (!CheckLeap(start, candidate, out float cost)) continue;
+                for (int i = 0; i < 4; i++)
+                {
+                    float mid = (low + high) * .5f;
+                    Vector2 trial = Rotate(sign * mid);
+                    if (CheckLeap(start, trial, out float trialCost))
+                    {
+                        high = mid;
+                        candidate = trial;
+                        cost = trialCost;
+                    }
+                    else low = mid;
+                }
+                if (high >= best) continue;
+                best = high;
+                step = candidate;
+                thickness = cost;
             }
-            step = candidate;
-            return true;
+            if (best <= degree) return true;
         }
         return false;
     }
