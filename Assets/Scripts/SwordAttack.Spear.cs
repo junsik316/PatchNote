@@ -9,7 +9,7 @@ public sealed partial class SwordAttack
     public bool Braking => motion == Motion.Brake;
     float dashStarted, brakeReady, spearReady, brakeEnd, radius, flareUntil;
     bool leaped, wallBrake, brakeHeld, sliding;
-    [SerializeField, Range(.1f, 1f)] float wallBrakeWindow = .4f;
+    public float BrakeFacing { get; private set; }
     [SerializeField, Range(.15f, .8f)] float groundSlideDuration = .45f;
     [SerializeField, Range(.04f, .2f)] float brakeBlur = .105f;
     float brakeStarted;
@@ -27,6 +27,7 @@ public sealed partial class SwordAttack
             Mouse.current == null || !Mouse.current.rightButton.isPressed) return false;
         brakeBody = bodyCollider.attachedRigidbody;
         if (!brakeBody) return false;
+        BrakeFacing = -direction;
         brakeStarted = Time.unscaledTime;
         brakeHeld = Mouse.current.leftButton.isPressed;
         sliding = !wall && motor.isOnGround;
@@ -105,40 +106,40 @@ public sealed partial class SwordAttack
             BeginBrake(false,default);
         if (!Braking) return false;
         if (!ownsClock || !motor || motor.HitLocked || !playerInput || !playerInput.inputIsActive ||
-            mouse == null || !mouse.rightButton.isPressed || Time.unscaledTime >= brakeEnd || !brakeCam)
+            mouse == null || !mouse.rightButton.isPressed || !brakeCam)
         {
             CancelWeaponMotion();
             return true;
         }
-        // An automatic wall stop is a brief input window, never an implicit throw.
+        // A wall stop waits for a deliberate release or the full real-time deadline.
+        bool expired = Time.unscaledTime >= brakeEnd;
         brakeHeld |= mouse.leftButton.isPressed;
         Vector2 start = bodyCollider.bounds.center;
         Ray ray = brakeCam.ScreenPointToRay(ParryAimPixel(brakeCam,mouse.position.ReadValue()));
         if (!new Plane(Vector3.forward,bodyCollider.bounds.center).Raycast(ray,out float depth)) return true;
         Vector2 delta = (Vector2)ray.GetPoint(depth) - start;
         if (delta.sqrMagnitude > .0001f) brakeAim = delta.normalized;
-        bool throwing = brakeHeld && delta.magnitude > radius;
+        bool throwing = delta.magnitude > radius;
         Vector2 step = Vector2.ClampMagnitude(delta,radius);
         float thickness = 0;
         bool clear = !leaped && step.magnitude > .05f && (!wallBrake || direction*step.x <= 0)
             && CheckLeap(start, step, out thickness);
         DrawGuides(start,step,clear,thickness,throwing);
         float x = moveAction != null ? moveAction.ReadValue<Vector2>().x : 0;
-        if (clear && Mathf.Abs(x) > .05f && Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
+        if (!expired && clear && Mathf.Abs(x) > .05f && Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
         {
             Leap(start,step,thickness,Mathf.Sign(x));
             if (mouse.leftButton.isPressed) return true;
             throwing = false;
         }
-        if (mouse.leftButton.isPressed) return true;
-        if (wallBrake && !brakeHeld && !leaped && Time.unscaledTime - brakeStarted < wallBrakeWindow)
-            return true;
+        if (!expired && (mouse.leftButton.isPressed || (!brakeHeld && !leaped))) return true;
         LeaveBrake();
         if (throwing) ThrowSpear(start);
         else
         {
             if (!leaped && wallBrake) direction = -direction;
-            else if (!leaped && Mathf.Abs(x) > .05f) direction = Mathf.Sign(x);
+            else if (expired && Mathf.Abs(delta.x) > .05f) direction = Mathf.Sign(delta.x);
+            else if (!expired && !leaped && Mathf.Abs(x) > .05f) direction = Mathf.Sign(x);
             facing = direction;
             dashRampStart = dashChargeTime;
             if (!wallBrake && DashCharge < 1) dashSpeed = motor.RunSpeed;
@@ -209,7 +210,6 @@ public sealed partial class SwordAttack
         if (DashCharge < 1) dashFullChargeAt = float.NegativeInfinity;
         direction = facing = next;
         leaped = true;
-        brakeEnd = Mathf.Max(brakeEnd,Time.unscaledTime+.5f);
         HideGuides(0);
     }
 

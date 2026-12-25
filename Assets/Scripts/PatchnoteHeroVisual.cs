@@ -9,12 +9,15 @@ public sealed class PatchnoteHeroVisual : MonoBehaviour
     private Sprite original;
     private Playercontroller motor;
     private Rigidbody2D body;
+    private SwordAttack weapons;
+    private bool wasBraking, flipBeforeBrake;
     private float stride;
     private bool originalFlip;
 
     private void Awake()
     {
         motor = GetComponent<Playercontroller>();
+        weapons = GetComponent<SwordAttack>();
         body = GetComponent<Rigidbody2D>();
         var sheet = Resources.Load<Texture2D>("PatchNoteArt/Player/Hero");
         if (!motor || !body || !sheet || sheet.width != 192 || sheet.height != 32) return;
@@ -33,7 +36,18 @@ public sealed class PatchnoteHeroVisual : MonoBehaviour
         if (!view || !body || !motor || Time.timeScale <= 0f) return;
         Vector2 velocity = body.linearVelocity;
         float speed = Mathf.Abs(velocity.x);
-        if (speed > .08f && !motor.HitLocked) view.flipX = velocity.x < 0f;
+        if (weapons && weapons.Braking)
+        {
+            if (!wasBraking) flipBeforeBrake = view.flipX;
+            wasBraking = true;
+            view.flipX = weapons.BrakeFacing < 0f;
+        }
+        else
+        {
+            if (wasBraking) view.flipX = flipBeforeBrake;
+            wasBraking = false;
+            if (speed > .08f && !motor.HitLocked) view.flipX = velocity.x < 0f;
+        }
         int index;
         if (!motor.isOnGround)
             index = velocity.y > 0f ? 6 : 7;
