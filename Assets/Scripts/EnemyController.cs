@@ -399,6 +399,16 @@ public class EnemyController : MonoBehaviour
         float horizontalSpeed, float upwardSpeed, float staggerDuration,
         float poiseImpact = 1f) => ApplyImpact(horizontalDirection, horizontalSpeed, upwardSpeed, staggerDuration, poiseImpact, false);
 
+    public void ReceiveSpearImpulse(Vector2 impulse)
+    {
+        if ((v141 != null && v141.Protected) || formationStopped || !rb ||
+            rb.bodyType != RigidbodyType2D.Dynamic || IsAttackPoiseActive) return;
+        impulse *= 1f - Mathf.Clamp01(knockbackResistance);
+        if (impulse.sqrMagnitude <= .001f) return;
+        rb.AddForce(impulse, ForceMode2D.Impulse);
+        launchedByHit = true;
+    }
+
     public void ReceivePoiseDamage(float amount) => ApplyImpact(0f, 0f, 0f, 0f, amount, true);
 
     // A damaging wave or dash can interrupt a throw without damaging the permanent meter.

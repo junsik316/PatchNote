@@ -19,7 +19,7 @@ public sealed partial class SwordAttack
     private Coroutine swordWaveRoutine;
     private LineRenderer swordWaveVisual;
     private PatchVfx waveFx;
-    private float direction, dashStartX, dashSpeed, dashStartSpeedRatio, dashRampStart, landedAt = -1f;
+    private float direction, dashSpeed, dashStartSpeedRatio, dashRampStart, landedAt = -1f;
     [SerializeField, Min(1f)] private float spearDashSpeedMultiplier = 1.5f;
     [SerializeField, Min(.01f)] private float spearDashAccelerationTime = 3f;
     [SerializeField, Range(1f, 8f)] private float dashEasePower = 5f;
@@ -38,7 +38,7 @@ public sealed partial class SwordAttack
     private float slamReadyAt;
     private float slamDownwardSpeed;
     private readonly List<(Collider2D player, Collider2D enemy)> slamIgnored = new();
-    public bool AllowsMotionJump => motion == Motion.Dash;
+    public bool AllowsMotionJump => motion == Motion.Dash && !launching;
     private float visualStart, visualDuration;
     private bool shock;
     private Weapon visualWeapon;
@@ -328,7 +328,8 @@ public sealed partial class SwordAttack
             dashContinuesRemaining = spearDashKillContinues;
             dashChargeTime = 0f;
             dashFullChargeAt = float.NegativeInfinity;
-            dashStartX = bodyCollider.bounds.center.x;
+            ResetLaunch();
+            dashOrigin = bodyCollider.bounds.center;
         }
         else if (hammer && !motor.isOnGround && Time.time >= slamReadyAt)
         {
@@ -382,11 +383,15 @@ public sealed partial class SwordAttack
         if (previousCharge < duration && dashChargeTime >= duration)
         {
             dashFullChargeAt = Time.time;
-            PatchVfx.Play("Charge", bodyCollider.bounds.center + Vector3.right * direction, transform, target: transform);
+            PatchVfx.Play("Charge", bodyCollider.bounds.center + (Vector3)DashAxis, transform, target: transform);
         }
+        float verticalSpeed = AdvanceLaunch(v.y);
         Strike(false);
         if (motion != Motion.Dash) return true;
-        body.linearVelocity = new Vector2(direction * dashSpeed, v.y);
+        // Apply post-pierce speed and cancel only this step's gravity during launch.
+        if (launching)
+            body.linearVelocity = leapAxis * dashSpeed - Physics2D.gravity * (body.gravityScale * Time.fixedDeltaTime);
+        else body.linearVelocity = new Vector2(direction * dashSpeed, verticalSpeed);
         return true;
     }
 
@@ -397,9 +402,9 @@ public sealed partial class SwordAttack
     {
         if (motion == Motion.Dash && collision.collider.CompareTag("Ground"))
             for (int i = 0; i < collision.contactCount; i++)
-                if (collision.GetContact(i).normal.x * direction < -.6f)
+                if (Vector2.Dot(collision.GetContact(i).normal, DashAxis) < (launching ? -.015f : -.6f))
                 {
-                    if (!BeginBrake(true, collision.GetContact(i).point)) CancelWeaponMotion();
+                    if (!BeginBrake(true, collision.GetContact(i).point, collision.GetContact(i).normal)) CancelWeaponMotion();
                     return;
                 }
         TrySlam(collision);
@@ -454,6 +459,7 @@ public sealed partial class SwordAttack
     public void CancelWeaponMotion()
     {
         if (Braking) LeaveBrake();
+        ResetLaunch();
         CancelBowCharge();
         RestoreSlamEnemyCollisions();
         motion = Motion.None;
@@ -508,9 +514,11 @@ public sealed partial class SwordAttack
         Bounds b = bodyCollider.bounds;
         Vector2 origin = b.center;
         float reachX = hammer ? 1.7f : 3f;
-        Vector2 center = origin + Vector2.right * direction * (b.extents.x + reachX * .5f - .12f);
+        Vector2 attackAxis = dash ? DashAxis : Vector2.right * direction;
+        float extent = Mathf.Abs(attackAxis.x)*b.extents.x + Mathf.Abs(attackAxis.y)*b.extents.y;
+        Vector2 center = origin + attackAxis * (extent + reachX * .5f - .12f);
         var hits = slam ? Physics2D.OverlapCircleAll(origin, 3f) :
-            Physics2D.OverlapBoxAll(center, new Vector2(reachX + .24f, hammer ? 1.65f : .85f), 0f);
+            Physics2D.OverlapBoxAll(center, new Vector2(reachX + .24f, hammer ? 1.65f : .85f), dash ? SwordAngle(attackAxis) : 0f);
         float power = CardManager.Instance != null ?
             CardManager.Instance.GetModifiedStatValue(EffectTarget.Player, StatType.AttackPower, baseAttackPower)
             : baseAttackPower;
@@ -525,7 +533,7 @@ public sealed partial class SwordAttack
                 IsBlockedByTerrain(origin, target.bounds.center)) continue;
             hitThisSwing.Add(enemy);
             float factor = slam ? 1.25f * slamImpactMultiplier : hammer ? .65f : dash ?
-                (DashDamageFactor(enemy.MaxHealth, Mathf.Abs(origin.x - dashStartX)) * DashChargeDamageMultiplier()) : .8f;
+                (DashDamageFactor(enemy.MaxHealth, launching || carrying ? Vector2.Distance(origin,dashOrigin) : Mathf.Abs(origin.x - dashOrigin.x)) * DashChargeDamageMultiplier()) : .8f;
             float push = slam ? Mathf.Sign(target.bounds.center.x - origin.x) : direction;
             var controller = enemy.GetComponent<EnemyController>();
             bool deflected = false;
@@ -536,7 +544,10 @@ public sealed partial class SwordAttack
             if (dash)
             {
                 if (enemy != null && !enemy.IsDead && power > 0f)
-                    enemy.GetComponent<EnemyController>()?.InterruptPressureOnHit();
+                {
+                    controller?.InterruptPressureOnHit();
+                    if (launching && controller) controller.ReceiveSpearImpulse(attackAxis * 1.2f);
+                }
                 if (motion != Motion.Dash) return;
                 if ((!enemy || enemy.IsDead) && dashContinuesRemaining > 0)
                 {
@@ -614,6 +625,7 @@ public sealed partial class SwordAttack
         }
         float angle = !hammer ? 0 : motion == Motion.Slam ? -1.15f : Mathf.Lerp(1.3f, -.7f, Mathf.Sqrt(t));
         Vector3 axis = new Vector3(direction * Mathf.Cos(angle), Mathf.Sin(angle));
+        if (motion == Motion.Dash) axis = DashAxis;
         if (Braking) axis = brakeAim;
         Vector3 side = new Vector3(-axis.y, axis.x);
         Vector3 end = pivot + axis * (hammer ? 1.7f : (motion == Motion.Dash || Braking) ? 2.85f : 1.3f + 1.55f * Mathf.Sin(t * Mathf.PI));

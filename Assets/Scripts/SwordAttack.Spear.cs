@@ -19,15 +19,57 @@ public sealed partial class SwordAttack
     RigidbodyConstraints2D savedLocks;
     readonly List<Collider2D> probes = new();
     readonly List<RaycastHit2D> spearHits = new();
+    // Snapshot the aim and charge before paying for the leap. Re-aiming a
+    // throw during the remaining brake window must not rotate this launch.
+    Vector2 leapAxis, surfaceNormal, dashOrigin;
+    float launchCharge, launchRemaining, carryRatio;
+    bool launching, carrying;
+    Vector2 DashAxis => launching ? leapAxis : Vector2.right * direction;
+
+    void ResetLaunch()
+    {
+        launching = carrying = false;
+        launchRemaining = 0;
+    }
+
+    void StartLaunch()
+    {
+        launching = true;
+        launchRemaining = Mathf.Lerp(.15f, .30f, launchCharge) * (wallBrake ? 1.5f : 1f);
+        carryRatio = Mathf.Lerp(.40f, .85f, launchCharge);
+        brakeBody.linearVelocity = leapAxis * dashSpeed;
+    }
+
+    float AdvanceLaunch(float verticalSpeed)
+    {
+        if (launching && launchRemaining > .00001f)
+        {
+            launchRemaining -= Time.fixedDeltaTime;
+            return 0f;
+        }
+        if (launching)
+        {
+            launching = false;
+            verticalSpeed = leapAxis.y * dashSpeed * carryRatio;
+            carrying = Mathf.Abs(verticalSpeed) > .01f;
+        }
+        else if (carrying && (motor.isOnGround || verticalSpeed * leapAxis.y <= 0))
+            carrying = false;
+        return verticalSpeed;
+    }
+
     const float ThrowRange = 15f;
 
-    bool BeginBrake(bool wall, Vector2 point)
+    bool BeginBrake(bool wall, Vector2 point, Vector2 normal = default)
     {
         if ((!wall && Time.time < brakeReady) || Time.timeScale <= 0 || !isActiveAndEnabled ||
             Mouse.current == null || !Mouse.current.rightButton.isPressed) return false;
         brakeBody = bodyCollider.attachedRigidbody;
         if (!brakeBody) return false;
-        BrakeFacing = -direction;
+        Vector2 incoming = DashAxis;
+        surfaceNormal = normal;
+        BrakeFacing = Mathf.Abs(incoming.x) > .01f ? -Mathf.Sign(incoming.x) : -direction;
+        ResetLaunch();
         brakeStarted = Time.unscaledTime;
         brakeHeld = Mouse.current.leftButton.isPressed;
         sliding = !wall && motor.isOnGround;
@@ -37,7 +79,7 @@ public sealed partial class SwordAttack
         var stats = GetComponent<PlayerPhysicsEffects>();
         float ratio = stats ? stats.MoveSpeed / Mathf.Max(.01f, stats.baseMoveSpeed) : 1;
         radius = (2 + 3 * DashCharge) * Mathf.Sqrt(Mathf.Max(.01f,ratio)) * (wall ? 1.5f : 1);
-        brakeAim = Vector2.right * direction;
+        brakeAim = incoming;
         wallPoint = point;
         wallBrake = wall;
         leaped = false;
@@ -46,7 +88,7 @@ public sealed partial class SwordAttack
         SyncCombatClock();
         StartBrakeView();
         Bounds b = bodyCollider.bounds;
-        if (wall) Dirt(point, -brakeAim);
+        if (wall) Dirt(point, surfaceNormal);
         else if (sliding)
         {
             // This sheet extends left of its pivot. Push dirt ahead of the leading foot.
@@ -101,7 +143,7 @@ public sealed partial class SwordAttack
     bool UpdateBrake()
     {
         var mouse = Mouse.current;
-        if (motion == Motion.Dash && mouse != null && mouse.leftButton.isPressed &&
+        if (motion == Motion.Dash && !launching && mouse != null && mouse.leftButton.isPressed &&
             Time.time - dashStarted >= 1 && playerInput && playerInput.inputIsActive)
             BeginBrake(false,default);
         if (!Braking) return false;
@@ -122,13 +164,14 @@ public sealed partial class SwordAttack
         bool throwing = delta.magnitude > radius;
         Vector2 step = Vector2.ClampMagnitude(delta,radius);
         float thickness = 0;
-        bool clear = !leaped && step.magnitude > .05f && (!wallBrake || direction*step.x <= 0)
+        bool clear = !leaped && step.magnitude > .05f && (!wallBrake || Vector2.Dot(surfaceNormal,step) >= -.0001f)
             && CheckLeap(start, step, out thickness);
         DrawGuides(start,step,clear,thickness,throwing);
-        float x = moveAction != null ? moveAction.ReadValue<Vector2>().x : 0;
-        if (!expired && clear && Mathf.Abs(x) > .05f && Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
+        Vector2 move = moveAction != null ? moveAction.ReadValue<Vector2>() : Vector2.zero;
+        float x = move.x;
+        if (!expired && clear && move.sqrMagnitude > .0025f && Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
         {
-            Leap(start,step,thickness,Mathf.Sign(x));
+            Leap(start,step,thickness,Mathf.Abs(x) > .05f ? Mathf.Sign(x) : direction);
             if (mouse.leftButton.isPressed) return true;
             throwing = false;
         }
@@ -137,17 +180,19 @@ public sealed partial class SwordAttack
         if (throwing) ThrowSpear(start);
         else
         {
-            if (!leaped && wallBrake) direction = -direction;
-            else if (expired && Mathf.Abs(delta.x) > .05f) direction = Mathf.Sign(delta.x);
+            if (!leaped && wallBrake && Mathf.Abs(surfaceNormal.x) > .5f)
+                direction = Mathf.Sign(surfaceNormal.x);
+            else if (!leaped && expired && Mathf.Abs(delta.x) > .05f) direction = Mathf.Sign(delta.x);
             else if (!expired && !leaped && Mathf.Abs(x) > .05f) direction = Mathf.Sign(x);
             facing = direction;
             dashRampStart = dashChargeTime;
-            if (!wallBrake && DashCharge < 1) dashSpeed = motor.RunSpeed;
+            if (!leaped && !wallBrake && DashCharge < 1) dashSpeed = motor.RunSpeed;
             dashStartSpeedRatio = dashSpeed / Mathf.Max(.01f,motor.RunSpeed);
-            dashStartX = bodyCollider.bounds.center.x;
+            dashOrigin = bodyCollider.bounds.center;
             hitThisSwing.Clear();
             motion = Motion.Dash;
-            brakeBody.linearVelocity = Vector2.right * direction * dashSpeed;
+            if (leaped) StartLaunch();
+            else brakeBody.linearVelocity = Vector2.right * direction * dashSpeed;
         }
         return true;
     }
@@ -195,7 +240,9 @@ public sealed partial class SwordAttack
     void Leap(Vector2 start,Vector2 step,float thickness,float next)
     {
         StopBrakeSlide();
-        if (wallBrake) PatchVfx.Play("WallKick",wallPoint,angle:direction>0?180:0,target:transform,unscaledTime:true);
+        leapAxis = step.normalized;
+        launchCharge = DashCharge;
+        if (wallBrake) PatchVfx.Play("WallKick",wallPoint,angle:SwordAngle(surfaceNormal),target:transform,unscaledTime:true);
         PatchVfx.Play("Dash",start,angle:SwordAngle(step),seconds:.25f,target:transform,unscaledTime:true);
         MakeGhosts(start,step);
         Vector3 oldCamera = brakeCam.transform.position;
@@ -312,7 +359,7 @@ public sealed partial class SwordAttack
             for (int i=0;i<48;i++)
             {
                 float a = i*Mathf.PI/24;
-                if (!wallBrake || Mathf.Cos(a+.04f)*direction <= 0)
+                if (!wallBrake || Vector2.Dot(Point(a+.04f)-start,surfaceNormal) >= 0)
                     Segment(Point(a),Point(a+.068f),new Color(.65f,.92f,1,.75f));
             }
             Color color = !legal ? Color.red : thickness > 0 ? Color.yellow : Color.cyan;
