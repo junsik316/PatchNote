@@ -13,6 +13,10 @@ public sealed partial class SwordAttack
     [SerializeField, Range(.15f, .8f)] float groundSlideDuration = .45f;
     [SerializeField, Range(.04f, .2f)] float brakeBlur = .105f;
     const float BrakeDuration = 2f;
+    [SerializeField, Range(0f, .5f)] float leapInputDelay = .25f;
+    [SerializeField, Range(1.25f, 2.5f)] float throwViewScale = 1.65f;
+    bool aimingThrow;
+    float throwZoom;
     float brakeStarted, brakeProgress;
     PatchVfx slideFx;
     Vector2 brakeAim, wallPoint;
@@ -86,6 +90,7 @@ public sealed partial class SwordAttack
         leaped = false;
         brakeEnd = brakeStarted + BrakeDuration;
         brakeProgress = 0f;
+        aimingThrow = false;
         motion = Motion.Brake;
         SyncCombatClock();
         StartBrakeView();
@@ -166,6 +171,7 @@ public sealed partial class SwordAttack
         Vector2 delta = (Vector2)ray.GetPoint(depth) - start;
         if (delta.sqrMagnitude > .0001f) brakeAim = delta.normalized;
         bool throwing = delta.magnitude > radius;
+        aimingThrow = throwing;
         Vector2 step = Vector2.ClampMagnitude(delta,radius);
         float thickness = 0;
         // Surface contact does not restrict aim. CheckLeap tests material depth and landing space.
@@ -174,7 +180,9 @@ public sealed partial class SwordAttack
         DrawGuides(start,step,clear,thickness,throwing);
         Vector2 move = moveAction != null ? moveAction.ReadValue<Vector2>() : Vector2.zero;
         float x = move.x;
-        if (!expired && clear && Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
+        // Discard presses during entry. Holding jump must not queue a leap.
+        if (!expired && clear && Time.unscaledTime - brakeStarted >= leapInputDelay &&
+            Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
         {
             // Once vertical momentum takes over, continue toward the aimed side.
             float next = Mathf.Abs(step.normalized.x) > .05f ? Mathf.Sign(step.x) :
@@ -477,7 +485,10 @@ public sealed partial class SwordAttack
         zoom = Mathf.MoveTowards(zoom,Braking?1:0,dt/(Braking ? .25f : .35f));
         if (zoom <= 0 && !Braking) { RestoreView(); return; }
         float blend = Mathf.SmoothStep(0,1,zoom);
-        brakeCam.orthographicSize = homeSize*(1+.25f*blend);
+        // Blend the targeting view independently so blur and the brake timer never restart.
+        throwZoom = Mathf.MoveTowards(throwZoom, Braking && aimingThrow ? 1f : 0f, dt / .22f);
+        float viewScale = Mathf.SmoothStep(1.25f, throwViewScale, throwZoom);
+        brakeCam.orthographicSize = homeSize * Mathf.Lerp(1f, viewScale, blend);
         Vector2 aim = Mouse.current == null ? Vector2.zero :
             (Vector2)brakeCam.ScreenToViewportPoint(Mouse.current.position.ReadValue())*2-Vector2.one;
         pan = Vector3.Lerp(pan,Vector2.ClampMagnitude(aim,1)*(.12f*homeSize),1-Mathf.Exp(-14*dt));
@@ -505,7 +516,8 @@ public sealed partial class SwordAttack
             brakeCam.transform.localPosition = home;
         }
         brakeCam = null;
-        zoom = 0;
+        zoom = throwZoom = 0f;
+        aimingThrow = false;
         pan = followOffset = Vector3.zero;
     }
 
