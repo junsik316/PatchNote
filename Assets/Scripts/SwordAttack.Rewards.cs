@@ -871,7 +871,7 @@ public sealed partial class SwordAttack
                         HudRect(Slot(7 + 46f * tier / DashSegments, 50, 1, 5), dark);
             }
         }
-        string hint = Braking ? "Move + Space: Leap    Release LMB: Dash / Throw outside" : selected == Weapon.Bow ? BowHint : selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :
+        string hint = Braking ? "Space: Leap    Release LMB: Dash / Throw outside" : selected == Weapon.Bow ? BowHint : selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :
             selected == Weapon.Hammer ? (Time.time < slamReadyAt ? "LMB Swing / Slam cooling" : "LMB Swing / Air slam") : (Time.time >= swordWaveReadyAt ? "LMB Slash / RMB Wave READY" : $"LMB Slash / Wave {swordWaveReadyAt - Time.time:F1}s");
         if (UnlockedCount > 1 && wheelKey != Key.None) hint += "   Hold " + wheelKey;
         var label = new GUIContent(selected + "   ·   " + hint);

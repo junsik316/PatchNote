@@ -12,7 +12,8 @@ public sealed partial class SwordAttack
     public float BrakeFacing { get; private set; }
     [SerializeField, Range(.15f, .8f)] float groundSlideDuration = .45f;
     [SerializeField, Range(.04f, .2f)] float brakeBlur = .105f;
-    float brakeStarted;
+    const float BrakeDuration = 2f;
+    float brakeStarted, brakeProgress;
     PatchVfx slideFx;
     Vector2 brakeAim, wallPoint;
     Rigidbody2D brakeBody;
@@ -83,7 +84,8 @@ public sealed partial class SwordAttack
         wallPoint = point;
         wallBrake = wall;
         leaped = false;
-        brakeEnd = Time.unscaledTime + 2;
+        brakeEnd = brakeStarted + BrakeDuration;
+        brakeProgress = 0f;
         motion = Motion.Brake;
         SyncCombatClock();
         StartBrakeView();
@@ -154,6 +156,8 @@ public sealed partial class SwordAttack
             return true;
         }
         // A wall stop waits for a deliberate release or the full real-time deadline.
+        // Retain the last intensity during camera recovery, even on early release.
+        brakeProgress = Mathf.Clamp01((Time.unscaledTime - brakeStarted) / BrakeDuration);
         bool expired = Time.unscaledTime >= brakeEnd;
         brakeHeld |= mouse.leftButton.isPressed;
         Vector2 start = bodyCollider.bounds.center;
@@ -169,9 +173,12 @@ public sealed partial class SwordAttack
         DrawGuides(start,step,clear,thickness,throwing);
         Vector2 move = moveAction != null ? moveAction.ReadValue<Vector2>() : Vector2.zero;
         float x = move.x;
-        if (!expired && clear && move.sqrMagnitude > .0025f && Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
+        if (!expired && clear && Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame)
         {
-            Leap(start,step,thickness,Mathf.Abs(x) > .05f ? Mathf.Sign(x) : direction);
+            // Once vertical momentum takes over, continue toward the aimed side.
+            float next = Mathf.Abs(step.normalized.x) > .05f ? Mathf.Sign(step.x) :
+                wallBrake && Mathf.Abs(surfaceNormal.x) > .5f ? Mathf.Sign(surfaceNormal.x) : direction;
+            Leap(start,step,thickness,next);
             if (mouse.leftButton.isPressed) return true;
             throwing = false;
         }
@@ -450,7 +457,8 @@ public sealed partial class SwordAttack
     {
         if (cam != brakeCam || !brakeMaterial || zoom <= 0 || Time.timeScale <= 0) return;
         brakeMaterial.SetVector("_ViewMap",new Vector4(1,0,0,cam.aspect));
-        brakeMaterial.SetVector("_Focus",new Vector4(.5f,.5f,brakeBlur*zoom,0));
+        float blur = brakeBlur * zoom * Mathf.Lerp(.65f, 1.65f, brakeProgress * brakeProgress);
+        brakeMaterial.SetVector("_Focus",new Vector4(.5f,.5f,blur,0));
         cam.GetUniversalAdditionalCameraData().scriptableRenderer?.EnqueuePass(brakePass);
     }
 
