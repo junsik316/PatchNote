@@ -8,7 +8,7 @@ public sealed partial class SwordAttack
 {
     public bool Braking => motion == Motion.Brake;
     float dashStarted, brakeReady, spearReady, brakeEnd, radius, flareUntil;
-    bool leaped, wallBrake, armed;
+    bool leaped, wallBrake;
     Vector2 brakeAim, wallPoint;
     Rigidbody2D brakeBody;
     RigidbodyConstraints2D savedLocks;
@@ -22,6 +22,18 @@ public sealed partial class SwordAttack
             Mouse.current == null || !Mouse.current.rightButton.isPressed) return false;
         brakeBody = bodyCollider.attachedRigidbody;
         if (!brakeBody) return false;
+        // No hold means rebound immediately, even when the cursor is outside throw range.
+        if (wall && !Mouse.current.leftButton.isPressed)
+        {
+            Trail(point, Vector2.right * direction);
+            Dirt(point, Vector2.left * direction);
+            direction = facing = -direction;
+            dashStartX = bodyCollider.bounds.center.x;
+            hitThisSwing.Clear();
+            brakeReady = Time.time + 2f;
+            brakeBody.linearVelocity = new Vector2(direction * dashSpeed, brakeBody.linearVelocity.y);
+            return true;
+        }
         savedLocks = brakeBody.constraints;
         brakeBody.linearVelocity = Vector2.zero;
         brakeBody.constraints |= RigidbodyConstraints2D.FreezePosition;
@@ -32,7 +44,6 @@ public sealed partial class SwordAttack
         wallPoint = point;
         wallBrake = wall;
         leaped = false;
-        armed = Mouse.current.leftButton.isPressed;
         brakeEnd = Time.unscaledTime + 2;
         motion = Motion.Brake;
         SyncCombatClock();
@@ -72,7 +83,6 @@ public sealed partial class SwordAttack
             CancelWeaponMotion();
             return true;
         }
-        armed |= mouse.leftButton.isPressed || mouse.leftButton.wasPressedThisFrame;
         Vector2 start = bodyCollider.bounds.center;
         Ray ray = brakeCam.ScreenPointToRay(ParryAimPixel(brakeCam,mouse.position.ReadValue()));
         if (!new Plane(Vector3.forward,bodyCollider.bounds.center).Raycast(ray,out float depth)) return true;
@@ -91,7 +101,7 @@ public sealed partial class SwordAttack
             if (mouse.leftButton.isPressed) return true;
             throwing = false;
         }
-        if (!armed || mouse.leftButton.isPressed) return true;
+        if (mouse.leftButton.isPressed) return true;
         LeaveBrake();
         if (throwing) ThrowSpear(start);
         else
