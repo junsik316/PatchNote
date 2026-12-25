@@ -1,5 +1,9 @@
 Shader "Hidden/PatchNote/ParryFocus"
 {
+    Properties
+    {
+        [HideInInspector] _LeapPulse ("Leap edge pulse", Float) = 0
+    }
     SubShader
     {
         Tags { "RenderPipeline"="UniversalPipeline" }
@@ -13,6 +17,7 @@ Shader "Hidden/PatchNote/ParryFocus"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
 
+            float _LeapPulse;
             float4 _ViewMap; // inverse zoom, source offset xy, aspect
             float4 _Focus;   // projected contact xy, blur, streak opacity
 
@@ -27,11 +32,16 @@ Shader "Hidden/PatchNote/ParryFocus"
                 float2 direction = radial * float2(_ViewMap.w, 1.0);
                 float outside = smoothstep(.2, .5, length(direction));
                 float amount = smoothstep(_Focus.w == 0 ? .60 : .4, 1.0, edge) * outside;
-                float2 delta = radial * (_Focus.z * amount * .25);
+                // Restrict the extra radial smear to the left and right margins.
+                float rush = _LeapPulse * smoothstep(.55, 1.0, edgeXY.x);
+                float2 delta = radial * ((_Focus.z * amount + rush * .14) * .25);
                 half4 color = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, source);
                 [unroll] for (int i = 1; i <= 4; i++)
                     color += SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, source - i * delta);
                 color *= .2;
+                // Lift dark scenery toward cool white without clipping HDR highlights.
+                half3 glow = max(half3(.74, .92, 1.0) - color.rgb, 0.0);
+                color.rgb += glow * (.54 * rush);
 
                 // One tapered streak per sector. No animated noise or full-screen flash.
                 float angle = atan2(direction.y, direction.x + 1e-6);

@@ -272,7 +272,8 @@ public sealed partial class SwordAttack
         Physics2D.SyncTransforms();
         brakeCam.transform.position = oldCamera;
         followOffset = brakeCam.transform.localPosition - home - pan*Mathf.SmoothStep(0,1,zoom);
-        flareUntil = Time.unscaledTime + .16f;
+        leapEdgeStart = Time.unscaledTime;
+        flareUntil = leapEdgeStart + .16f;
         if (!wallBrake)
             dashChargeTime = Mathf.Max(0, dashChargeTime - .5f - Mathf.Ceil(thickness*4-.0001f)*.25f);
         if (DashCharge < 1) dashFullChargeAt = float.NegativeInfinity;
@@ -414,6 +415,17 @@ public sealed partial class SwordAttack
     ParryPass brakePass;
     Vector3 home, pan, followOffset;
     float zoom, homeSize;
+    [SerializeField, Range(0f, 1f)] float leapEdgeIntensity = .65f;
+    [SerializeField, Range(.08f, .32f)] float leapEdgeDuration = .18f;
+    float leapEdgeStart = float.NegativeInfinity;
+
+    float LeapPulse()
+    {
+        float t = Mathf.Clamp01((Time.unscaledTime - leapEdgeStart) / leapEdgeDuration);
+        // Short attack, longer release, independent of brake slow motion.
+        return leapEdgeIntensity * (t < .16f ? Mathf.SmoothStep(.3f, 1f, t / .16f)
+            : Mathf.SmoothStep(1f, 0f, (t - .16f) / .84f));
+    }
     LineRenderer trailLine;
     float trailEnd;
     readonly List<SpriteRenderer> ghosts = new();
@@ -475,7 +487,8 @@ public sealed partial class SwordAttack
 
     void RenderBrake(ScriptableRenderContext context, Camera cam)
     {
-        if (cam != brakeCam || !brakeMaterial || zoom <= 0 || Time.timeScale <= 0) return;
+        if (cam != brakeCam || !brakeMaterial || Time.timeScale <= 0) return;
+        brakeMaterial.SetFloat("_LeapPulse", LeapPulse());
         brakeMaterial.SetVector("_ViewMap",new Vector4(1,0,0,cam.aspect));
         float blur = brakeBlur * zoom * Mathf.Lerp(.65f, 1.65f, brakeProgress * brakeProgress);
         brakeMaterial.SetVector("_Focus",new Vector4(.5f,.5f,blur,0));
@@ -495,7 +508,7 @@ public sealed partial class SwordAttack
         if (!brakeCam) return;
         float dt = Time.unscaledDeltaTime;
         zoom = Mathf.MoveTowards(zoom,Braking?1:0,dt/(Braking ? .25f : .35f));
-        if (zoom <= 0 && !Braking) { RestoreView(); return; }
+        if (zoom <= 0 && !Braking && LeapPulse() <= 0f) { RestoreView(); return; }
         float blend = Mathf.SmoothStep(0,1,zoom);
         // Blend the targeting view independently so blur and the brake timer never restart.
         throwZoom = Mathf.MoveTowards(throwZoom, Braking && aimingThrow ? 1f : 0f, dt / .22f);
@@ -527,6 +540,7 @@ public sealed partial class SwordAttack
             brakeCam.orthographicSize = homeSize;
             brakeCam.transform.localPosition = home;
         }
+        leapEdgeStart = float.NegativeInfinity;
         brakeCam = null;
         zoom = throwZoom = 0f;
         aimingThrow = false;
