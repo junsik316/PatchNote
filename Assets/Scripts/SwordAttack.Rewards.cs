@@ -347,7 +347,11 @@ public sealed partial class SwordAttack
     public bool TickWeaponMotion(Rigidbody2D body)
     {
         if (motion == Motion.None) return false;
-        if (Braking) return true;
+        if (Braking)
+        {
+            TickBrakeSlide();
+            return true;
+        }
         var v = body.linearVelocity;
         if (motion == Motion.Slam)
         {

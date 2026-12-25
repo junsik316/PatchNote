@@ -8,7 +8,12 @@ public sealed partial class SwordAttack
 {
     public bool Braking => motion == Motion.Brake;
     float dashStarted, brakeReady, spearReady, brakeEnd, radius, flareUntil;
-    bool leaped, wallBrake;
+    bool leaped, wallBrake, brakeHeld, sliding;
+    [SerializeField, Range(.1f, 1f)] float wallBrakeWindow = .4f;
+    [SerializeField, Range(.15f, .8f)] float groundSlideDuration = .45f;
+    [SerializeField, Range(.04f, .2f)] float brakeBlur = .105f;
+    float brakeStarted;
+    PatchVfx slideFx;
     Vector2 brakeAim, wallPoint;
     Rigidbody2D brakeBody;
     RigidbodyConstraints2D savedLocks;
@@ -22,21 +27,12 @@ public sealed partial class SwordAttack
             Mouse.current == null || !Mouse.current.rightButton.isPressed) return false;
         brakeBody = bodyCollider.attachedRigidbody;
         if (!brakeBody) return false;
-        // No hold means rebound immediately, even when the cursor is outside throw range.
-        if (wall && !Mouse.current.leftButton.isPressed)
-        {
-            Trail(point, Vector2.right * direction);
-            Dirt(point, Vector2.left * direction);
-            direction = facing = -direction;
-            dashStartX = bodyCollider.bounds.center.x;
-            hitThisSwing.Clear();
-            brakeReady = Time.time + 2f;
-            brakeBody.linearVelocity = new Vector2(direction * dashSpeed, brakeBody.linearVelocity.y);
-            return true;
-        }
+        brakeStarted = Time.unscaledTime;
+        brakeHeld = Mouse.current.leftButton.isPressed;
+        sliding = !wall && motor.isOnGround;
         savedLocks = brakeBody.constraints;
         brakeBody.linearVelocity = Vector2.zero;
-        brakeBody.constraints |= RigidbodyConstraints2D.FreezePosition;
+        brakeBody.constraints |= sliding ? RigidbodyConstraints2D.FreezePositionY : RigidbodyConstraints2D.FreezePosition;
         var stats = GetComponent<PlayerPhysicsEffects>();
         float ratio = stats ? stats.MoveSpeed / Mathf.Max(.01f, stats.baseMoveSpeed) : 1;
         radius = (2 + 3 * DashCharge) * Mathf.Sqrt(Mathf.Max(.01f,ratio)) * (wall ? 1.5f : 1);
@@ -50,8 +46,12 @@ public sealed partial class SwordAttack
         StartBrakeView();
         Bounds b = bodyCollider.bounds;
         if (wall) Dirt(point, -brakeAim);
-        else if (motor.isOnGround)
-            PatchVfx.Play("GroundSlide",new Vector2(b.center.x,b.min.y), seconds:.3f,target:transform,unscaledTime:true);
+        else if (sliding)
+        {
+            slideFx = PatchVfx.Play("GroundSlide", new Vector2(b.center.x,b.min.y), transform,
+                seconds:groundSlideDuration,target:transform,unscaledTime:true);
+            if (slideFx && direction < 0) slideFx.GetComponent<SpriteRenderer>().flipX = true;
+        }
         else PatchVfx.Play("AirBrake",b.center,seconds:.3f,target:transform,unscaledTime:true);
         return true;
     }
@@ -61,8 +61,33 @@ public sealed partial class SwordAttack
         PatchVfx.Play("DirtImpact",point,angle: SwordAngle(normal)-90, target:transform);
     }
 
+    void TickBrakeSlide()
+    {
+        if (!sliding) return;
+        float t = Mathf.Clamp01((Time.unscaledTime - brakeStarted) / groundSlideDuration);
+        if (t >= 1 || !motor.isOnGround)
+        {
+            StopBrakeSlide();
+            return;
+        }
+        // Keep horizontal collision resolution active while slowing down.
+        brakeBody.linearVelocity = Vector2.right * (direction * Mathf.Min(dashSpeed, 24f) * (1f-t));
+    }
+
+    void StopBrakeSlide()
+    {
+        if (!sliding) return;
+        sliding = false;
+        if (slideFx) slideFx.Stop();
+        slideFx = null;
+        if (!brakeBody) return;
+        brakeBody.linearVelocity = Vector2.zero;
+        brakeBody.constraints = savedLocks | RigidbodyConstraints2D.FreezePosition;
+    }
+
     void LeaveBrake()
     {
+        StopBrakeSlide();
         motion = Motion.None;
         if (brakeBody) brakeBody.constraints = savedLocks;
         brakeReady = Time.time + 2;
@@ -83,12 +108,14 @@ public sealed partial class SwordAttack
             CancelWeaponMotion();
             return true;
         }
+        // An automatic wall stop is a brief input window, never an implicit throw.
+        brakeHeld |= mouse.leftButton.isPressed;
         Vector2 start = bodyCollider.bounds.center;
         Ray ray = brakeCam.ScreenPointToRay(ParryAimPixel(brakeCam,mouse.position.ReadValue()));
         if (!new Plane(Vector3.forward,bodyCollider.bounds.center).Raycast(ray,out float depth)) return true;
         Vector2 delta = (Vector2)ray.GetPoint(depth) - start;
         if (delta.sqrMagnitude > .0001f) brakeAim = delta.normalized;
-        bool throwing = delta.magnitude > radius;
+        bool throwing = brakeHeld && delta.magnitude > radius;
         Vector2 step = Vector2.ClampMagnitude(delta,radius);
         float thickness = 0;
         bool clear = !leaped && step.magnitude > .05f && (!wallBrake || direction*step.x <= 0)
@@ -102,6 +129,8 @@ public sealed partial class SwordAttack
             throwing = false;
         }
         if (mouse.leftButton.isPressed) return true;
+        if (wallBrake && !brakeHeld && !leaped && Time.unscaledTime - brakeStarted < wallBrakeWindow)
+            return true;
         LeaveBrake();
         if (throwing) ThrowSpear(start);
         else
@@ -162,6 +191,7 @@ public sealed partial class SwordAttack
 
     void Leap(Vector2 start,Vector2 step,float thickness,float next)
     {
+        StopBrakeSlide();
         if (wallBrake) PatchVfx.Play("WallKick",wallPoint,angle:direction>0?180:0,target:transform,unscaledTime:true);
         PatchVfx.Play("Dash",start,angle:SwordAngle(step),seconds:.25f,target:transform,unscaledTime:true);
         MakeGhosts(start,step);
@@ -370,7 +400,7 @@ public sealed partial class SwordAttack
     {
         if (cam != brakeCam || !brakeMaterial || zoom <= 0 || Time.timeScale <= 0) return;
         brakeMaterial.SetVector("_ViewMap",new Vector4(1,0,0,cam.aspect));
-        brakeMaterial.SetVector("_Focus",new Vector4(.5f,.5f,.04f*zoom,0));
+        brakeMaterial.SetVector("_Focus",new Vector4(.5f,.5f,brakeBlur*zoom,0));
         cam.GetUniversalAdditionalCameraData().scriptableRenderer?.EnqueuePass(brakePass);
     }
 
