@@ -23,7 +23,7 @@ public sealed partial class SwordAttack
 
     bool BeginBrake(bool wall, Vector2 point)
     {
-        if (Time.time < brakeReady || Time.timeScale <= 0 || !isActiveAndEnabled ||
+        if ((!wall && Time.time < brakeReady) || Time.timeScale <= 0 || !isActiveAndEnabled ||
             Mouse.current == null || !Mouse.current.rightButton.isPressed) return false;
         brakeBody = bodyCollider.attachedRigidbody;
         if (!brakeBody) return false;
@@ -48,9 +48,11 @@ public sealed partial class SwordAttack
         if (wall) Dirt(point, -brakeAim);
         else if (sliding)
         {
-            slideFx = PatchVfx.Play("GroundSlide", new Vector2(b.center.x,b.min.y), transform,
+            // This sheet extends left of its pivot. Push dirt ahead of the leading foot.
+            Vector2 frontFoot = new Vector2(b.center.x + direction * b.extents.x, b.min.y);
+            slideFx = PatchVfx.Play("GroundSlide", frontFoot, transform,
                 seconds:groundSlideDuration,target:transform,unscaledTime:true);
-            if (slideFx && direction < 0) slideFx.GetComponent<SpriteRenderer>().flipX = true;
+            if (slideFx) slideFx.GetComponent<SpriteRenderer>().flipX = direction > 0;
         }
         else PatchVfx.Play("AirBrake",b.center,seconds:.3f,target:transform,unscaledTime:true);
         return true;
@@ -90,7 +92,7 @@ public sealed partial class SwordAttack
         StopBrakeSlide();
         motion = Motion.None;
         if (brakeBody) brakeBody.constraints = savedLocks;
-        brakeReady = Time.time + 2;
+        if (!wallBrake) brakeReady = Time.time + 2;
         HideGuides(0);
         SyncCombatClock();
     }
@@ -202,7 +204,8 @@ public sealed partial class SwordAttack
         brakeCam.transform.position = oldCamera;
         followOffset = brakeCam.transform.localPosition - home - pan*Mathf.SmoothStep(0,1,zoom);
         flareUntil = Time.unscaledTime + .16f;
-        dashChargeTime = Mathf.Max(0,dashChargeTime-(wallBrake?0:.5f)-Mathf.Ceil(thickness*4-.0001f)*.25f);
+        if (!wallBrake)
+            dashChargeTime = Mathf.Max(0, dashChargeTime - .5f - Mathf.Ceil(thickness*4-.0001f)*.25f);
         if (DashCharge < 1) dashFullChargeAt = float.NegativeInfinity;
         direction = facing = next;
         leaped = true;
