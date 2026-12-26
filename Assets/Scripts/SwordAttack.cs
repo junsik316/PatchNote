@@ -134,7 +134,7 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private void HandleAttack(InputAction.CallbackContext context)
     {
-        if (wheelOpen || WheelPressed() || !context.performed || !isActiveAndEnabled ||
+        if (wheelPending || wheelOpen || WheelPressed() || !context.performed || !isActiveAndEnabled ||
             Time.timeScale <= 0f || Time.time < nextAttackTime)
             return;
 
@@ -360,6 +360,7 @@ public sealed partial class SwordAttack : MonoBehaviour
         ClearBowProjectiles();
         CancelWeaponMotion();
         selected = unlocked = Weapon.Sword;
+        previousWeapon = Weapon.Spear;
         nextAttackTime = 0f;
         facing = 1f;
         hitThisSwing.Clear();

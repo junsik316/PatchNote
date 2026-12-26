@@ -7,7 +7,17 @@ public sealed partial class SwordAttack
     private enum Weapon { Sword, Spear, Hammer, Bow }
     private enum Motion { None, Dash, Slam, Brake }
     private Playercontroller motor;
-    private Weapon selected, unlocked;
+    private Weapon equipped, unlocked, previousWeapon = Weapon.Spear;
+    private Weapon selected
+    {
+        get => equipped;
+        set
+        {
+            if (value == equipped) return;
+            previousWeapon = equipped;
+            equipped = value;
+        }
+    }
     public int UnlockedCount => (int)unlocked + 1;
     private Motion motion;
     [Header("Charged sword wave")]
@@ -59,7 +69,9 @@ public sealed partial class SwordAttack
     [SerializeField] private Key wheelKey = Key.Q;
     [SerializeField, Range(.05f, 1f)] private float wheelTimeScale = .2f;
     [SerializeField, Min(1f)] private float wheelDeadZone = 24f;
-    private bool wheelOpen;
+    [SerializeField, Range(.08f, .4f)] private float wheelHoldDelay = .18f;
+    private bool wheelPending, wheelOpen;
+    private float wheelPressedAt;
     private float previousTimeScale, appliedTimeScale;
     private bool ownsClock, parryFeedback;
     private float parryStart;
@@ -99,7 +111,8 @@ public sealed partial class SwordAttack
     private void CancelCombatFeedback()
     {
         EndParryView();
-        wheelOpen = parryFeedback = false;
+        wheelPending = wheelOpen = parryFeedback = false;
+        CancelBowCharge();
         if (Braking) CancelWeaponMotion();
         SyncCombatClock();
     }
@@ -113,6 +126,7 @@ public sealed partial class SwordAttack
     private int wheelChoice = -1;
     private void CloseWheel(bool commit)
     {
+        wheelPending = false;
         if (!wheelOpen) return;
         wheelOpen = false;
         if (commit && wheelChoice >= 0 && wheelChoice < UnlockedCount)
@@ -136,11 +150,35 @@ public sealed partial class SwordAttack
         var mouse = Mouse.current;
         if (!wheelOpen)
         {
-            if (!WheelPressed()) return false;
-            CancelBowCharge();
+            if (!wheelPending)
+            {
+                if (!WheelPressed()) return false;
+                wheelPending = true;
+                wheelPressedAt = Time.unscaledTime;
+                CancelBowCharge();
+                wheelDrag = Vector2.zero;
+                wheelChoice = -1;
+            }
+            if (keys == null || mouse == null || wheelKey == Key.None || keys.escapeKey.wasPressedThisFrame)
+            {
+                wheelPending = false;
+                return true;
+            }
+            if (!keys[wheelKey].isPressed)
+            {
+                wheelPending = false;
+                if (keys[wheelKey].wasReleasedThisFrame && Time.unscaledTime - wheelPressedAt < wheelHoldDelay &&
+                    (int)previousWeapon < UnlockedCount)
+                    selected = previousWeapon;
+                return true;
+            }
+            if (Time.unscaledTime - wheelPressedAt < wheelHoldDelay)
+            {
+                wheelDrag = Vector2.ClampMagnitude(wheelDrag + mouse.delta.ReadValue(), wheelDeadZone * 4f);
+                return true;
+            }
+            wheelPending = false;
             wheelOpen = true;
-            wheelDrag = Vector2.zero;
-            wheelChoice = -1;
             SyncCombatClock();
         }
         if (keys == null || mouse == null || keys.escapeKey.wasPressedThisFrame ||
@@ -596,6 +634,7 @@ public sealed partial class SwordAttack
     private void LateUpdate()
     {
         UpdateBrakeView();
+        if (!bowCharging) ReturnBowView();
         if (motion != Motion.Dash && !Braking) HideDashWind();
         if (shaft == null) return;
         float t = visualDuration > 0 ? Mathf.Clamp01((Time.time - visualStart) / visualDuration) : 1f;
@@ -873,7 +912,7 @@ public sealed partial class SwordAttack
         }
         string hint = Braking ? "Space: Leap    Release LMB: Dash / Throw outside" : selected == Weapon.Bow ? BowHint : selected == Weapon.Spear ? "LMB Thrust    Hold RMB Dash" :
             selected == Weapon.Hammer ? (Time.time < slamReadyAt ? "LMB Swing / Slam cooling" : "LMB Swing / Air slam") : (Time.time >= swordWaveReadyAt ? "LMB Slash / RMB Wave READY" : $"LMB Slash / Wave {swordWaveReadyAt - Time.time:F1}s");
-        if (UnlockedCount > 1 && wheelKey != Key.None) hint += "   Hold " + wheelKey;
+        if (UnlockedCount > 1 && wheelKey != Key.None) hint += $"   {wheelKey}: Previous / Hold: Wheel";
         var label = new GUIContent(selected + "   ·   " + hint);
         float width = Mathf.Min(Screen.width - 8, hintText.CalcSize(label).x + 22 * scale);
         var caption = new Rect(mid - width / 2, top - 38 * scale, width, 24 * scale);

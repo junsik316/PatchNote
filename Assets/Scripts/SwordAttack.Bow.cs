@@ -13,6 +13,41 @@ public sealed partial class SwordAttack
     [SerializeField, Min(.1f)] private float bowProjectileLifetime = 4f;
     [SerializeField, Min(0f)] private float bowGravityMultiplier = 1f;
 
+    [Header("Bow camera")]
+    [SerializeField, Range(1f, 2f)] private float bowViewScale = 1.45f;
+    [SerializeField, Min(.05f)] private float bowViewReturnTime = .3f;
+    private Camera bowCamera;
+    private float bowHomeSize, bowViewBlend;
+
+    private void DrawBowView(Camera view)
+    {
+        if (!view || !view.orthographic || brakeCam) return;
+        if (bowCamera != view)
+        {
+            ResetBowView();
+            bowCamera = view;
+            bowHomeSize = view.orthographicSize;
+        }
+        // Ease back toward the new charge if another draw starts during recovery.
+        bowViewBlend = Mathf.MoveTowards(bowViewBlend, BowCharge, Time.unscaledDeltaTime / bowViewReturnTime);
+        bowCamera.orthographicSize = bowHomeSize * Mathf.SmoothStep(1f, bowViewScale, bowViewBlend);
+    }
+
+    private void ReturnBowView()
+    {
+        if (!bowCamera) return;
+        bowViewBlend = Mathf.MoveTowards(bowViewBlend, 0f, Time.unscaledDeltaTime / bowViewReturnTime);
+        if (bowViewBlend <= 0f) ResetBowView();
+        else bowCamera.orthographicSize = bowHomeSize * Mathf.SmoothStep(1f, bowViewScale, bowViewBlend);
+    }
+
+    private void ResetBowView()
+    {
+        if (bowCamera) bowCamera.orthographicSize = bowHomeSize;
+        bowCamera = null;
+        bowViewBlend = 0f;
+    }
+
     [Header("Bow trajectory preview")]
     [SerializeField, Min(.1f)] private float bowPreviewSpacing = .45f;
     [SerializeField, Min(.01f)] private float bowPreviewWidth = .065f;
@@ -61,7 +96,10 @@ public sealed partial class SwordAttack
         // The equipped bow follows the cursor even before drawing the string.
         // The player prefab's camera is untagged. Match the sword's aim camera.
         Camera view = GetComponentInChildren<Camera>();
-        Vector2 aim = GetBowAim(mouse, view && view.isActiveAndEnabled ? view : Camera.main);
+        if (!view || !view.isActiveAndEnabled) view = Camera.main;
+        // Aim through the same projection used to display the preview.
+        if (bowCharging && mouse.leftButton.isPressed) DrawBowView(view);
+        Vector2 aim = GetBowAim(mouse, view);
         if (!bowCharging)
         {
             RenderBow(aim, 0f);
@@ -352,6 +390,8 @@ public sealed partial class SwordAttack
 
     public void ClearBowProjectiles()
     {
+        wheelPending = false;
+        ResetBowView();
         ResetSpearView();
         StopSpear();
         bowRoomGeneration++;

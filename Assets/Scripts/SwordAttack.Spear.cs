@@ -517,6 +517,7 @@ public sealed partial class SwordAttack
 
     void StartBrakeView()
     {
+        ResetBowView();
         if (wallBrake) Trail(wallPoint,brakeAim);
         if (brakeCam) return;
         brakeCam = GetComponentInChildren<Camera>();
