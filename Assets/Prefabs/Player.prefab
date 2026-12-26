@@ -363,7 +363,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::SwordAttack
   bowChargeDuration: 1.2
-  bowMinSpeed: 6
+  bowMinSpeed: 14
   bowMaxSpeed: 20
   bowDamageMultiplier: 1
   bowCooldown: 0.35

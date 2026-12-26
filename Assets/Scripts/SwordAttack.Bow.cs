@@ -6,7 +6,7 @@ public sealed partial class SwordAttack
 {
     [Header("Bow (unlimited ammo)")]
     [SerializeField, Min(.05f)] private float bowChargeDuration = 1.2f;
-    [SerializeField, Min(.1f)] private float bowMinSpeed = 6f;
+    [SerializeField, Min(.1f)] private float bowMinSpeed = 14f;
     [SerializeField, Min(.1f)] private float bowMaxSpeed = 20f;
     [SerializeField, Min(0f)] private float bowDamageMultiplier = 1f;
     [SerializeField, Min(.05f)] private float bowCooldown = .35f;
@@ -59,7 +59,9 @@ public sealed partial class SwordAttack
             bowCharging = true;
         }
         // The equipped bow follows the cursor even before drawing the string.
-        Vector2 aim = GetBowAim(mouse);
+        // The player prefab's camera is untagged. Match the sword's aim camera.
+        Camera view = GetComponentInChildren<Camera>();
+        Vector2 aim = GetBowAim(mouse, view && view.isActiveAndEnabled ? view : Camera.main);
         if (!bowCharging)
         {
             RenderBow(aim, 0f);
