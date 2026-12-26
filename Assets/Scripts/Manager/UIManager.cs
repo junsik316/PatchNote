@@ -10,8 +10,6 @@ public class UIManager : MonoBehaviour
     // The persistent CardManager owns the cards.
     private CardManager subscribedManager;
 
-    private float previousTimeScale;
-
     private void OnEnable() { BindCardManager(); }
     private void Start()
     {
@@ -56,7 +54,6 @@ public class UIManager : MonoBehaviour
     {
         if (inventoryUI != null) inventoryUI.CloseInventory();
         if (cardSelectionUI != null) cardSelectionUI.Close();
-        previousTimeScale = 1f;
     }
 
     public void ToggleInventory()
@@ -74,26 +71,31 @@ public class UIManager : MonoBehaviour
         }
     }
 
+    private void PauseGameplay()
+    {
+        var player = GameManager.Instance != null ? GameManager.Instance.Player : null;
+        if (player) player.CancelActionsForMenu();
+        Time.timeScale = 0f;
+    }
+
     private void OpenInventory()
     {
         BindCardManager();
         if (subscribedManager == null) return;
-        previousTimeScale = Time.timeScale;
-        Time.timeScale = 0f;
+        PauseGameplay();
         inventoryUI.OpenInventory(subscribedManager.Inventory);
     }
 
     private void CloseInventory()
     {
         inventoryUI.CloseInventory();
-        if (!GameOver) Time.timeScale = previousTimeScale;
+        if (!GameOver) Time.timeScale = 1f;
     }
 
     public void ShowCardSelection(List<CardInstance> cards)
     {
         if (GameOver || cardSelectionUI == null) return;
-        previousTimeScale = Time.timeScale;
-        Time.timeScale = 0f;
+        PauseGameplay();
 
         cardSelectionUI.ShowCards(cards);
     }
@@ -101,7 +103,7 @@ public class UIManager : MonoBehaviour
     public void CloseCardSelection()
     {
         cardSelectionUI.Close();
-        if (!GameOver) Time.timeScale = previousTimeScale;
+        if (!GameOver) Time.timeScale = 1f;
     }
 
     public void RecalculatePhysicsCoefficients()

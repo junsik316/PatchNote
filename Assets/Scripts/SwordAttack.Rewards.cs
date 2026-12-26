@@ -108,6 +108,17 @@ public sealed partial class SwordAttack
         Time.timeScale = appliedTimeScale;
     }
 
+    internal void CancelActionsForMenu()
+    {
+        CancelCombatFeedback();
+        CancelWeaponMotion();
+        if (swingFx) swingFx.Stop();
+        if (slashRoutine != null) StopCoroutine(slashRoutine);
+        slashRoutine = null;
+        if (slashLine) slashLine.enabled = false;
+        if (bladeView) bladeView.enabled = false;
+    }
+
     private void CancelCombatFeedback()
     {
         EndParryView();

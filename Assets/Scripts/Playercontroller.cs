@@ -259,14 +259,22 @@ public class Playercontroller : MonoBehaviour
         ignoreGroundUntil = Time.time + 0.07f;
     }
 
+    internal void CancelActionsForMenu()
+    {
+        moveVector = Vector2.zero;
+        isRunning = pendingJump = false;
+        pendingJumpAt = float.NegativeInfinity;
+        if (weapons) weapons.CancelActionsForMenu();
+    }
+
     public void Move(InputAction.CallbackContext context)
     {
-        moveVector = context.ReadValue<Vector2>();
+        moveVector = Time.timeScale > 0f ? context.ReadValue<Vector2>() : Vector2.zero;
     }
 
     public void Run(InputAction.CallbackContext context)
     {
-        if (context.performed)
+        if (context.performed && Time.timeScale > 0f)
             isRunning = true;
         else if (context.canceled)
             isRunning = false;
