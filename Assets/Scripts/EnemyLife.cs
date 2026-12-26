@@ -6,6 +6,8 @@ public class EnemyLife : MonoBehaviour
     [Header("Health")]
     [SerializeField, Min(1f)] private float maxHealth = 30f;
 
+    private const float StunnedDamageMultiplier = 1.3f;
+
     private RoomEnemySpawner spawner;
     private EnemyController enemy;
     private float currentHealth;
@@ -115,12 +117,21 @@ public class EnemyLife : MonoBehaviour
         if (isDead || float.IsNaN(amount) || amount <= 0f)
             return;
 
-        float safeDamage = float.IsInfinity(amount)
-            ? currentHealth : Mathf.Max(0f, amount);
-        if (enemy && enemy.v141 != null && !float.IsInfinity(amount))
+        // Snapshot at impact. Instant kills bypass ordinary damage modifiers.
+        bool instantKill = float.IsInfinity(amount);
+        bool stunned = !instantKill && enemy && enemy.IsPoiseStunned;
+        float safeDamage = instantKill ? currentHealth : amount;
+        if (stunned) safeDamage *= StunnedDamageMultiplier;
+        if (!instantKill && enemy && enemy.v141 != null)
             safeDamage = enemy.v141.AbsorbShield(enemy.v141.ReduceEliteDamage(safeDamage));
-        if (enemy && safeDamage > 0 && currentHealth > safeDamage)
-            PatchVfx.Play("Hit", enemy.FormationBody.center, null, 0f, false, .18f, target: enemy.transform);
+
+        if (enemy && safeDamage > 0f)
+        {
+            if (stunned)
+                PatchVfx.Play("CritHit", enemy.FormationBody.center, order: 16, scale: 1.6f, target: enemy.transform);
+            else if (currentHealth > safeDamage)
+                PatchVfx.Play("Hit", enemy.FormationBody.center, seconds: .18f, target: enemy.transform);
+        }
         currentHealth = Mathf.Max(0f, currentHealth - safeDamage);
         if (statusBars != null) statusBars.Refresh();
 
