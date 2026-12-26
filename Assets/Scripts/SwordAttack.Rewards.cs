@@ -236,6 +236,7 @@ public sealed partial class SwordAttack
 
     private void Update()
     {
+        executionTarget = null;
         if (ownsClock) SyncCombatClock();
         if (UpdateBrake()) return;
         if (Time.timeScale <= 0 || motor == null || motor.HitLocked || motion != Motion.None ||
@@ -266,6 +267,7 @@ public sealed partial class SwordAttack
             }
         }
         if (selected != previous) CancelBowCharge();
+        if (UpdateExecution()) return;
         if (selected == Weapon.Bow)
         {
             UpdateBow();
@@ -396,6 +398,11 @@ public sealed partial class SwordAttack
     // Called instead of ordinary horizontal movement during a committed attack.
     public bool TickWeaponMotion(Rigidbody2D body)
     {
+        if (recoilBody && Time.time < recoilUntil)
+        {
+            body.linearVelocity = recoilVelocity;
+            return true;
+        }
         if (motion == Motion.None) return false;
         if (Braking)
         {
@@ -507,6 +514,9 @@ public sealed partial class SwordAttack
 
     public void CancelWeaponMotion()
     {
+        executionTarget = null;
+        if (recoilBody && Time.time < recoilUntil && motor && !motor.HitLocked) recoilBody.linearVelocity = Vector2.zero;
+        recoilBody = null;
         if (Braking) LeaveBrake();
         ResetLaunch();
         CancelBowCharge();
@@ -861,6 +871,7 @@ public sealed partial class SwordAttack
     private void OnGUI()
     {
         if (Time.timeScale <= 0 || Event.current.type != EventType.Repaint) return;
+        DrawExecutionPrompt();
         if (slotIcons == null) slotIcons = new Texture2D[4];
         if (slotText == null)
         {
