@@ -238,6 +238,7 @@ public sealed partial class SwordAttack
     {
         executionTarget = null;
         if (ownsClock) SyncCombatClock();
+        if (flurryLife != null) { TickFlurry(); return; }
         if (UpdateBrake()) return;
         if (Time.timeScale <= 0 || motor == null || motor.HitLocked || motion != Motion.None ||
             playerInput == null || !playerInput.inputIsActive)
@@ -398,6 +399,11 @@ public sealed partial class SwordAttack
     // Called instead of ordinary horizontal movement during a committed attack.
     public bool TickWeaponMotion(Rigidbody2D body)
     {
+        if (flurryLife)
+        {
+            body.linearVelocity = new Vector2(0f, body.linearVelocity.y);
+            return true;
+        }
         if (recoilBody && Time.time < recoilUntil)
         {
             body.linearVelocity = recoilVelocity;
@@ -514,6 +520,7 @@ public sealed partial class SwordAttack
 
     public void CancelWeaponMotion()
     {
+        CancelFlurry();
         executionTarget = null;
         if (recoilBody && Time.time < recoilUntil && motor && !motor.HitLocked) recoilBody.linearVelocity = Vector2.zero;
         recoilBody = null;

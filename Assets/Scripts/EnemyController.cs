@@ -399,6 +399,12 @@ public class EnemyController : MonoBehaviour
         float horizontalSpeed, float upwardSpeed, float staggerDuration,
         float poiseImpact = 1f) => ApplyImpact(horizontalDirection, horizontalSpeed, upwardSpeed, staggerDuration, poiseImpact, false);
 
+    internal void HoldForFlurry(float duration)
+    {
+        if (IsPoiseStunned)
+            poiseStunUntil = Mathf.Max(poiseStunUntil, Time.time + duration);
+    }
+
     public void ReceiveSpearImpulse(Vector2 impulse)
     {
         if ((v141 != null && v141.Protected) || formationStopped || !rb ||

@@ -51,8 +51,21 @@ public class EnemyLife : MonoBehaviour
         ShowBleed();
     }
 
+    private float launchEnd;
+    internal bool LaunchPending => launchEnd > 0f;
+
+    internal void FinishAfterLaunch()
+    {
+        if (!isDead && !LaunchPending) launchEnd = Time.time + .16f;
+    }
+
     private void Update()
     {
+        if (LaunchPending)
+        {
+            if (Time.time >= launchEnd) TakeDamage(float.PositiveInfinity);
+            return;
+        }
         if (isDead || bleedStacks == 0) return;
         while (!isDead && nextBleed <= bleedUntil && nextBleed <= Time.time)
         {
@@ -93,6 +106,7 @@ public class EnemyLife : MonoBehaviour
         spawner = owner;
         enemy = controller;
         isDead = false;
+        launchEnd = 0f;
         bleedStacks = 0;
         StopBleedFx();
         // Stage 1 is baseline. Derive both stats anew, including for summoned units.
@@ -112,7 +126,10 @@ public class EnemyLife : MonoBehaviour
         if (statusBars) statusBars.Refresh();
     }
 
-    public void TakeDamage(float amount)
+    public void TakeDamage(float amount) => ApplyDamage(amount, false);
+    internal void TakeFlurryHit(float amount) => ApplyDamage(amount, true);
+
+    private void ApplyDamage(float amount, bool flurry)
     {
         if (isDead || float.IsNaN(amount) || amount <= 0f)
             return;
@@ -125,7 +142,7 @@ public class EnemyLife : MonoBehaviour
         if (!instantKill && enemy && enemy.v141 != null)
             safeDamage = enemy.v141.AbsorbShield(enemy.v141.ReduceEliteDamage(safeDamage));
 
-        if (enemy && safeDamage > 0f)
+        if (!flurry && enemy && safeDamage > 0f)
         {
             if (stunned)
                 PatchVfx.Play("CritHit", enemy.FormationBody.center, order: 16, scale: 1.6f, target: enemy.transform);

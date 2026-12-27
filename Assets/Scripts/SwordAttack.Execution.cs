@@ -41,7 +41,7 @@ public sealed partial class SwordAttack
                 enemy.Archetype == EnemyArchetype.Boss ||
                 (enemy.v141 != null && (enemy.v141.Protected || enemy.v141.elite))) continue;
             var life = enemy.GetComponent<EnemyLife>();
-            if (!life || life.IsDead) continue;
+            if (!life || life.IsDead || life.LaunchPending) continue;
             Vector2 center = enemy.FormationBody.center;
             float distance = (center - origin).sqrMagnitude;
             if (distance > nearest || (best && distance == nearest &&
@@ -77,14 +77,12 @@ public sealed partial class SwordAttack
                 ExecuteSword(origin, target.FormationBody);
                 break;
             case Weapon.Spear:
-                ShowWeapon(.2f, false);
-                PatchVfx.Play("Thrust", center, angle: SwordAngle(aim), scale: 2f);
-                ExecutionImpact(target, center, aim, false);
-                break;
+                StartFlurry(target, life, aim);
+                return true;
             case Weapon.Hammer:
                 ShowWeapon(.25f, false);
                 PatchVfx.Play("Slam", center, scale: 1.7f);
-                ExecutionImpact(target, center, aim, true);
+                HammerImpact(target, center);
                 break;
             case Weapon.Bow:
                 float attackReady = nextAttackTime;
@@ -136,7 +134,74 @@ public sealed partial class SwordAttack
         PlaySwordSwing(axis);
     }
 
-    private void ExecutionImpact(EnemyController victim, Vector2 center, Vector2 aim, bool hammer)
+    private const float FlurryInterval = .06f;
+    private const int FlurryHits = 7;
+    private EnemyController flurryTarget;
+    private EnemyLife flurryLife;
+    private PatchVfx flurryEffect;
+    private float flurryStarted, flurryDamage;
+    private int flurryCount;
+
+    private void StartFlurry(EnemyController target, EnemyLife life, Vector2 aim)
+    {
+        flurryTarget = target;
+        flurryLife = life;
+        flurryCount = 0;
+        flurryStarted = Time.time;
+        flurryDamage = life.CurrentHealth * .06f;
+        float duration = FlurryHits * FlurryInterval;
+        nextAttackTime = Mathf.Max(nextAttackTime, Time.time + duration + executionRecovery);
+        target.HoldForFlurry(duration + .1f);
+        flurryEffect = PatchVfx.Play("Flurry", target.FormationBody.center, target.transform,
+            SwordAngle(aim), seconds: duration, order: 15, scale: 1f);
+        TickFlurry();
+    }
+
+    private void CancelFlurry()
+    {
+        if (flurryEffect) flurryEffect.Stop();
+        flurryTarget = null;
+        flurryLife = null;
+        flurryEffect = null;
+    }
+
+    private void TickFlurry()
+    {
+        if (!flurryTarget || !flurryLife || flurryLife.IsDead || !flurryTarget.isActiveAndEnabled ||
+            !bodyCollider || !motor || motor.HitLocked || !playerInput || !playerInput.inputIsActive ||
+            Time.timeScale <= 0f || (flurryTarget.v141 != null && flurryTarget.v141.Protected))
+        {
+            CancelFlurry();
+            return;
+        }
+        Vector2 center = flurryTarget.FormationBody.center;
+        Vector2 origin = bodyCollider.bounds.center;
+        if (Vector2.Distance(origin, center) > executionRange + .6f || ExecutionBlocked(origin, center))
+        {
+            CancelFlurry();
+            return;
+        }
+        float age = Time.time - flurryStarted;
+        while (flurryCount < FlurryHits && age >= flurryCount * FlurryInterval)
+        {
+            flurryCount++;
+            ShowWeapon(FlurryInterval, false);
+            // Stunned damage multiplies by 1.3. Reserve the kill for the launch.
+            flurryLife.TakeFlurryHit(Mathf.Min(flurryDamage, flurryLife.CurrentHealth * .4f));
+            if (!flurryLife || flurryLife.IsDead) { CancelFlurry(); return; }
+        }
+        if (age < FlurryHits * FlurryInterval) return;
+        var target = flurryTarget;
+        var life = flurryLife;
+        CancelFlurry();
+        ShowWeapon(.18f, false);
+        PatchVfx.Play("Thrust", center, angle: SwordAngle(center - origin), scale: 2f);
+        PatchVfx.Play("CritHit", center, order: 17, scale: 2f);
+        target.ReceiveKnockback(direction, 16f, 5f, .35f, 0f);
+        life.FinishAfterLaunch();
+    }
+
+    private void HammerImpact(EnemyController victim, Vector2 center)
     {
         executionSplash.Clear();
         Physics2D.OverlapCircle(center, 3f, executionFilter, executionHits);
@@ -146,10 +211,7 @@ public sealed partial class SwordAttack
             if (!enemy || enemy == victim || !executionSplash.Add(enemy)) continue;
             Vector2 delta = (Vector2)enemy.FormationBody.center - center;
             if (delta.sqrMagnitude > 9f || ExecutionBlocked(center, center + delta)) continue;
-            if (hammer)
-                enemy.ReceiveKnockback(Mathf.Sign(delta.x), 10f, 4f, .2f, 0f);
-            else if (Vector2.Dot(delta, aim) > 0f && Mathf.Abs(delta.x * aim.y - delta.y * aim.x) < .65f)
-                enemy.ReceiveSpearImpulse(aim * 7f);
+            enemy.ReceiveKnockback(Mathf.Sign(delta.x), 10f, 4f, .2f, 0f);
         }
     }
 
