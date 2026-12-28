@@ -15,6 +15,7 @@ public sealed partial class SwordAttack
     private readonly HashSet<EnemyController> executionSplash = new();
     private readonly ContactFilter2D executionFilter = new ContactFilter2D { useTriggers = false };
     private EnemyController executionTarget;
+    private readonly List<EnemyController> executionCandidates = new();
     private float nextExecutionTime;
     private float recoilUntil;
     private Rigidbody2D recoilBody;
@@ -44,8 +45,11 @@ public sealed partial class SwordAttack
             if (!life || life.IsDead || life.LaunchPending) continue;
             Vector2 center = enemy.FormationBody.center;
             float distance = (center - origin).sqrMagnitude;
+            if (distance > range * range || executionCandidates.Contains(enemy) ||
+                ExecutionBlocked(origin, center)) continue;
+            executionCandidates.Add(enemy);
             if (distance > nearest || (best && distance == nearest &&
-                enemy.GetInstanceID() >= best.GetInstanceID()) || ExecutionBlocked(origin, center)) continue;
+                enemy.GetInstanceID() >= best.GetInstanceID())) continue;
             nearest = distance;
             best = enemy;
         }
@@ -81,7 +85,7 @@ public sealed partial class SwordAttack
                 return true;
             case Weapon.Hammer:
                 ShowWeapon(.25f, false);
-                PatchVfx.Play("Slam", center, scale: 1.7f);
+                PatchVfx.Play("Break", center, scale: 1.7f);
                 HammerImpact(target, center);
                 break;
             case Weapon.Bow:
@@ -91,10 +95,10 @@ public sealed partial class SwordAttack
                 recoilBody = bodyCollider.attachedRigidbody;
                 recoilVelocity = -aim * executionRecoil;
                 recoilUntil = Time.time + .14f;
-                PatchVfx.Play("Charge", origin, angle: SwordAngle(aim), scale: 2f);
+                PatchVfx.Play("Arrow", center, angle: SwordAngle(aim), scale: 2f);
                 break;
         }
-        PatchVfx.Play("CritHit", center, order: 16, scale: 2f);
+        PlayExecutionBurst(selected, origin, center, aim);
         // Death can synchronously open rewards and cancel the player's actions.
         life.TakeDamage(float.PositiveInfinity);
         return true;
@@ -131,7 +135,7 @@ public sealed partial class SwordAttack
                 axis = -axis;
             }
         }
-        PlaySwordSwing(axis);
+        PatchVfx.Play("Break", victim.center, angle: SwordAngle(axis), scale: 1.25f);
     }
 
     private const float FlurryInterval = .06f;
@@ -195,7 +199,7 @@ public sealed partial class SwordAttack
         var life = flurryLife;
         CancelFlurry();
         ShowWeapon(.18f, false);
-        PatchVfx.Play("Thrust", center, angle: SwordAngle(center - origin), scale: 2f);
+        PlayExecutionBurst(Weapon.Spear, origin, center, (center - origin).normalized);
         PatchVfx.Play("CritHit", center, order: 17, scale: 2f);
         target.ReceiveKnockback(direction, 16f, 5f, .35f, 0f);
         life.FinishAfterLaunch();
@@ -215,12 +219,142 @@ public sealed partial class SwordAttack
         }
     }
 
+    private static void MarkerRect(Vector2 center, float width, float height, Color color)
+    {
+        GUI.color = color;
+        GUI.DrawTexture(new Rect(center.x - width * .5f, center.y - height * .5f,
+            width, height), Texture2D.whiteTexture);
+    }
+
     private void DrawExecutionPrompt()
     {
-        if (!executionTarget || !executionTarget.IsPoiseStunned || !Camera.main) return;
-        Bounds b = executionTarget.FormationBody;
-        Vector3 point = Camera.main.WorldToScreenPoint(new Vector3(b.center.x, b.max.y, b.center.z));
-        if (point.z <= 0f) return;
-        GUI.Box(new Rect(point.x - 24f, Screen.height - point.y - 54f, 48f, 25f), executionKey.ToString());
+        if (!executionTarget || executionCandidates.Count == 0) return;
+        var cam = Camera.main;
+        if (!cam) return;
+        var matrix = GUI.matrix;
+        var tint = GUI.color;
+        var ink = new Color32(23, 14, 31, 245);
+        float unit = Mathf.Clamp(Screen.height / 900f, .8f, 1.8f);
+        // Draw the selected blade last so neighbouring diamonds cannot cover it.
+        for (int i = 0; i <= executionCandidates.Count; i++)
+        {
+            bool active = i == executionCandidates.Count;
+            var enemy = active ? executionTarget : executionCandidates[i];
+            if (!enemy || !enemy.IsPoiseStunned || (!active && enemy == executionTarget)) continue;
+            var bounds = enemy.FormationBody;
+            var p = cam.WorldToScreenPoint(new Vector3(bounds.center.x, bounds.max.y + 1f, bounds.center.z));
+            if (p.z <= 0f) continue;
+            var c = new Vector2(Mathf.Round(p.x), Mathf.Round(Screen.height - p.y - 20f * unit));
+            float size = unit * (active ? 24f + Mathf.Sin(Time.time * 8f) : 16f);
+            GUIUtility.RotateAroundPivot(45f, c);
+            MarkerRect(c, size + 4 * unit, size + 4 * unit, ink);
+            MarkerRect(c, size, size, active ? new Color32(255, 215, 107, 255) : new Color32(255, 119, 93, 255));
+            MarkerRect(c, size - 4 * unit, size - 4 * unit, active ? new Color32(142, 29, 41, 255) : ink);
+            GUI.matrix = matrix;
+            if (!active) continue;
+            GUIUtility.RotateAroundPivot(32f, c);
+            MarkerRect(c + Vector2.up * 6 * unit, 3 * unit, 8 * unit, Color.black);
+            MarkerRect(c + Vector2.down * 3 * unit, 4 * unit, 12 * unit, Color.white);
+            MarkerRect(c + Vector2.down * 10 * unit, 2 * unit, 2 * unit, Color.white);
+            MarkerRect(c + Vector2.up * 3 * unit, 12 * unit, 2 * unit, Color.yellow);
+            MarkerRect(c + Vector2.up * 9 * unit, 4 * unit, 3 * unit, Color.yellow);
+            GUI.matrix = matrix;
+        }
+        GUI.color = tint;
+    }
+
+    // World-space trails survive target destruction. Reuse the same renderers across kills.
+    private readonly List<LineRenderer> executionLines = new();
+    private Coroutine executionBurst;
+
+    private void HideExecutionBurst()
+    {
+        if (executionBurst != null) StopCoroutine(executionBurst);
+        executionBurst = null;
+        foreach (var line in executionLines) if (line) line.enabled = false;
+    }
+
+    private void PlayExecutionBurst(Weapon weapon, Vector2 origin, Vector2 center, Vector2 aim)
+    {
+        if (!slashLine || !slashMaterial) return;
+        HideExecutionBurst();
+        executionBurst = StartCoroutine(AnimateExecution(weapon, origin, center, aim));
+    }
+
+    private System.Collections.IEnumerator AnimateExecution(Weapon weapon, Vector2 origin, Vector2 center, Vector2 aim)
+    {
+        Color accent = weapon switch
+        {
+            Weapon.Sword => new Color32(79, 230, 255, 255),
+            Weapon.Spear => new Color32(255, 83, 42, 255),
+            Weapon.Hammer => new Color32(255, 185, 53, 255),
+            _ => new Color32(176, 129, 255, 255)
+        };
+        if (aim.sqrMagnitude < .01f) aim = Vector2.right * facing;
+        Vector2 side = Vector2.Perpendicular(aim);
+        int count = weapon == Weapon.Hammer ? 14 : 9;
+        while (executionLines.Count < count)
+        {
+            var line = MakeLine("Execution trail");
+            line.sortingOrder += 18;
+            executionLines.Add(line);
+        }
+        float start = Time.time;
+        while (Time.time - start < .24f)
+        {
+            float t = (Time.time - start) / .24f;
+            float spread = 1f - (1f - t) * (1f - t);
+            for (int i = 0; i < count; i++)
+            {
+                var line = executionLines[i];
+                line.enabled = true;
+                Color color = Color.Lerp(Color.white, accent, Mathf.Clamp01(t * 5f));
+                color.a = 1f - t * t;
+                line.startColor = color;
+                line.endColor = new Color(accent.r, accent.g, accent.b, color.a * .65f);
+                line.startWidth = (i < 2 ? .21f : .09f) * (1f - t);
+                line.endWidth = .008f;
+                bool ring = (weapon == Weapon.Hammer || weapon == Weapon.Bow) && i < 2;
+                line.positionCount = ring ? 33 : 2;
+                if (ring)
+                {
+                    float radius = (.12f + spread) * (i == 0 ? 1f : .68f);
+                    for (int j = 0; j <= 32; j++)
+                    {
+                        float a = j * Mathf.PI / 16f;
+                        Vector2 point = weapon == Weapon.Hammer
+                            ? center + new Vector2(Mathf.Cos(a) * 2.8f, Mathf.Sin(a) * .78f) * radius
+                            : origin + aim * (.5f + spread) + (side * Mathf.Cos(a) + aim * Mathf.Sin(a) * .32f) * radius;
+                        line.SetPosition(j, point);
+                    }
+                    continue;
+                }
+                float angle = i * 2.4f;
+                Vector2 ray = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
+                Vector2 from = center + ray * spread * .95f;
+                Vector2 to = center + ray * (1f + spread * (i % 2 == 0 ? .95f : .45f));
+                if (weapon == Weapon.Sword && i < 2)
+                {
+                    Vector2 cut = new Vector2(1f, i == 0 ? .65f : -.65f);
+                    from = center - cut * (1.5f - t);
+                    to = center + cut * (.8f + spread * 1.6f);
+                }
+                else if (weapon == Weapon.Spear && i < 3)
+                {
+                    from = origin + side * ((i - 1) * .28f);
+                    to = center + aim * (1f + spread * (i == 1 ? 2.6f : 1.5f));
+                }
+                else if (weapon == Weapon.Bow && i < 5)
+                {
+                    from = origin + side * ((i - 3) * .18f);
+                    to = origin + aim * (1f + spread * 2f);
+                }
+                line.SetPosition(0, from);
+                line.SetPosition(1, to);
+            }
+            yield return null;
+        }
+        foreach (var line in executionLines) if (line) line.enabled = false;
+        executionBurst = null;
     }
 }

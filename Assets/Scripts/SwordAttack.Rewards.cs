@@ -236,6 +236,7 @@ public sealed partial class SwordAttack
 
     private void Update()
     {
+        executionCandidates.Clear();
         executionTarget = null;
         if (ownsClock) SyncCombatClock();
         if (flurryLife != null) { TickFlurry(); return; }
@@ -521,6 +522,8 @@ public sealed partial class SwordAttack
     public void CancelWeaponMotion()
     {
         CancelFlurry();
+        HideExecutionBurst();
+        executionCandidates.Clear();
         executionTarget = null;
         if (recoilBody && Time.time < recoilUntil && motor && !motor.HitLocked) recoilBody.linearVelocity = Vector2.zero;
         recoilBody = null;
