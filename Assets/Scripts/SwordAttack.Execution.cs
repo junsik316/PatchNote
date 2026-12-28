@@ -70,7 +70,6 @@ public sealed partial class SwordAttack
 
         var target = executionTarget;
         executionTarget = null;
-        var life = target.GetComponent<EnemyLife>();
         Vector2 center = target.FormationBody.center;
         Vector2 aim = selected == Weapon.Bow ? GetBowAim(Mouse.current) : (center - origin).normalized;
         direction = facing = Mathf.Abs(center.x - origin.x) < .01f ? facing : Mathf.Sign(center.x - origin.x);
@@ -78,17 +77,70 @@ public sealed partial class SwordAttack
         CancelBowCharge();
         nextExecutionTime = Time.time + executionRecovery;
         nextAttackTime = Mathf.Max(nextAttackTime, nextExecutionTime);
+        pendingVictim = target;
+        pendingAim = aim;
+        executionDue = Time.unscaledTime + .08f;
+        target.HoldForFlurry(.25f);
+        BeginExecutionZoom(origin, center);
+        return true;
+    }
+
+    private EnemyController pendingVictim;
+    private Vector2 pendingAim, cutStart, cutEnd;
+    private float executionDue;
+    private bool cutPending;
+
+    private void TickExecutionIntro()
+    {
+        var target = pendingVictim;
+        if (!target || !target.isActiveAndEnabled || !bodyCollider || !motor || motor.HitLocked ||
+            !playerInput || !playerInput.inputIsActive || Time.timeScale <= 0f ||
+            !target.TryGetComponent<EnemyLife>(out var life) || life.IsDead ||
+            (target.v141 != null && target.v141.Protected))
+        {
+            CancelExecutionIntro();
+            return;
+        }
+        if (Time.unscaledTime < executionDue) return;
+        Vector2 origin = bodyCollider.bounds.center;
+        Vector2 center = target.FormationBody.center;
+        Vector2 aim = pendingAim;
+        if (!cutPending && (Vector2.Distance(origin, center) > (selected == Weapon.Sword ? swordExecutionRange : executionRange) + .6f || ExecutionBlocked(origin, center)))
+        {
+            CancelExecutionIntro();
+            return;
+        }
+        if (selected == Weapon.Sword && !cutPending)
+        {
+            cutStart = origin;
+            cutEnd = SwordLanding(origin, target.FormationBody);
+            var body = bodyCollider.attachedRigidbody;
+            if (body && (cutEnd - origin).sqrMagnitude > .001f)
+            {
+                body.linearVelocity = Vector2.zero;
+                body.position += cutEnd - origin;
+                facing = -direction;
+            }
+            else cutEnd = center;
+            cutPending = true;
+            executionDue = Time.unscaledTime + .08f;
+            return;
+        }
+        pendingVictim = null;
+        cutPending = false;
         switch (selected)
         {
             case Weapon.Sword:
-                ExecuteSword(origin, target.FormationBody);
+                origin = cutStart;
+                aim = (cutEnd - cutStart).normalized;
+                PatchVfx.Play("CritHit", center, order: 19, scale: 2.1f);
                 break;
             case Weapon.Spear:
                 StartFlurry(target, life, aim);
-                return true;
+                return;
             case Weapon.Hammer:
                 ShowWeapon(.25f, false);
-                PatchVfx.Play("Break", center, scale: 1.7f);
+                PatchVfx.Play("Break", center, scale: 2.72f);
                 HammerImpact(target, center);
                 break;
             case Weapon.Bow:
@@ -98,47 +150,80 @@ public sealed partial class SwordAttack
                 recoilBody = bodyCollider.attachedRigidbody;
                 recoilVelocity = -aim * executionRecoil;
                 recoilUntil = Time.time + .14f;
-                PatchVfx.Play("Arrow", center, angle: SwordAngle(aim), scale: 2f);
+                PatchVfx.Play("Arrow", center, angle: SwordAngle(aim), scale: 3.6f);
                 break;
         }
         PlayExecutionBurst(selected, origin, center, aim);
         // Death can synchronously open rewards and cancel the player's actions.
         life.TakeDamage(float.PositiveInfinity);
-        return true;
     }
 
-    private void ExecuteSword(Vector2 origin, Bounds victim)
+    private void CancelExecutionIntro()
     {
-        float side = victim.extents.x + bodyCollider.bounds.extents.x + .12f;
-        float travel = Mathf.Abs(victim.center.x - origin.x) + side;
-        Vector2 axis = Vector2.right * facing;
-        var body = bodyCollider.attachedRigidbody;
-        if (body && Mathf.Abs(victim.center.y - origin.y) < 1.25f)
+        pendingVictim = null;
+        cutPending = false;
+        zoomUntil = 0f;
+    }
+
+    // Expand only the connected group in the attack direction, never the damage set.
+    private Vector2 SwordLanding(Vector2 origin, Bounds victim)
+    {
+        Vector2 half = bodyCollider.bounds.extents;
+        float limit = swordExecutionRange + 3f;
+        float edge = (victim.center.x - origin.x) * direction + victim.extents.x;
+        Physics2D.OverlapCircle(origin, limit + 2f, executionFilter, executionHits);
+        bool grew;
+        do
         {
-            bodyCollider.Cast(axis, executionFilter, executionPath, travel);
-            foreach (var hit in executionPath)
-                if (hit.collider.CompareTag("Ground") && Vector2.Dot(hit.normal, axis) < -.01f)
-                    travel = Mathf.Min(travel, Mathf.Max(0f, hit.distance - .04f));
-            Vector2 end = origin + axis * travel;
-            // Only cross if the entire body fits behind the victim on solid footing.
-            var support = Physics2D.RaycastAll(end, Vector2.down, bodyCollider.bounds.extents.y + .5f);
-            bool safe = false;
-            foreach (var hit in support)
-                if (!hit.collider.isTrigger && hit.collider.CompareTag("Ground") && hit.normal.y > .5f)
-                    safe = true;
-            var landing = Physics2D.OverlapBoxAll(end, (Vector2)bodyCollider.bounds.size * .96f, 0f);
-            foreach (var hit in landing)
-                if (!hit.isTrigger && (hit.CompareTag("Ground") || hit.GetComponentInParent<EnemyController>()))
-                    safe = false;
-            if (safe && travel >= Mathf.Abs(victim.center.x - origin.x) + side - .08f)
+            grew = false;
+            foreach (var hit in executionHits)
             {
-                PatchVfx.Play("Dash", origin, angle: SwordAngle(axis));
-                body.position += axis * travel;
-                facing = -facing;
-                axis = -axis;
+                var other = hit.GetComponentInParent<EnemyController>();
+                if (!other || !other.isActiveAndEnabled) continue;
+                Bounds b = other.FormationBody;
+                if (Mathf.Abs(b.min.y - victim.min.y) > 1f) continue;
+                float mid = (b.center.x - origin.x) * direction;
+                if (mid - b.extents.x > edge + 2f * half.x + .12f || mid + b.extents.x <= edge) continue;
+                edge = mid + b.extents.x;
+                if (edge > limit) return origin;
+                grew = true;
             }
+        } while (grew);
+
+        float travel = edge + half.x + .12f;
+        if (travel > limit) return origin;
+        Vector2 axis = Vector2.right * direction;
+        Vector2 end = origin + axis * travel;
+        float foot = origin.y - half.y;
+        Physics2D.Raycast(new Vector2(end.x, foot + 1.04f), Vector2.down, executionFilter, executionPath, 2.08f);
+        bool supported = false;
+        foreach (var hit in executionPath)
+        {
+            if (!hit.collider.CompareTag("Ground")) continue;
+            if (hit.fraction <= 0 || hit.normal.y < .55f || Mathf.Abs(hit.point.y - foot) > 1.001f) return origin;
+            end.y = hit.point.y + half.y + .015f;
+            supported = true;
+            break;
         }
-        PatchVfx.Play("Break", victim.center, angle: SwordAngle(axis), scale: 1.25f);
+        if (!supported) return origin;
+        Vector2 size = half * 1.98f;
+        Physics2D.OverlapBox(end, size, 0f, executionFilter, executionHits);
+        foreach (var hit in executionHits)
+            if (hit.CompareTag("Ground") || hit.GetComponentInParent<EnemyController>()) return origin;
+
+        // Sweep the raised corridor and both ends, allowing a one-tile step.
+        float rise = Mathf.Max(0f, end.y - origin.y);
+        Vector2 high = origin + Vector2.up * rise;
+        Physics2D.BoxCast(high, size, 0f, axis, executionFilter, executionPath, travel);
+        foreach (var hit in executionPath)
+            if (hit.collider.CompareTag("Ground")) return origin;
+        float span = Mathf.Abs(end.y - origin.y);
+        Vector2 column = rise > 0f ? origin : end;
+        Physics2D.OverlapBox(column + Vector2.up * (span * .5f), size + Vector2.up * span,
+            0f, executionFilter, executionHits);
+        foreach (var hit in executionHits)
+            if (hit.CompareTag("Ground")) return origin;
+        return end;
     }
 
     private const float FlurryInterval = .06f;
@@ -160,12 +245,13 @@ public sealed partial class SwordAttack
         nextAttackTime = Mathf.Max(nextAttackTime, Time.time + duration + executionRecovery);
         target.HoldForFlurry(duration + .1f);
         flurryEffect = PatchVfx.Play("Flurry", target.FormationBody.center, target.transform,
-            SwordAngle(aim), seconds: duration, order: 15, scale: 1f);
+            SwordAngle(aim), seconds: duration, order: 15, scale: 2f);
         TickFlurry();
     }
 
     private void CancelFlurry()
     {
+        if (float.IsPositiveInfinity(zoomUntil)) zoomUntil = Time.unscaledTime + .18f;
         if (flurryEffect) flurryEffect.Stop();
         flurryTarget = null;
         flurryLife = null;
@@ -204,7 +290,7 @@ public sealed partial class SwordAttack
         CancelFlurry();
         ShowWeapon(.18f, false);
         PlayExecutionBurst(Weapon.Spear, origin, center, (center - origin).normalized);
-        PatchVfx.Play("CritHit", center, order: 17, scale: 2f);
+        PatchVfx.Play("CritHit", center, order: 17, scale: 4f);
         target.ReceiveKnockback(direction, 16f, 5f, .35f, 0f);
         life.FinishAfterLaunch();
     }
@@ -253,6 +339,7 @@ public sealed partial class SwordAttack
         };
         if (aim.sqrMagnitude < .01f) aim = Vector2.right * facing;
         Vector2 side = Vector2.Perpendicular(aim);
+        float scale = weapon == Weapon.Hammer ? 1.6f : weapon == Weapon.Spear ? 2f : 1.8f;
         int count = weapon == Weapon.Hammer ? 14 : 9;
         while (executionLines.Count < count)
         {
@@ -273,7 +360,7 @@ public sealed partial class SwordAttack
                 color.a = 1f - t * t;
                 line.startColor = color;
                 line.endColor = new Color(accent.r, accent.g, accent.b, color.a * .65f);
-                line.startWidth = (i < 2 ? .21f : .09f) * (1f - t);
+                line.startWidth = (i < 2 ? .21f : .09f) * scale * (1f - t);
                 line.endWidth = .008f;
                 bool ring = (weapon == Weapon.Hammer || weapon == Weapon.Bow) && i < 2;
                 line.positionCount = ring ? 33 : 2;
@@ -286,7 +373,8 @@ public sealed partial class SwordAttack
                         Vector2 point = weapon == Weapon.Hammer
                             ? center + new Vector2(Mathf.Cos(a) * 2.8f, Mathf.Sin(a) * .78f) * radius
                             : origin + aim * (.5f + spread) + (side * Mathf.Cos(a) + aim * Mathf.Sin(a) * .32f) * radius;
-                        line.SetPosition(j, point);
+                        Vector2 anchor = weapon == Weapon.Hammer ? center : origin;
+                        line.SetPosition(j, anchor + (point - anchor) * scale);
                     }
                     continue;
                 }
@@ -296,9 +384,16 @@ public sealed partial class SwordAttack
                 Vector2 to = center + ray * (1f + spread * (i % 2 == 0 ? .95f : .45f));
                 if (weapon == Weapon.Sword && i < 2)
                 {
-                    Vector2 cut = new Vector2(1f, i == 0 ? .65f : -.65f);
-                    from = center - cut * (1.5f - t);
-                    to = center + cut * (.8f + spread * 1.6f);
+                    Vector2 axis = (cutEnd - origin).sqrMagnitude > .001f ? (cutEnd - origin).normalized : aim;
+                    from = origin - axis * .55f;
+                    to = cutEnd + axis * .75f;
+                    line.startWidth = line.endWidth = (i == 0 ? .32f : .092f) * (1f - t);
+                    line.startColor = line.endColor = i == 0
+                        ? new Color(.12f, .86f, 1f, .62f * (1f - t))
+                        : new Color(1f, 1f, 1f, 1f - t);
+                    line.SetPosition(0, from);
+                    line.SetPosition(1, to);
+                    continue;
                 }
                 else if (weapon == Weapon.Spear && i < 3)
                 {
@@ -311,7 +406,7 @@ public sealed partial class SwordAttack
                     to = origin + aim * (1f + spread * 2f);
                 }
                 line.SetPosition(0, from);
-                line.SetPosition(1, to);
+                line.SetPosition(1, from + (to - from) * scale);
             }
             yield return null;
         }

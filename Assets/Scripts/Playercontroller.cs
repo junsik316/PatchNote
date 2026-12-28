@@ -403,6 +403,7 @@ public class Playercontroller : MonoBehaviour
         float controlMultiplier = 1f)
     {
         if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic) return;
+        if (weapons && weapons.AbsorbSlamReaction()) return;
         weapons?.CancelWeaponMotion();
         float offset = rb.position.x - sourcePosition.x;
         float direction = Mathf.Abs(offset) > 0.01f ? Mathf.Sign(offset) :

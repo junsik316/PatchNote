@@ -47,8 +47,22 @@ public sealed partial class SwordAttack
     private float impactAt, impactUntil, stopUntil, impactStrength;
     private Vector2 impactPoint, impactAxis;
 
+    [SerializeField, Range(1f, 1.25f)] private float executionZoom = 1.12f;
+    private float zoomStart, zoomUntil;
+    private Vector2 zoomPivot;
+    private bool ZoomActive => Time.unscaledTime < zoomUntil;
+
+    private void BeginExecutionZoom(Vector2 origin, Vector2 center)
+    {
+        zoomStart = Time.unscaledTime;
+        zoomUntil = float.PositiveInfinity;
+        zoomPivot = Vector2.Lerp(origin, center, .62f);
+        EnsureCombatView();
+    }
+
     private void BeginExecutionFocus(Weapon weapon, Vector2 center, Vector2 aim)
     {
+        zoomUntil = Time.unscaledTime + .24f;
         impactPoint = center;
         impactAt = Time.unscaledTime;
         impactUntil = impactAt + .16f;
@@ -114,6 +128,17 @@ public sealed partial class SwordAttack
         Vector2 offset = pivot * (1f - inv) + Vector2.Scale(Vector2.ClampMagnitude(wave, 1f),
             new Vector2(1f / cam.aspect, 1f)) * (parryShake * fade);
         if (!parryFeedback) offset = Vector2.zero;
+        if (ZoomActive)
+        {
+            float blend = Mathf.SmoothStep(0f, 1f, (Time.unscaledTime - zoomStart) / .08f)
+                * Mathf.SmoothStep(0f, 1f, (zoomUntil - Time.unscaledTime) / .18f);
+            Vector2 point = cam.WorldToViewportPoint(zoomPivot);
+            point.x = Mathf.Clamp(point.x, .15f, .85f);
+            point.y = Mathf.Clamp(point.y, .15f, .85f);
+            float next = Mathf.Min(inv, 1f / Mathf.Lerp(1f, executionZoom, blend));
+            offset += point * (inv - next);
+            inv = next;
+        }
         if (Time.unscaledTime < impactUntil)
         {
             float elapsed = Time.unscaledTime - impactAt;
@@ -135,7 +160,7 @@ public sealed partial class SwordAttack
 
     void RenderParry(ScriptableRenderContext context, Camera cam)
     {
-        if (cam != parryCamera || (!parryFeedback && Time.unscaledTime >= impactUntil) || !parryMaterial || Time.timeScale <= 0f) return;
+        if (cam != parryCamera || (!parryFeedback && !ZoomActive && Time.unscaledTime >= impactUntil) || !parryMaterial || Time.timeScale <= 0f) return;
         var renderer = cam.GetUniversalAdditionalCameraData().scriptableRenderer;
         if (renderer == null) return;
         float age = Time.unscaledTime - parryStart;
