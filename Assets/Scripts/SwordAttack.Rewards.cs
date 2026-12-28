@@ -88,6 +88,25 @@ public sealed partial class SwordAttack
     private float previousTimeScale, appliedTimeScale;
     private bool ownsClock, parryFeedback;
     private float parryStart;
+    internal const float ClashEnd = .08f, ReboundEnd = .25f, DecisionEnd = .70f, ParryEnd = 1f;
+    internal uint ParrySequence { get; private set; }
+    internal float ParryAge => parryFeedback ? Mathf.Max(0f, Time.unscaledTime - parryStart) : ParryEnd;
+    private bool parryRecoveryCleared;
+
+    private void UnlockParryFollowup()
+    {
+        if (!parryFeedback || parryRecoveryCleared || ParryAge < ReboundEnd) return;
+        parryRecoveryCleared = true;
+        nextAttackTime = Time.time;
+    }
+
+    private void CommitFollowup()
+    {
+        if (!parryFeedback || ParryAge < ReboundEnd) return;
+        parryFeedback = false;
+        if (!ZoomActive && Time.unscaledTime >= impactUntil) EndParryView();
+        SyncCombatClock();
+    }
 
     private void SyncCombatClock()
     {
@@ -100,7 +119,8 @@ public sealed partial class SwordAttack
             return;
         }
         float age = Time.unscaledTime - parryStart;
-        if (parryFeedback && age >= .7f)
+        UnlockParryFollowup();
+        if (parryFeedback && age >= ParryEnd)
         {
             if (!ZoomActive && Time.unscaledTime >= impactUntil) EndParryView();
             parryFeedback = false;
@@ -116,8 +136,8 @@ public sealed partial class SwordAttack
         float factor = wheelOpen ? Mathf.Clamp(wheelTimeScale, .05f, 1f) : 1f;
         if (Braking) factor = Mathf.Min(.2f, factor);
         if (parryFeedback)
-            factor = Mathf.Min(factor, age < .05f ? .05f :
-                age < .15f ? .15f : Mathf.SmoothStep(.3f, 1f, (age - .4f) / .3f));
+            factor = Mathf.Min(factor, age < ClashEnd ? .03f :
+                age < ReboundEnd ? .15f : Mathf.SmoothStep(.25f, 1f, (age - DecisionEnd) / (ParryEnd - DecisionEnd)));
         // Keep Update running and leave zero exclusively to pause menus.
         if (Time.unscaledTime < stopUntil) factor = Mathf.Min(factor, .01f);
         appliedTimeScale = previousTimeScale * factor;
@@ -292,6 +312,7 @@ public sealed partial class SwordAttack
             }
         }
         if (selected != previous) CancelBowCharge();
+        if (parryFeedback && ParryAge < ReboundEnd) return;
         if (UpdateExecution()) return;
         if (selected == Weapon.Bow)
         {
@@ -302,6 +323,7 @@ public sealed partial class SwordAttack
             Mouse.current.rightButton.wasPressedThisFrame && Time.time >= swordWaveReadyAt &&
             swordWaveRoutine == null)
         {
+            CommitFollowup();
             swordWaveReadyAt = Time.time + swordWaveChargeTime;
             swordWaveRoutine = StartCoroutine(FlySwordWave());
         }
@@ -388,6 +410,7 @@ public sealed partial class SwordAttack
     private void BeginRewardAttack(bool dash)
     {
         if (selected == Weapon.Spear && Time.time < spearReady) return;
+        CommitFollowup();
         direction = facing;
         hitThisSwing.Clear();
         bool hammer = selected == Weapon.Hammer;

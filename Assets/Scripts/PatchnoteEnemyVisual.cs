@@ -195,6 +195,21 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
         return skin.definition.contact>0 ? Mathf.Min(last,skin.definition.contact) : Mathf.RoundToInt(last*.35f);
     }
     bool Support=>role=="Ranged" || role=="Healer" || role=="Barrier" || role=="Summoner";
+    void PoseParry()
+    {
+        float age=unit.ParryPoseAge;
+        if(age<SwordAttack.DecisionEnd)
+        {
+            // Freeze just before contact, then unwind the weapon to its raised pose.
+            int contact=Mathf.Max(0,StrikeFrame(Attack)-1);
+            float reverse=Mathf.InverseLerp(SwordAttack.ClashEnd,SwordAttack.ReboundEnd,age);
+            currentClip=Attack;
+            Pose(Attack,Mathf.RoundToInt(Mathf.Lerp(contact,0,reverse)));
+            return;
+        }
+        OneShot(Hurt,Mathf.InverseLerp(SwordAttack.DecisionEnd,SwordAttack.ParryEnd,age));
+    }
+
     void LateUpdate()
     {
         if(dead || !unit || !art) return;
@@ -232,7 +247,7 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
         art.color=now<flashUntil ? Color.Lerp(tint,new Color(1,.5f,.4f),.55f) : tint;
         if(stunned || parried || now<hitUntil)
         {
-            if(parried) OneShot(Hurt,1-(hitUntil-now)/.27f);
+            if(parried) PoseParry();
             else if(stunned && now>=hitUntil) Pose(Hurt,skin.clips[Hurt].Length-1);
             else OneShot(Hurt,1-(hitUntil-now)/.27f);
             art.color=parried?new Color(.60f,1,1):Color.Lerp(tint,new Color(1,.62f,.62f),.45f);

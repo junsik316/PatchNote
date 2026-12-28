@@ -129,13 +129,19 @@ public class EnemyController : MonoBehaviour
     private float recoilUntil;
     private float recoilSide;
     public bool ArtParried => Time.time < recoilUntil;
+    private SwordAttack parrySource;
+    private uint parrySequence;
+    internal float ParryPoseAge => parrySource && parrySource.ParrySequence == parrySequence
+        ? parrySource.ParryAge : SwordAttack.ParryEnd;
+
     internal float ParryLean
     {
         get
         {
-            float t = .35f - (recoilUntil - Time.time);
-            return -recoilSide * 25f * Mathf.SmoothStep(0, 1, t / .04f)
-                * (1f - Mathf.SmoothStep(0, 1, (t - .1f) / .25f));
+            float t = ParryPoseAge;
+            return -recoilSide * 25f *
+                Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(SwordAttack.ClashEnd, SwordAttack.ReboundEnd, t)) *
+                (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(SwordAttack.DecisionEnd, SwordAttack.ParryEnd, t)));
         }
     }
     public float ArtWarningRemaining => ParryAttackActive ? Mathf.Max(0,warningEnd-Time.time) : 0;
@@ -156,8 +162,12 @@ public class EnemyController : MonoBehaviour
         recoilSide = Mathf.Sign(FormationBody.center.x - origin.x);
         recoilUntil = Time.time + .35f;
         PatchVfx.Play("Parry", contact, null, 0f, false, .32f, 20, scale:3f, target: transform, unscaledTime:true);
-        if (attacker.TryGetComponent<SwordAttack>(out var weapon))
-            weapon.PlayParryFeedback(origin, contact);
+        parrySource = attacker.GetComponent<SwordAttack>();
+        if (parrySource)
+        {
+            parrySource.PlayParryFeedback(origin, contact);
+            parrySequence = parrySource.ParrySequence;
+        }
         // Cancel before damage callbacks. Preserve the windup multiplier for this single impact.
         if (pressurePending && v141 != null && v141.freeAttack) v141.disrupted = true;
         if ((v141 != null && v141.Protected) || !rb || rb.bodyType != RigidbodyType2D.Dynamic)
@@ -385,6 +395,7 @@ public class EnemyController : MonoBehaviour
         accumulatedPoiseDamage = 0f;
         poiseRecoveryAt = 0f;
         recoilUntil = 0f;
+        parrySource = null;
         staggerUntil = 0f;
         pendingPoiseStun = false;
         poiseStunUntil = 0f;

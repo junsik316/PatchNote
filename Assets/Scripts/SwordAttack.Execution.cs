@@ -75,6 +75,7 @@ public sealed partial class SwordAttack
         executionTarget = FindExecutionTarget(origin);
         if (!executionTarget || !Keyboard.current[executionKey].wasPressedThisFrame) return false;
 
+        CommitFollowup();
         var target = executionTarget;
         executionTarget = null;
         Vector2 center = target.FormationBody.center;

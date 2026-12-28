@@ -90,6 +90,7 @@ public sealed partial class SwordAttack
 
         if (mouse.leftButton.wasPressedThisFrame && Time.time >= nextAttackTime)
         {
+            CommitFollowup();
             bowChargeStartedAt = Time.time;
             bowCharging = true;
         }

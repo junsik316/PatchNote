@@ -22,7 +22,7 @@ public sealed partial class SwordAttack
 
     float Envelope(float age, float start, float rise) =>
         Mathf.SmoothStep(start, 1f, age / rise) *
-        (1f - Mathf.SmoothStep(0f, 1f, (age - .4f) / .3f));
+        (1f - Mathf.SmoothStep(0f, 1f, (age - DecisionEnd) / (ParryEnd - DecisionEnd)));
 
     public void PlayParryFeedback(Vector3 origin, Vector3 contact)
     {
@@ -34,6 +34,8 @@ public sealed partial class SwordAttack
         pivotWorld = Vector3.Lerp(origin, contact, .5f);
         kickDirection = ((Vector2)(contact - origin)).normalized;
         parryStart = Time.unscaledTime;
+        ParrySequence++;
+        parryRecoveryCleared = false;
         parryFeedback = true;
         SyncCombatClock();
         if (!parryFeedback) return;
