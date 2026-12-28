@@ -200,8 +200,8 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
         float age=unit.ParryPoseAge;
         if(age<SwordAttack.DecisionEnd)
         {
-            // Freeze just before contact, then unwind the weapon to its raised pose.
-            int contact=Mathf.Max(0,StrikeFrame(Attack)-1);
+            // Show the actual attack arc before the spark, then recoil from that pose.
+            int contact=StrikeFrame(Attack);
             float reverse=Mathf.InverseLerp(SwordAttack.ClashEnd,SwordAttack.ReboundEnd,age);
             currentClip=Attack;
             Pose(Attack,Mathf.RoundToInt(Mathf.Lerp(contact,0,reverse)));
@@ -250,7 +250,7 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
             if(parried) PoseParry();
             else if(stunned && now>=hitUntil) Pose(Hurt,skin.clips[Hurt].Length-1);
             else OneShot(Hurt,1-(hitUntil-now)/.27f);
-            art.color=parried?new Color(.60f,1,1):Color.Lerp(tint,new Color(1,.62f,.62f),.45f);
+            art.color=parried?(unit.ParryPoseAge<SwordAttack.ContactLead ? Color.white : new Color(.60f,1,1)):Color.Lerp(tint,new Color(1,.62f,.62f),.45f);
             strikeUntil=0;
         }
         else if(now<strikeUntil)

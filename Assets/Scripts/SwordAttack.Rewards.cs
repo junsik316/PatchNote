@@ -88,7 +88,7 @@ public sealed partial class SwordAttack
     private float previousTimeScale, appliedTimeScale;
     private bool ownsClock, parryFeedback;
     private float parryStart;
-    internal const float ClashEnd = .08f, ReboundEnd = .25f, DecisionEnd = .70f, ParryEnd = 1f;
+    internal const float ContactLead = .05f, ClashEnd = ContactLead + .08f, ReboundEnd = .25f, DecisionEnd = .70f, ParryEnd = 1f;
     internal uint ParrySequence { get; private set; }
     internal float ParryAge => parryFeedback ? Mathf.Max(0f, Time.unscaledTime - parryStart) : ParryEnd;
     private bool parryRecoveryCleared;
@@ -119,6 +119,13 @@ public sealed partial class SwordAttack
             return;
         }
         float age = Time.unscaledTime - parryStart;
+        if (parryFeedback && clashPending && age >= ContactLead && age < ParryEnd)
+        {
+            clashPending = false;
+            PatchVfx.Play("Parry", contactWorld, null, 0f, false, .32f, 20,
+                scale:3f, target: clashTarget, unscaledTime:true);
+            clashTarget = null;
+        }
         UnlockParryFollowup();
         if (parryFeedback && age >= ParryEnd)
         {

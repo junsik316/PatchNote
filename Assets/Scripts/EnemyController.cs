@@ -161,13 +161,13 @@ public class EnemyController : MonoBehaviour
         Vector3 contact = (FormationBody.center + origin) * .5f;
         recoilSide = Mathf.Sign(FormationBody.center.x - origin.x);
         recoilUntil = Time.time + .35f;
-        PatchVfx.Play("Parry", contact, null, 0f, false, .32f, 20, scale:3f, target: transform, unscaledTime:true);
         parrySource = attacker.GetComponent<SwordAttack>();
         if (parrySource)
         {
-            parrySource.PlayParryFeedback(origin, contact);
+            parrySource.PlayParryFeedback(origin, contact, transform);
             parrySequence = parrySource.ParrySequence;
         }
+        else PatchVfx.Play("Parry", contact, null, 0f, false, .32f, 20, scale:3f, target:transform, unscaledTime:true);
         // Cancel before damage callbacks. Preserve the windup multiplier for this single impact.
         if (pressurePending && v141 != null && v141.freeAttack) v141.disrupted = true;
         if ((v141 != null && v141.Protected) || !rb || rb.bodyType != RigidbodyType2D.Dynamic)

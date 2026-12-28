@@ -24,12 +24,17 @@ public sealed partial class SwordAttack
         Mathf.SmoothStep(start, 1f, age / rise) *
         (1f - Mathf.SmoothStep(0f, 1f, (age - DecisionEnd) / (ParryEnd - DecisionEnd)));
 
-    public void PlayParryFeedback(Vector3 origin, Vector3 contact)
+    private bool clashPending;
+    private Transform clashTarget;
+
+    public void PlayParryFeedback(Vector3 origin, Vector3 contact, Transform target = null)
     {
         if (!isActiveAndEnabled || Time.timeScale <= 0f) return;
         float age = Time.unscaledTime - parryStart;
         startZoom = parryFeedback ? Envelope(age, startZoom, .15f) : 0f;
         startFocus = parryFeedback ? Envelope(age, startFocus, .05f) : 0f;
+        clashTarget = target;
+        clashPending = true;
         contactWorld = contact;
         pivotWorld = Vector3.Lerp(origin, contact, .5f);
         kickDirection = ((Vector2)(contact - origin)).normalized;
@@ -130,9 +135,10 @@ public sealed partial class SwordAttack
         Vector2 pivot = cam.WorldToViewportPoint(pivotWorld);
         pivot.x = Mathf.Clamp(pivot.x, .2f, .8f);
         pivot.y = Mathf.Clamp(pivot.y, .2f, .8f);
-        float fade = 1f - Mathf.SmoothStep(0f, 1f, age / .12f);
-        Vector2 wave = kickDirection * Mathf.Sin(age * 155f) +
-            Vector2.Perpendicular(kickDirection) * (.32f * Mathf.Sin(age * 214f));
+        float shakeAge = Mathf.Max(0f, age - ContactLead);
+        float fade = 1f - Mathf.SmoothStep(0f, 1f, shakeAge / .12f);
+        Vector2 wave = kickDirection * Mathf.Sin(shakeAge * 155f) +
+            Vector2.Perpendicular(kickDirection) * (.32f * Mathf.Sin(shakeAge * 214f));
         Vector2 offset = pivot * (1f - inv) + Vector2.Scale(Vector2.ClampMagnitude(wave, 1f),
             new Vector2(1f / cam.aspect, 1f)) * (parryShake * fade);
         if (!parryFeedback) offset = Vector2.zero;
@@ -172,7 +178,7 @@ public sealed partial class SwordAttack
         var renderer = cam.GetUniversalAdditionalCameraData().scriptableRenderer;
         if (renderer == null) return;
         float age = Time.unscaledTime - parryStart;
-        float focus = parryFeedback ? Envelope(age, startFocus, .05f) : 0f;
+        float focus = parryFeedback ? Envelope(age, startFocus, .05f) * Mathf.Clamp01((age - ContactLead) / .03f) : 0f;
         float pulse = Time.unscaledTime < impactUntil && impactStrength >= 1f
             ? 1f - Mathf.SmoothStep(0f, 1f, (Time.unscaledTime - impactAt) / .16f) : 0f;
         parryMaterial.SetFloat("_ExecutionPulse", pulse);
