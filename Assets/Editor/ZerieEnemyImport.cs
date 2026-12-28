@@ -60,7 +60,7 @@ internal static class ZerieEnemyImport
                     var rows = new List<Color32[]>[Actions.Length];
                     for (int i = 0; i < rows.Length; i++)
                     {
-                        var matches = group.Where(e => ActionOf(e.FullName) == Actions[i]).ToList();
+                        var matches = group.Where(e => ActionOf(e.FullName, name) == Actions[i]).ToList();
                         if (matches.Count == 0) throw new InvalidDataException("Missing " + Actions[i]);
                         if (Actions[i] == "attack")
                         {
@@ -73,7 +73,7 @@ internal static class ZerieEnemyImport
                     imported++;
                     if (name == "Soldier")
                     {
-                        var guard = group.Where(e => Clean(e.Name).Contains("attack02")).ToList();
+                        var guard = group.Where(e => ActionOf(e.FullName, name) == "attack" && Clean(e.Name).Contains("attack02")).ToList();
                         if (guard.Count > 0)
                         {
                             rows[2] = ReadAnimation(guard);
@@ -102,17 +102,24 @@ internal static class ZerieEnemyImport
         return null;
     }
 
-    static string ActionOf(string path)
+    static string ActionOf(string path, string character)
     {
         foreach (string part in path.Split('/', '\\').Reverse())
         {
-            string id = Clean(part);
-            if (id.Contains("projectile") || id.Contains("effect")) return "";
-            if (id.Contains("hurt") || id.Contains("hit") || id.Contains("damage")) return "hurt";
-            if (id.Contains("death") || id.Contains("die")) return "death";
-            if (id.Contains("idle")) return "idle";
-            if (id.Contains("walk") || id.Contains("run")) return "walk";
-            if (id.Contains("attack")) return "attack";
+            // Strip the character prefix before matching a whole action (Soldier contains "die").
+            string id = Clean(Regex.Replace(part, @"\.png$", "", RegexOptions.IgnoreCase));
+            id = Regex.Replace(id, @"^\d+", "");
+            string prefix = character.ToLowerInvariant();
+            if (id.StartsWith(prefix, StringComparison.Ordinal)) id = id.Substring(prefix.Length);
+            id = Regex.Replace(id, @"\d+$", "");
+            switch (id)
+            {
+                case "hurt": case "hit": case "takehit": case "damage": return "hurt";
+                case "death": case "die": return "death";
+                case "idle": return "idle";
+                case "walk": case "run": return "walk";
+                case "attack": return "attack";
+            }
         }
         return "";
     }
