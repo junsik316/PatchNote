@@ -58,6 +58,19 @@ public sealed partial class SwordAttack
     private GradientAlphaKey[] dashFlameAlphas;
     private float dashFullChargeAt = float.NegativeInfinity;
 
+    [SerializeField] private bool traceSlam;
+    private void TraceSlam(string reason)
+    {
+        if (traceSlam) Debug.Log($"[Slam] frame={Time.frameCount} {reason}", this);
+    }
+
+    internal bool AbsorbSlamReaction()
+    {
+        if (!SlamProtected) return false;
+        TraceSlam("Damage taken, knockback and stagger ignored");
+        return true;
+    }
+
     public bool SlamProtected => motion == Motion.Slam || landedAt == Time.fixedTime;
 
     public void GrantRoomWeapon()
@@ -75,6 +88,25 @@ public sealed partial class SwordAttack
     private float previousTimeScale, appliedTimeScale;
     private bool ownsClock, parryFeedback;
     private float parryStart;
+    internal const float ContactLead = .05f, ClashEnd = ContactLead + .08f, ReboundEnd = .25f, DecisionEnd = .70f, ParryEnd = 1f;
+    internal uint ParrySequence { get; private set; }
+    internal float ParryAge => parryFeedback ? Mathf.Max(0f, Time.unscaledTime - parryStart) : ParryEnd;
+    private bool parryRecoveryCleared;
+
+    private void UnlockParryFollowup()
+    {
+        if (!parryFeedback || parryRecoveryCleared || ParryAge < ReboundEnd) return;
+        parryRecoveryCleared = true;
+        nextAttackTime = Time.time;
+    }
+
+    private void CommitFollowup()
+    {
+        if (!parryFeedback || ParryAge < ReboundEnd) return;
+        parryFeedback = false;
+        if (!ZoomActive && Time.unscaledTime >= impactUntil) EndParryView();
+        SyncCombatClock();
+    }
 
     private void SyncCombatClock()
     {
@@ -82,16 +114,25 @@ public sealed partial class SwordAttack
         {
             // An external pause or scene transition owns the new value.
             EndParryView();
+            zoomUntil = impactUntil = stopUntil = 0f;
             ownsClock = wheelOpen = parryFeedback = false;
             return;
         }
         float age = Time.unscaledTime - parryStart;
-        if (parryFeedback && age >= .7f)
+        if (parryFeedback && clashPending && age >= ContactLead && age < ParryEnd)
         {
-            EndParryView();
+            clashPending = false;
+            PatchVfx.Play("Parry", contactWorld, null, 0f, false, .32f, 20,
+                scale:3f, target: clashTarget, unscaledTime:true);
+            clashTarget = null;
+        }
+        UnlockParryFollowup();
+        if (parryFeedback && age >= ParryEnd)
+        {
+            if (!ZoomActive && Time.unscaledTime >= impactUntil) EndParryView();
             parryFeedback = false;
         }
-        if (!wheelOpen && !parryFeedback && !Braking)
+        if (!wheelOpen && !parryFeedback && !Braking && Time.unscaledTime >= stopUntil)
         {
             if (ownsClock) Time.timeScale = previousTimeScale;
             ownsClock = false;
@@ -102,8 +143,10 @@ public sealed partial class SwordAttack
         float factor = wheelOpen ? Mathf.Clamp(wheelTimeScale, .05f, 1f) : 1f;
         if (Braking) factor = Mathf.Min(.2f, factor);
         if (parryFeedback)
-            factor = Mathf.Min(factor, age < .05f ? .05f :
-                age < .15f ? .15f : Mathf.SmoothStep(.3f, 1f, (age - .4f) / .3f));
+            factor = Mathf.Min(factor, age < ClashEnd ? .03f :
+                age < ReboundEnd ? .15f : Mathf.SmoothStep(.25f, 1f, (age - DecisionEnd) / (ParryEnd - DecisionEnd)));
+        // Keep Update running and leave zero exclusively to pause menus.
+        if (Time.unscaledTime < stopUntil) factor = Mathf.Min(factor, .01f);
         appliedTimeScale = previousTimeScale * factor;
         Time.timeScale = appliedTimeScale;
     }
@@ -122,6 +165,7 @@ public sealed partial class SwordAttack
     private void CancelCombatFeedback()
     {
         EndParryView();
+        zoomUntil = impactUntil = stopUntil = 0f;
         wheelPending = wheelOpen = parryFeedback = false;
         CancelBowCharge();
         if (Braking) CancelWeaponMotion();
@@ -236,7 +280,16 @@ public sealed partial class SwordAttack
 
     private void Update()
     {
+        executionCandidates.Clear();
+        executionTarget = null;
         if (ownsClock) SyncCombatClock();
+        if (listening && !parryFeedback && !ZoomActive && Time.unscaledTime >= impactUntil) EndParryView();
+        if (!ReferenceEquals(pendingVictim, null))
+        {
+            TickExecutionIntro();
+            return;
+        }
+        if (!ReferenceEquals(flurryLife, null)) { TickFlurry(); return; }
         if (UpdateBrake()) return;
         if (Time.timeScale <= 0 || motor == null || motor.HitLocked || motion != Motion.None ||
             playerInput == null || !playerInput.inputIsActive)
@@ -266,6 +319,8 @@ public sealed partial class SwordAttack
             }
         }
         if (selected != previous) CancelBowCharge();
+        if (parryFeedback && ParryAge < ReboundEnd) return;
+        if (UpdateExecution()) return;
         if (selected == Weapon.Bow)
         {
             UpdateBow();
@@ -275,6 +330,7 @@ public sealed partial class SwordAttack
             Mouse.current.rightButton.wasPressedThisFrame && Time.time >= swordWaveReadyAt &&
             swordWaveRoutine == null)
         {
+            CommitFollowup();
             swordWaveReadyAt = Time.time + swordWaveChargeTime;
             swordWaveRoutine = StartCoroutine(FlySwordWave());
         }
@@ -361,9 +417,11 @@ public sealed partial class SwordAttack
     private void BeginRewardAttack(bool dash)
     {
         if (selected == Weapon.Spear && Time.time < spearReady) return;
+        CommitFollowup();
         direction = facing;
         hitThisSwing.Clear();
         bool hammer = selected == Weapon.Hammer;
+        if (hammer && traceSlam) TraceSlam($"Input grounded={motor.isOnGround} cooldown={Mathf.Max(0f, slamReadyAt - Time.time):F2}");
         nextAttackTime = Time.time + (dash ? .95f : hammer ? .72f : .4f);
         if (dash)
         {
@@ -382,6 +440,7 @@ public sealed partial class SwordAttack
         }
         else if (hammer && !motor.isOnGround && Time.time >= slamReadyAt)
         {
+            TraceSlam("Started");
             motion = Motion.Slam;
             slamDownwardSpeed = Mathf.Max(0f, -GetComponent<Rigidbody2D>().linearVelocity.y);
             IgnoreSlamEnemyCollisions();
@@ -396,6 +455,22 @@ public sealed partial class SwordAttack
     // Called instead of ordinary horizontal movement during a committed attack.
     public bool TickWeaponMotion(Rigidbody2D body)
     {
+        if (pendingVictim || cutPending)
+        {
+            body.linearVelocity = Vector2.zero;
+            if (pendingVictim && selected == Weapon.Spear) ApproachSpearTarget(body);
+            return true;
+        }
+        if (flurryLife)
+        {
+            body.linearVelocity = new Vector2(0f, body.linearVelocity.y);
+            return true;
+        }
+        if (recoilBody && Time.time < recoilUntil)
+        {
+            body.linearVelocity = recoilVelocity;
+            return true;
+        }
         if (motion == Motion.None) return false;
         if (Braking)
         {
@@ -456,6 +531,7 @@ public sealed partial class SwordAttack
                     if (!BeginBrake(true, collision.GetContact(i).point, collision.GetContact(i).normal)) CancelWeaponMotion();
                     return;
                 }
+        if (traceSlam && motion == Motion.Slam) TraceSlam($"Contact {collision.collider.name} ({collision.collider.tag})");
         TrySlam(collision);
     }
 
@@ -465,6 +541,7 @@ public sealed partial class SwordAttack
         for (int i = 0; i < collision.contactCount; i++)
         {
             if (collision.GetContact(i).normal.y < .65f) continue;
+            TraceSlam("Landed");
             landedAt = Time.fixedTime;
             slamReadyAt = Time.time + slamCooldown;
             motion = Motion.None;
@@ -507,6 +584,14 @@ public sealed partial class SwordAttack
 
     public void CancelWeaponMotion()
     {
+        if (motion == Motion.Slam) TraceSlam("Cancelled by weapon reset");
+        CancelExecutionIntro();
+        CancelFlurry();
+        HideExecutionBurst();
+        executionCandidates.Clear();
+        executionTarget = null;
+        if (recoilBody && Time.time < recoilUntil && motor && !motor.HitLocked) recoilBody.linearVelocity = Vector2.zero;
+        recoilBody = null;
         if (Braking) LeaveBrake();
         ResetLaunch();
         CancelBowCharge();
@@ -628,8 +713,11 @@ public sealed partial class SwordAttack
         return line;
     }
 
-    private void ShowWeapon(float duration, bool landing)
+    private Vector2 thrustVisualAxis;
+
+    private void ShowWeapon(float duration, bool landing, Vector2 thrustAxis = default)
     {
+        thrustVisualAxis = thrustAxis.normalized;
         if (slashLine == null) return;
         if (shaft == null)
         {
@@ -675,6 +763,14 @@ public sealed partial class SwordAttack
         }
         float angle = !hammer ? 0 : motion == Motion.Slam ? -1.15f : Mathf.Lerp(1.3f, -.7f, Mathf.Sqrt(t));
         Vector3 axis = new Vector3(direction * Mathf.Cos(angle), Mathf.Sin(angle));
+        if (visualWeapon == Weapon.Spear && flurryTarget)
+        {
+            Vector2 delta = flurryTarget.FormationBody.center - pivot;
+            if (delta.sqrMagnitude > .0001f) thrustVisualAxis = delta.normalized;
+            if (flurryEffect && thrustVisualAxis.sqrMagnitude > 0f)
+                flurryEffect.transform.rotation = Quaternion.Euler(0f, 0f, SwordAngle(thrustVisualAxis));
+        }
+        if (!hammer && thrustVisualAxis.sqrMagnitude > 0f) axis = thrustVisualAxis;
         if (motion == Motion.Dash) axis = DashAxis;
         if (Braking) axis = brakeAim;
         Vector3 side = new Vector3(-axis.y, axis.x);
@@ -861,6 +957,7 @@ public sealed partial class SwordAttack
     private void OnGUI()
     {
         if (Time.timeScale <= 0 || Event.current.type != EventType.Repaint) return;
+
         if (slotIcons == null) slotIcons = new Texture2D[4];
         if (slotText == null)
         {

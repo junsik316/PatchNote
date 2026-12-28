@@ -134,6 +134,11 @@ public sealed partial class SwordAttack : MonoBehaviour
 
     private void HandleAttack(InputAction.CallbackContext context)
     {
+        UnlockParryFollowup();
+        if (parryFeedback && ParryAge < ReboundEnd) return;
+        if (traceSlam && context.performed && selected == Weapon.Hammer)
+            TraceSlam($"Attack input motion={motion} hitLocked={motor && motor.HitLocked} attackDelay={Mathf.Max(0f, nextAttackTime - Time.time):F2}");
+        if (pendingVictim || cutPending || flurryLife) return;
         if (wheelPending || wheelOpen || WheelPressed() || !context.performed || !isActiveAndEnabled ||
             Time.timeScale <= 0f || Time.time < nextAttackTime)
             return;
@@ -145,6 +150,7 @@ public sealed partial class SwordAttack : MonoBehaviour
             BeginRewardAttack(false);
             return;
         }
+        CommitFollowup();
         nextAttackTime = Time.time + attackCooldown;
         Swing();
     }

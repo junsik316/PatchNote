@@ -13,7 +13,7 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
     [Serializable] sealed class Definition
     {
         public int[] counts;
-        public int idleWidth,idleHeight,footY;
+        public int idleWidth,idleHeight,footY,contact;
         public float pivotX;
         public bool facesLeft;
     }
@@ -23,6 +23,45 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
         public Sprite[][] clips;
     }
     static readonly Dictionary<string,Skin> skins=new Dictionary<string,Skin>();
+    static readonly Dictionary<string,string[]> replacements = new Dictionary<string,string[]>
+    {
+        { "Chaser", new[]{ "Soldier", "Orc" } },
+        { "Skirmisher", new[]{ "BloodMonsterA", "DemonA" } },
+        { "Armored", new[]{ "ArmoredAxeman", "Minotaur", "Orc" } },
+        { "Guardian", new[]{ "KnightTemplar", "BlackKnightA", "SoldierGuard", "Soldier" } },
+        { "Charger", new[]{ "Lancer", "Hellhound", "DemonA" } }
+    };
+
+    static Skin LocalSkin(string role)
+    {
+        if(!replacements.TryGetValue(role,out var options)) return null;
+        string key="ZerieLocal/"+role;
+        if(skins.TryGetValue(key,out var cached)) return cached;
+        foreach(string name in options)
+        {
+            string path="ZerieLocal/"+name;
+            var json=Resources.Load<TextAsset>(path+"Clips");
+            if(!json) continue;
+            var tex=Resources.Load<Texture2D>(path);
+            var d=JsonUtility.FromJson<Definition>(json.text);
+            if(!tex || tex.height!=500 || d?.counts==null || d.counts.Length!=5 ||
+               d.idleWidth<=0 || d.idleHeight<=0 ||
+               Array.Exists(d.counts,n=>n<1 || n>tex.width/100)) continue;
+            var skin=new Skin{definition=d,clips=new Sprite[6][]};
+            var pivot=new Vector2(d.pivotX/100f,1f-d.footY/100f);
+            for(int row=0;row<5;row++)
+            {
+                skin.clips[row]=new Sprite[d.counts[row]];
+                for(int i=0;i<d.counts[row];i++)
+                    skin.clips[row][i]=Sprite.Create(tex,new Rect(i*100,(4-row)*100,100,100),
+                        pivot,PixelsPerUnit,0,SpriteMeshType.FullRect);
+            }
+            skin.clips[Skill]=skin.clips[Attack];
+            return skins[key]=skin;
+        }
+        return skins[key]=null;
+    }
+
     static Skin Load(string name)
     {
         if(skins.TryGetValue(name,out var cached)) return cached;
@@ -79,7 +118,7 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
         string role=enemy.v141!=null?enemy.v141.role:enemy.Archetype.ToString();
         string name=SkinFor(role);
         if(name==null) return;
-        var skin=Load(name);
+        var skin=LocalSkin(role) ?? Load(name);
         var original=enemy.GetComponent<SpriteRenderer>();
         if(skin==null || !original) return;
         var visual=enemy.gameObject.AddComponent<PatchnoteEnemyVisual>();
@@ -95,12 +134,15 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
     float previousHealth,hitUntil,strikeUntil,strikeStart,poseStart,lastEnd;
     int currentClip=-1,lastWarning=-1;
     bool lastWindup,lastParried,dead;
+    float flashUntil;
+    uint seenInterruption;
     int attackClip=Attack;
 
     void Initialize(EnemyController enemy,SpriteRenderer original,Skin definition,string roleName)
     {
         unit=enemy;life=GetComponent<EnemyLife>();skin=definition;role=roleName;
-        tint=RoleColor(role);
+        seenInterruption=unit.ArtInterruption;
+        tint=role=="Guardian" && definition.definition.contact>0 ? new Color(.68f,.9f,1f) : RoleColor(role);
         previousHealth=life?life.CurrentHealth:0;
         var go=new GameObject("Animated Enemy Art");
         go.transform.SetParent(transform,false);
@@ -147,7 +189,27 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
         currentClip=clip;
         Pose(clip,Mathf.FloorToInt(Mathf.Clamp01(t)*skin.clips[clip].Length));
     }
+    int StrikeFrame(int clip)
+    {
+        int last=skin.clips[clip].Length-1;
+        return skin.definition.contact>0 ? Mathf.Min(last,skin.definition.contact) : Mathf.RoundToInt(last*.35f);
+    }
     bool Support=>role=="Ranged" || role=="Healer" || role=="Barrier" || role=="Summoner";
+    void PoseParry()
+    {
+        float age=unit.ParryPoseAge;
+        if(age<SwordAttack.DecisionEnd)
+        {
+            // Show the actual attack arc before the spark, then recoil from that pose.
+            int contact=StrikeFrame(Attack);
+            float reverse=Mathf.InverseLerp(SwordAttack.ClashEnd,SwordAttack.ReboundEnd,age);
+            currentClip=Attack;
+            Pose(Attack,Mathf.RoundToInt(Mathf.Lerp(contact,0,reverse)));
+            return;
+        }
+        OneShot(Hurt,Mathf.InverseLerp(SwordAttack.DecisionEnd,SwordAttack.ParryEnd,age));
+    }
+
     void LateUpdate()
     {
         if(dead || !unit || !art) return;
@@ -161,29 +223,39 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
         bool windup=unit.V141Engaged || unit.IsAttackWindup;
         bool stunned=unit.IsPoiseStunned || unit.CurrentState==EnemyController.EnemyState.Stunned ||
             unit.CurrentState==EnemyController.EnemyState.Stagger;
-        if(damaged || (parried && !lastParried)) hitUntil=now+.27f;
+        // A hit on an armoured windup should not visually cancel a live attack.
+        bool interrupted=seenInterruption!=unit.ArtInterruption;
+        seenInterruption=unit.ArtInterruption;
+        bool attacking=windup || warning>=0 || now<strikeUntil || lastWindup || lastWarning>=0;
+        if(damaged) flashUntil=now+.085f;
+        if(interrupted || (parried && !lastParried) || (damaged && !attacking))
+        {
+            hitUntil=now+.27f;
+            strikeUntil=0;
+        }
+        else if(windup || warning>=0) hitUntil=0f;
         if(warning>=0) lastEnd=now+unit.ArtWarningRemaining;
         if((lastWarning>=0 && lastWarning<3 && (warning==3 || warning<0 && now>=lastEnd-.035f)) ||
            (lastWarning<0 && lastWindup && !windup))
         {
-            if(!stunned && !damaged && !lastParried && !parried)
+            if(!stunned && !interrupted && !lastParried && !parried && now>=hitUntil)
             {
                 strikeStart=now;strikeUntil=now+.30f;
             }
         }
         lastWarning=warning;lastWindup=windup;lastParried=parried;
-        art.color=tint;
+        art.color=now<flashUntil ? Color.Lerp(tint,new Color(1,.5f,.4f),.55f) : tint;
         if(stunned || parried || now<hitUntil)
         {
-            if(parried) OneShot(Hurt,1-(hitUntil-now)/.27f);
-            else if(stunned) Loop(Hurt,5);
+            if(parried) PoseParry();
+            else if(stunned && now>=hitUntil) Pose(Hurt,skin.clips[Hurt].Length-1);
             else OneShot(Hurt,1-(hitUntil-now)/.27f);
-            art.color=parried?new Color(.60f,1,1):Color.Lerp(tint,new Color(1,.62f,.62f),.45f);
+            art.color=parried?(unit.ParryPoseAge<SwordAttack.ContactLead ? Color.white : new Color(.60f,1,1)):Color.Lerp(tint,new Color(1,.62f,.62f),.45f);
             strikeUntil=0;
         }
         else if(now<strikeUntil)
         {
-            int start=Mathf.RoundToInt((skin.clips[attackClip].Length-1)*.35f);
+            int start=StrikeFrame(attackClip);
             Pose(attackClip,Mathf.RoundToInt(Mathf.Lerp(start,skin.clips[attackClip].Length-1,
                 Mathf.Clamp01((now-strikeStart)/.30f))));
         }
@@ -192,7 +264,9 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
             attackClip=Attack;
             // Hold the actual anticipation pose during the authoritative
             // yellow/green warning. The green window is not extended.
-            int frame=Mathf.RoundToInt((skin.clips[Attack].Length-1)*(warning==2?.35f:.15f));
+            int frame=skin.definition.contact>0
+                ? Mathf.Max(0,StrikeFrame(Attack)-(3-warning))
+                : Mathf.RoundToInt((skin.clips[Attack].Length-1)*(warning==2?.35f:.15f));
             Pose(Attack,frame);
             currentClip=Attack;
             if(warning==1) art.color=Color.Lerp(tint,new Color(1,.83f,.40f),.45f);
@@ -203,7 +277,7 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
             attackClip=Support?Skill:Attack;
             // Lasers and other non-parryable attacks never get green.
             if(currentClip!=attackClip){currentClip=attackClip;poseStart=now;}
-            Pose(attackClip,Mathf.Min(Mathf.RoundToInt((skin.clips[attackClip].Length-1)*.45f),
+            Pose(attackClip,Mathf.Min(skin.definition.contact>0 ? StrikeFrame(attackClip)-1 : Mathf.RoundToInt((skin.clips[attackClip].Length-1)*.45f),
                 Mathf.FloorToInt((now-poseStart)*10)));
         }
         else if(unit.v141!=null && (unit.v141.state=="Special" || unit.v141.state=="Support"))

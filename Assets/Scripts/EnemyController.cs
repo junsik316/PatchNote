@@ -274,17 +274,24 @@ public class EnemyController : MonoBehaviour
             remaining <= warning + parry ? 1 : 0;
     private int CurrentWarningPhase => WarningPhase(warningEnd-Time.time,warningSeconds,parrySeconds);
     // Read-only presentation signals; parry timing and hit validation stay here.
+    public uint ArtInterruption { get; private set; }
     public int ArtWarningPhase => ParryAttackActive ? CurrentWarningPhase : -1;
     private float recoilUntil;
     private float recoilSide;
     public bool ArtParried => Time.time < recoilUntil;
+    private SwordAttack parrySource;
+    private uint parrySequence;
+    internal float ParryPoseAge => parrySource && parrySource.ParrySequence == parrySequence
+        ? parrySource.ParryAge : SwordAttack.ParryEnd;
+
     internal float ParryLean
     {
         get
         {
-            float t = .35f - (recoilUntil - Time.time);
-            return -recoilSide * 25f * Mathf.SmoothStep(0, 1, t / .04f)
-                * (1f - Mathf.SmoothStep(0, 1, (t - .1f) / .25f));
+            float t = ParryPoseAge;
+            return -recoilSide * 25f *
+                Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(SwordAttack.ClashEnd, SwordAttack.ReboundEnd, t)) *
+                (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(SwordAttack.DecisionEnd, SwordAttack.ParryEnd, t)));
         }
     }
     public float ArtWarningRemaining => ParryAttackActive ? Mathf.Max(0,warningEnd-Time.time) : 0;
@@ -535,6 +542,7 @@ public class EnemyController : MonoBehaviour
         accumulatedPoiseDamage = 0f;
         poiseRecoveryAt = 0f;
         recoilUntil = 0f;
+        parrySource = null;
         staggerUntil = 0f;
         pendingPoiseStun = false;
         poiseStunUntil = 0f;
@@ -549,6 +557,12 @@ public class EnemyController : MonoBehaviour
     public void ReceiveKnockback(float horizontalDirection,
         float horizontalSpeed, float upwardSpeed, float staggerDuration,
         float poiseImpact = 1f) => ApplyImpact(horizontalDirection, horizontalSpeed, upwardSpeed, staggerDuration, poiseImpact, false);
+
+    internal void HoldForFlurry(float duration)
+    {
+        if (IsPoiseStunned)
+            poiseStunUntil = Mathf.Max(poiseStunUntil, Time.time + duration);
+    }
 
     public void ReceiveSpearImpulse(Vector2 impulse)
     {
@@ -608,6 +622,7 @@ public class EnemyController : MonoBehaviour
                 opposingMomentum) * strength,
             Mathf.Max(0f, upwardSpeed) * liftMultiplier * strength
         );
+        if (active || poiseBroken || pressureInterrupted || parryRecoil) ArtInterruption++;
         CancelPressure();
         CloseParryWarning();
         CancelAttack();
