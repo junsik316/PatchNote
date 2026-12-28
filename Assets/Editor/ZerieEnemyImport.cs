@@ -21,7 +21,7 @@ internal static class ZerieEnemyImport
     [Serializable] sealed class Layout
     {
         public int[] counts;
-        public int idleWidth, idleHeight, footY;
+        public int idleWidth, idleHeight, footY, contact;
         public float pivotX;
         public bool facesLeft = false;
     }
@@ -31,11 +31,25 @@ internal static class ZerieEnemyImport
     {
         string path = EditorUtility.OpenFilePanel("Tiny RPG Character Asset Pack 01 / 02", "", "zip");
         if (string.IsNullOrEmpty(path)) return;
+        int imported = ImportPack(path);
+        string sibling = Path.GetFileName(path).Contains("Pack 02")
+            ? "Tiny RPG Character Asset Pack 01 v2.0 -Free Soldier&Orc.zip"
+            : "Tiny RPG Character Asset Pack 02 v1.01-Free Demon_A&Blood Monster_A.zip";
+        string other = Path.Combine(Path.GetDirectoryName(path), sibling);
+        if (File.Exists(other) && !string.Equals(path, other, StringComparison.OrdinalIgnoreCase))
+            imported += ImportPack(other);
+        EditorUtility.DisplayDialog("PatchNote", "Imported " + imported +
+            " characters. Restart Play Mode. Check the Console for skipped sheets.", "OK");
+    }
+
+    static int ImportPack(string path)
+    {
         int imported = 0;
         using (var zip = ZipFile.OpenRead(path))
         {
             var files = zip.Entries.Where(e => e.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
                 && !e.FullName.Contains("__MACOSX") && !e.Name.StartsWith("._"))
+                .Where(e => !e.FullName.ToLowerInvariant().Contains("with shadows/"))
                 .OrderBy(e => Natural(e.FullName)).ToList();
             foreach (var name in Characters)
             {
@@ -48,16 +62,29 @@ internal static class ZerieEnemyImport
                     {
                         var matches = group.Where(e => ActionOf(e.FullName) == Actions[i]).ToList();
                         if (matches.Count == 0) throw new InvalidDataException("Missing " + Actions[i]);
+                        if (Actions[i] == "attack")
+                        {
+                            string take = name == "BloodMonsterA" || name == "Orc" ? "attack02" : "attack01";
+                            matches = matches.OrderByDescending(e => Clean(e.Name).Contains(take)).ToList();
+                        }
                         rows[i] = ReadAnimation(matches);
                     }
                     Write(name, rows);
                     imported++;
+                    if (name == "Soldier")
+                    {
+                        var guard = group.Where(e => Clean(e.Name).Contains("attack02")).ToList();
+                        if (guard.Count > 0)
+                        {
+                            rows[2] = ReadAnimation(guard);
+                            Write("SoldierGuard", rows);
+                        }
+                    }
                 }
                 catch (Exception ex) { Debug.LogWarning("Zerie " + name + " skipped: " + ex.Message); }
             }
         }
-        EditorUtility.DisplayDialog("PatchNote", "Imported " + imported +
-            " characters. Import the other ZIP separately, then restart Play Mode. Check the Console for skipped sheets.", "OK");
+        return imported;
     }
 
     static string Natural(string path) => Regex.Replace(path.ToLowerInvariant(), @"\d+", m => m.Value.PadLeft(6, '0'));
@@ -145,7 +172,8 @@ internal static class ZerieEnemyImport
         }
         if (right < left) throw new InvalidDataException("Empty idle silhouette");
         var layout = new Layout { counts=rows.Select(r=>r.Count).ToArray(), idleWidth=right-left+1,
-            idleHeight=top-bottom+1, footY=Cell-bottom, pivotX=(left+right+1)*.5f };
+            idleHeight=top-bottom+1, footY=Cell-bottom,
+            contact=name=="BloodMonsterA" ? 5 : name=="DemonA" ? 4 : 3, pivotX=(left+right+1)*.5f };
         Directory.CreateDirectory(Root);
         string file = Root + "/" + name;
         var atlas = new Texture2D(width, 5*Cell, TextureFormat.RGBA32, false);
