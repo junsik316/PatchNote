@@ -124,6 +124,7 @@ public class EnemyController : MonoBehaviour
             remaining <= warning + parry ? 1 : 0;
     private int CurrentWarningPhase => WarningPhase(warningEnd-Time.time,warningSeconds,parrySeconds);
     // Read-only presentation signals; parry timing and hit validation stay here.
+    public uint ArtInterruption { get; private set; }
     public int ArtWarningPhase => ParryAttackActive ? CurrentWarningPhase : -1;
     private float recoilUntil;
     private float recoilSide;
@@ -463,6 +464,7 @@ public class EnemyController : MonoBehaviour
                 opposingMomentum) * strength,
             Mathf.Max(0f, upwardSpeed) * liftMultiplier * strength
         );
+        if (active || poiseBroken || pressureInterrupted || parryRecoil) ArtInterruption++;
         CancelPressure();
         CloseParryWarning();
         CancelAttack();
