@@ -706,8 +706,11 @@ public sealed partial class SwordAttack
         return line;
     }
 
-    private void ShowWeapon(float duration, bool landing)
+    private Vector2 thrustVisualAxis;
+
+    private void ShowWeapon(float duration, bool landing, Vector2 thrustAxis = default)
     {
+        thrustVisualAxis = thrustAxis.normalized;
         if (slashLine == null) return;
         if (shaft == null)
         {
@@ -753,6 +756,14 @@ public sealed partial class SwordAttack
         }
         float angle = !hammer ? 0 : motion == Motion.Slam ? -1.15f : Mathf.Lerp(1.3f, -.7f, Mathf.Sqrt(t));
         Vector3 axis = new Vector3(direction * Mathf.Cos(angle), Mathf.Sin(angle));
+        if (visualWeapon == Weapon.Spear && flurryTarget)
+        {
+            Vector2 delta = flurryTarget.FormationBody.center - pivot;
+            if (delta.sqrMagnitude > .0001f) thrustVisualAxis = delta.normalized;
+            if (flurryEffect && thrustVisualAxis.sqrMagnitude > 0f)
+                flurryEffect.transform.rotation = Quaternion.Euler(0f, 0f, SwordAngle(thrustVisualAxis));
+        }
+        if (!hammer && thrustVisualAxis.sqrMagnitude > 0f) axis = thrustVisualAxis;
         if (motion == Motion.Dash) axis = DashAxis;
         if (Braking) axis = brakeAim;
         Vector3 side = new Vector3(-axis.y, axis.x);

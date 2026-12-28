@@ -311,7 +311,7 @@ public sealed partial class SwordAttack
         {
             flurryCount++;
             PulseFlurry(center, direction);
-            ShowWeapon(.065f, false);
+            ShowWeapon(.065f, false, center - origin);
             if (flurryCount == FlurryHits)
                 PatchVfx.Play("Charge", center, seconds: .08f, order: 18, scale: 1.5f);
             // Stunned damage multiplies by 1.3. Reserve the kill for the launch.
@@ -322,8 +322,11 @@ public sealed partial class SwordAttack
         var target = flurryTarget;
         var life = flurryLife;
         CancelFlurry();
-        ShowWeapon(.18f, false);
-        PlayExecutionBurst(Weapon.Spear, origin, center, (center - origin).normalized);
+        // Preserve the final contact angle after CancelFlurry releases the victim.
+        Vector2 finalAxis = (center - origin).normalized;
+        if (finalAxis.sqrMagnitude < .001f) finalAxis = Vector2.right * direction;
+        ShowWeapon(.18f, false, finalAxis);
+        PlayExecutionBurst(Weapon.Spear, origin, center, finalAxis);
         PatchVfx.Play("CritHit", center, order: 17, scale: 4f);
         float power = CardManager.Instance != null
             ? CardManager.Instance.GetModifiedStatValue(EffectTarget.Player, StatType.AttackPower, baseAttackPower)
