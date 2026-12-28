@@ -105,19 +105,169 @@ public class EnemyController : MonoBehaviour
     [SerializeField, Min(.01f)] private float parrySeconds = .2f;
     [SerializeField, Range(.1f, 1f)] private float attackStartFraction = .75f;
     public float AttackStartFraction => Mathf.Clamp(attackStartFraction, .1f, 1f);
+    [Header("Enemy slash")]
+    [SerializeField, Range(.8f, 1f)] private float slashStop = .92f;
+    [SerializeField, Min(0f)] private float slashHold = .10f;
+    [SerializeField, Min(.01f)] private float slashFade = .14f;
+    private SlashView slash;
+
+    // The hit is resolved immediately. Freeze the arc in world space so recoil
+    // cannot drag the contact point away from the player's blade.
+    private void CatchSlash(Vector3 contact)
+    {
+        if (pressurePending) return; // Pressure has its own straight telegraph.
+        slash ??= new SlashView(transform);
+        slash.Begin(FormationBody.center, contact, Archetype, slashStop);
+        slash.Catch(Time.unscaledTime, slashStop);
+    }
+
+    private void TickSlash()
+    {
+        float lead = Mathf.Min(.10f, warningSeconds);
+        float duration = Mathf.Max(.01f, parrySeconds + lead);
+        if (!pressurePending && ParryAttackActive && player &&
+            ArtWarningRemaining > 0f && ArtWarningRemaining <= duration)
+        {
+            slash ??= new SlashView(transform);
+            Vector3 target = player.TryGetComponent<Collider2D>(out var body)
+                ? body.bounds.center : player.position;
+            Vector3 center = FormationBody.center;
+            Vector3 offset = Vector3.ClampMagnitude((target - center) * .5f, Mathf.Max(.6f, attackRange));
+            slash.Begin(center, center + offset, Archetype, slashStop);
+            float t = 1f - ArtWarningRemaining / duration;
+            slash.Draw(Mathf.Lerp(.03f, slashStop, t), 1f, 0f);
+        }
+        else if (formationStopped) slash?.Clear();
+        else slash?.Tick(Time.unscaledTime, slashHold, slashFade);
+    }
+
+    private sealed class SlashView
+    {
+        // The opposing arcs meet at the impact point. A thin bright edge
+        // keeps the silhouette readable over other enemies.
+        private readonly LineRenderer red, edge, counter;
+        private Vector3 pivot, axis, up;
+        private float radius, sweep, stop, width;
+        private bool tracking, caught;
+        private float released;
+        private static readonly AnimationCurve Taper = new AnimationCurve(
+            new Keyframe(0, .01f), new Keyframe(.64f, 1f), new Keyframe(1, .08f));
+
+        public SlashView(Transform parent)
+        {
+            red = Strip(parent, "Enemy slash", 15);
+            edge = Strip(parent, "Slash edge", 16);
+            counter = Strip(parent, "Parry cut", 19);
+        }
+
+        private static LineRenderer Strip(Transform parent, string label, int order)
+        {
+            var go = new GameObject(label);
+            go.transform.SetParent(parent, false);
+            var line = go.AddComponent<LineRenderer>();
+            line.enabled = false;
+            line.sharedMaterial = V144Rock.VisualMaterial;
+            line.useWorldSpace = true;
+            line.sortingOrder = order;
+            line.widthCurve = Taper;
+            line.positionCount = 25;
+            return line;
+        }
+
+        public void Begin(Vector3 center, Vector3 contact, EnemyArchetype type, float fraction)
+        {
+            axis = contact - center;
+            axis.z = 0;
+            axis = axis.sqrMagnitude < .0001f ? Vector3.right : axis.normalized;
+            up = new Vector3(-axis.y, axis.x, 0) * Mathf.Sign(axis.x);
+            bool heavy = type == EnemyArchetype.Armored;
+            radius = Mathf.Clamp(Vector3.Distance(center, contact), heavy ? 1.2f : .85f, 2.3f);
+            pivot = contact - axis * radius;
+            sweep = heavy ? 2.55f : 2.05f;
+            width = heavy ? .38f : .24f;
+            stop = fraction;
+            tracking = true;
+            caught = counter.enabled = false;
+        }
+
+        public void Catch(float now, float fraction)
+        {
+            tracking = false;
+            caught = true;
+            released = now;
+            Draw(fraction, 1f, 0f);
+        }
+
+        public void Finish(bool landed)
+        {
+            if (!tracking) return;
+            tracking = false;
+            if (!landed) { Clear(); return; }
+            released = Time.unscaledTime;
+            Draw(1f, 1f, 0f);
+        }
+
+        public void Tick(float now, float hold, float fade)
+        {
+            if (tracking) Finish(true);
+            if (!red.enabled) return;
+            float age = now - released;
+            float t = Mathf.Clamp01((age - (caught ? hold : 0f)) / Mathf.Max(.01f, fade));
+            if (t >= 1f) { Clear(); return; }
+            Draw(caught ? stop : 1f, 1f - t, caught ? t : 0f);
+        }
+
+        public void Clear()
+        {
+            tracking = caught = red.enabled = edge.enabled = counter.enabled = false;
+        }
+
+        public void Draw(float progress, float alpha, float retreat)
+        {
+            red.enabled = edge.enabled = true;
+            red.widthMultiplier = width * alpha;
+            edge.widthMultiplier = .046f * alpha;
+            red.startColor = new Color(1f, .02f, .08f, .12f * alpha);
+            red.endColor = new Color(1f, .09f, .12f, .95f * alpha);
+            edge.startColor = new Color(1f, .14f, .12f, .25f * alpha);
+            edge.endColor = new Color(1f, .85f, .65f, alpha);
+            counter.enabled = caught;
+            counter.widthMultiplier = .115f * alpha;
+            counter.startColor = new Color(.4f, .9f, 1f, .15f * alpha);
+            counter.endColor = new Color(1f, 1f, 1f, alpha);
+            for (int i = 0; i <= 24; i++)
+            {
+                float u = i / 24f;
+                float angle = (stop - progress * u) * sweep + retreat * .8f;
+                Vector3 dir = axis * Mathf.Cos(angle) + up * Mathf.Sin(angle);
+                red.SetPosition(i, pivot + dir * radius);
+                edge.SetPosition(i, pivot + dir * (radius + width * alpha * Taper.Evaluate(u) * .45f));
+                if (!caught) continue;
+                float cut = (1f - u) * 1.25f - retreat * u;
+                counter.SetPosition(i, pivot + radius * (axis * (1f + .52f * cut) - up * Mathf.Sin(cut)));
+            }
+        }
+    }
+
     private float warningEnd = float.NegativeInfinity;
     private bool parryActive, parried;
     public int ParryAttackId { get; private set; }
     public bool ParryAttackActive => parryActive && isActiveAndEnabled && !formationStopped;
     protected float StartParryWarning(float preparation)
     {
+        slash?.Clear();
         unchecked { ParryAttackId++; }
         parryActive = true;
         parried = false;
         warningEnd = Time.time + Mathf.Max(preparation, warningSeconds + parrySeconds);
         return warningEnd;
     }
-    protected void CloseParryWarning() { parryActive = false; parried = false; }
+    protected void CloseParryWarning()
+    {
+        slash?.Finish(CurrentWarningPhase == 3);
+        parryActive = false;
+        parried = false;
+    }
     // 0 = preparation, 1 = yellow, 2 = green, 3 = strike/flight.
     public static int WarningPhase(float remaining, float warning, float parry)
         => remaining <= 0f ? 3 : remaining <= parry ? 2 :
@@ -161,13 +311,10 @@ public class EnemyController : MonoBehaviour
         Vector3 contact = (FormationBody.center + origin) * .5f;
         recoilSide = Mathf.Sign(FormationBody.center.x - origin.x);
         recoilUntil = Time.time + .35f;
-        parrySource = attacker.GetComponent<SwordAttack>();
-        if (parrySource)
-        {
-            parrySource.PlayParryFeedback(origin, contact, transform);
-            parrySequence = parrySource.ParrySequence;
-        }
-        else PatchVfx.Play("Parry", contact, null, 0f, false, .32f, 20, scale:3f, target:transform, unscaledTime:true);
+        CatchSlash(contact);
+        PatchVfx.Play("Parry", contact, null, 0f, false, .32f, 20, scale:3f, target: transform, unscaledTime:true);
+        if (attacker.TryGetComponent<SwordAttack>(out var weapon))
+            weapon.PlayParryFeedback(origin, contact);
         // Cancel before damage callbacks. Preserve the windup multiplier for this single impact.
         if (pressurePending && v141 != null && v141.freeAttack) v141.disrupted = true;
         if ((v141 != null && v141.Protected) || !rb || rb.bodyType != RigidbodyType2D.Dynamic)
@@ -595,6 +742,7 @@ public class EnemyController : MonoBehaviour
 
     protected virtual void OnDisable()
     {
+        slash?.Clear();
         StopSkid();
         launchedByHit = wasOffFloor = false;
         HitLean = HitSquash = 0f;
@@ -603,6 +751,7 @@ public class EnemyController : MonoBehaviour
     private void LateUpdate()
     {
         if (Time.timeScale <= 0f) return;
+        TickSlash();
         HitSquash = Mathf.MoveTowards(HitSquash, 0f, Time.deltaTime * 7f);
         float lean = 0f;
         if (launchedByHit && rb && !formationStopped)
