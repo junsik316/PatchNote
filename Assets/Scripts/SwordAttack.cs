@@ -223,7 +223,7 @@ public sealed partial class SwordAttack : MonoBehaviour
             }
         }
 
-        PlaySwordSwing(axis);
+        PresentAttack(() => PlaySwordSwing(axis));
     }
 
     private static float HitDistance(Collider2D c,Vector2 origin) => c ? ((Vector2)c.bounds.center-origin).sqrMagnitude : float.PositiveInfinity;

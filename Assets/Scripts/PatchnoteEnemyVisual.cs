@@ -200,11 +200,18 @@ public sealed class PatchnoteEnemyVisual : MonoBehaviour
         float age=unit.ParryPoseAge;
         if(age<SwordAttack.DecisionEnd)
         {
-            // Show the actual attack arc before the spark, then recoil from that pose.
+            // Continue the normal windup through contact and the next trail sprite.
             int contact=StrikeFrame(Attack);
-            float reverse=Mathf.InverseLerp(SwordAttack.ClashEnd,SwordAttack.ReboundEnd,age);
+            int arcEnd=Mathf.Min(contact+1,skin.clips[Attack].Length-1);
             currentClip=Attack;
-            Pose(Attack,Mathf.RoundToInt(Mathf.Lerp(contact,0,reverse)));
+            if(age<SwordAttack.ContactLead)
+            {
+                int step=Mathf.FloorToInt(age/(SwordAttack.ContactLead/3f) + .00001f);
+                Pose(Attack,Mathf.Min(arcEnd,contact-1+step));
+                return;
+            }
+            float reverse=Mathf.InverseLerp(SwordAttack.ClashEnd,SwordAttack.ReboundEnd,age);
+            Pose(Attack,Mathf.RoundToInt(Mathf.Lerp(arcEnd,0,reverse)));
             return;
         }
         OneShot(Hurt,Mathf.InverseLerp(SwordAttack.DecisionEnd,SwordAttack.ParryEnd,age));

@@ -118,7 +118,7 @@ public class EnemyController : MonoBehaviour
         if (pressurePending) return; // Pressure has its own straight telegraph.
         slash ??= new SlashView(transform);
         slash.Begin(FormationBody.center, contact, Archetype, slashStop);
-        slash.Catch(Time.unscaledTime, slashStop);
+        slash.Catch(slashStop);
     }
 
     private void TickSlash()
@@ -138,7 +138,7 @@ public class EnemyController : MonoBehaviour
             slash.Draw(Mathf.Lerp(.03f, slashStop, t), 1f, 0f);
         }
         else if (formationStopped) slash?.Clear();
-        else slash?.Tick(Time.unscaledTime, slashHold, slashFade);
+        else slash?.Tick(Time.unscaledTime, slashHold, slashFade, ParryPoseAge);
     }
 
     private sealed class SlashView
@@ -190,12 +190,11 @@ public class EnemyController : MonoBehaviour
             caught = counter.enabled = false;
         }
 
-        public void Catch(float now, float fraction)
+        public void Catch(float fraction)
         {
             tracking = false;
             caught = true;
-            released = now;
-            Draw(fraction, 1f, 0f);
+            Draw(fraction, 1f, 0f, false);
         }
 
         public void Finish(bool landed)
@@ -207,11 +206,12 @@ public class EnemyController : MonoBehaviour
             Draw(1f, 1f, 0f);
         }
 
-        public void Tick(float now, float hold, float fade)
+        public void Tick(float now, float hold, float fade, float poseAge)
         {
             if (tracking) Finish(true);
             if (!red.enabled) return;
-            float age = now - released;
+            float age = caught ? poseAge - SwordAttack.ContactLead : now - released;
+            if (caught && age < 0f) return;
             float t = Mathf.Clamp01((age - (caught ? hold : 0f)) / Mathf.Max(.01f, fade));
             if (t >= 1f) { Clear(); return; }
             Draw(caught ? stop : 1f, 1f - t, caught ? t : 0f);
@@ -222,7 +222,7 @@ public class EnemyController : MonoBehaviour
             tracking = caught = red.enabled = edge.enabled = counter.enabled = false;
         }
 
-        public void Draw(float progress, float alpha, float retreat)
+        public void Draw(float progress, float alpha, float retreat, bool showCounter = true)
         {
             red.enabled = edge.enabled = true;
             red.widthMultiplier = width * alpha;
@@ -231,7 +231,7 @@ public class EnemyController : MonoBehaviour
             red.endColor = new Color(1f, .09f, .12f, .95f * alpha);
             edge.startColor = new Color(1f, .14f, .12f, .25f * alpha);
             edge.endColor = new Color(1f, .85f, .65f, alpha);
-            counter.enabled = caught;
+            counter.enabled = caught && showCounter;
             counter.widthMultiplier = .115f * alpha;
             counter.startColor = new Color(.4f, .9f, 1f, .15f * alpha);
             counter.endColor = new Color(1f, 1f, 1f, alpha);
@@ -311,10 +311,15 @@ public class EnemyController : MonoBehaviour
         Vector3 contact = (FormationBody.center + origin) * .5f;
         recoilSide = Mathf.Sign(FormationBody.center.x - origin.x);
         recoilUntil = Time.time + .35f;
+        parrySource = attacker.GetComponent<SwordAttack>();
+        if (parrySource && parrySource.isActiveAndEnabled)
+        {
+            parrySource.PlayParryFeedback(origin, contact, transform);
+            parrySequence = parrySource.ParrySequence;
+        }
+        else
+            PatchVfx.Play("Parry", contact, null, 0f, false, .32f, 20, scale:3f, target: transform, unscaledTime:true);
         CatchSlash(contact);
-        PatchVfx.Play("Parry", contact, null, 0f, false, .32f, 20, scale:3f, target: transform, unscaledTime:true);
-        if (attacker.TryGetComponent<SwordAttack>(out var weapon))
-            weapon.PlayParryFeedback(origin, contact);
         // Cancel before damage callbacks. Preserve the windup multiplier for this single impact.
         if (pressurePending && v141 != null && v141.freeAttack) v141.disrupted = true;
         if ((v141 != null && v141.Protected) || !rb || rb.bodyType != RigidbodyType2D.Dynamic)

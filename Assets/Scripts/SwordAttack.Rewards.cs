@@ -88,9 +88,19 @@ public sealed partial class SwordAttack
     private float previousTimeScale, appliedTimeScale;
     private bool ownsClock, parryFeedback;
     private float parryStart;
-    internal const float ContactLead = .05f, ClashEnd = ContactLead + .08f, ReboundEnd = .25f, DecisionEnd = .70f, ParryEnd = 1f;
+    internal const float ContactLead = .12f, ClashEnd = ContactLead + .08f, ReboundEnd = ClashEnd + .12f, DecisionEnd = .70f, ParryEnd = 1f;
     internal uint ParrySequence { get; private set; }
-    internal float ParryAge => parryFeedback ? Mathf.Max(0f, Time.unscaledTime - parryStart) : ParryEnd;
+    private System.Action pendingCounter;
+    private int leadFrame;
+    private float leadAge;
+    internal float ParryAge => !parryFeedback ? ParryEnd :
+        clashPending ? leadAge : Mathf.Max(ContactLead, Time.unscaledTime - parryStart);
+
+    private void PresentAttack(System.Action play)
+    {
+        if (parryFeedback && clashPending) pendingCounter = play;
+        else play();
+    }
     private bool parryRecoveryCleared;
 
     private void UnlockParryFollowup()
@@ -119,12 +129,27 @@ public sealed partial class SwordAttack
             return;
         }
         float age = Time.unscaledTime - parryStart;
-        if (parryFeedback && clashPending && age >= ContactLead && age < ParryEnd)
+        if (parryFeedback && clashPending)
+        {
+            // At most one sprite step per rendered frame, even after a hitch.
+            if (leadFrame != Time.frameCount)
+            {
+                leadFrame = Time.frameCount;
+                leadAge = Mathf.Min(age, leadAge + ContactLead / 3f);
+                if (leadAge >= ContactLead - .000001f) leadAge = ContactLead;
+            }
+            age = leadAge;
+            parryStart = Time.unscaledTime - age;
+        }
+        if (parryFeedback && clashPending && age >= ContactLead)
         {
             clashPending = false;
             PatchVfx.Play("Parry", contactWorld, null, 0f, false, .32f, 20,
                 scale:3f, target: clashTarget, unscaledTime:true);
             clashTarget = null;
+            var play = pendingCounter;
+            pendingCounter = null;
+            play?.Invoke();
         }
         UnlockParryFollowup();
         if (parryFeedback && age >= ParryEnd)
@@ -447,9 +472,12 @@ public sealed partial class SwordAttack
         }
         else
             Strike(false);
-        if (!hammer) PatchVfx.Play(dash ? "Dash" : "Thrust", bodyCollider.bounds.center,
-            transform, direction < 0 ? 180f : 0f, target: transform);
-        ShowWeapon(dash ? .32f : hammer ? .29f : .2f, false);
+        PresentAttack(() =>
+        {
+            if (!hammer) PatchVfx.Play(dash ? "Dash" : "Thrust", bodyCollider.bounds.center,
+                transform, direction < 0 ? 180f : 0f, target: transform);
+            ShowWeapon(dash ? .32f : hammer ? .29f : .2f, false);
+        });
     }
 
     // Called instead of ordinary horizontal movement during a committed attack.

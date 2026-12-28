@@ -34,6 +34,9 @@ public sealed partial class SwordAttack
         startZoom = parryFeedback ? Envelope(age, startZoom, .15f) : 0f;
         startFocus = parryFeedback ? Envelope(age, startFocus, .05f) : 0f;
         clashTarget = target;
+        pendingCounter = null;
+        leadFrame = Time.frameCount;
+        leadAge = 0f;
         clashPending = true;
         contactWorld = contact;
         pivotWorld = Vector3.Lerp(origin, contact, .5f);
