@@ -38,6 +38,41 @@ public sealed partial class SwordAttack
         SyncCombatClock();
         if (!parryFeedback) return;
 
+        EnsureCombatView();
+    }
+
+    [Header("Execution impact")]
+    [SerializeField, Range(0f, .09f)] float executionStop = .05f;
+    [SerializeField, Range(0f, .025f)] float executionShake = .011f;
+    private float impactAt, impactUntil, stopUntil, impactStrength;
+    private Vector2 impactPoint, impactAxis;
+
+    private void BeginExecutionFocus(Weapon weapon, Vector2 center, Vector2 aim)
+    {
+        impactPoint = center;
+        impactAt = Time.unscaledTime;
+        impactUntil = impactAt + .16f;
+        stopUntil = impactAt + executionStop;
+        impactStrength = weapon == Weapon.Hammer ? 1.35f : 1f;
+        impactAxis = weapon == Weapon.Hammer ? Vector2.up :
+            weapon == Weapon.Bow ? -aim : weapon == Weapon.Spear ? Vector2.right * direction :
+            new Vector2(facing, .6f).normalized;
+        SyncCombatClock();
+        EnsureCombatView();
+    }
+
+    private void PulseFlurry(Vector2 center, float sign)
+    {
+        impactPoint = center;
+        impactAt = Time.unscaledTime;
+        impactUntil = impactAt + .055f;
+        impactStrength = .16f;
+        impactAxis = Vector2.right * sign;
+        EnsureCombatView();
+    }
+
+    private void EnsureCombatView()
+    {
         parryCamera = GetComponentInChildren<Camera>();
         if (!parryCamera || !parryCamera.isActiveAndEnabled) parryCamera = Camera.main;
         if (!parryMaterial)
@@ -69,7 +104,7 @@ public sealed partial class SwordAttack
     // Output viewport UV -> original world-camera UV. The same mapping drives cursor aim.
     Vector4 ViewMap(Camera cam, float age)
     {
-        float inv = 1f / Mathf.Lerp(1f, parryZoom, Envelope(age, startZoom, .15f));
+        float inv = !parryFeedback ? 1f : 1f / Mathf.Lerp(1f, parryZoom, Envelope(age, startZoom, .15f));
         Vector2 pivot = cam.WorldToViewportPoint(pivotWorld);
         pivot.x = Mathf.Clamp(pivot.x, .2f, .8f);
         pivot.y = Mathf.Clamp(pivot.y, .2f, .8f);
@@ -78,6 +113,14 @@ public sealed partial class SwordAttack
             Vector2.Perpendicular(kickDirection) * (.32f * Mathf.Sin(age * 214f));
         Vector2 offset = pivot * (1f - inv) + Vector2.Scale(Vector2.ClampMagnitude(wave, 1f),
             new Vector2(1f / cam.aspect, 1f)) * (parryShake * fade);
+        if (!parryFeedback) offset = Vector2.zero;
+        if (Time.unscaledTime < impactUntil)
+        {
+            float elapsed = Time.unscaledTime - impactAt;
+            float decay = 1f - Mathf.Clamp01(elapsed / (impactUntil - impactAt));
+            offset += Vector2.Scale(impactAxis, new Vector2(1f / cam.aspect, 1f)) *
+                (executionShake * impactStrength * Mathf.Cos(elapsed * 135f) * decay * decay);
+        }
         return new Vector4(inv, offset.x, offset.y, cam.aspect);
     }
 
@@ -92,13 +135,16 @@ public sealed partial class SwordAttack
 
     void RenderParry(ScriptableRenderContext context, Camera cam)
     {
-        if (cam != parryCamera || !parryFeedback || !parryMaterial || Time.timeScale <= 0f) return;
+        if (cam != parryCamera || (!parryFeedback && Time.unscaledTime >= impactUntil) || !parryMaterial || Time.timeScale <= 0f) return;
         var renderer = cam.GetUniversalAdditionalCameraData().scriptableRenderer;
         if (renderer == null) return;
         float age = Time.unscaledTime - parryStart;
-        float focus = Envelope(age, startFocus, .05f);
+        float focus = parryFeedback ? Envelope(age, startFocus, .05f) : 0f;
+        float pulse = Time.unscaledTime < impactUntil && impactStrength >= 1f
+            ? 1f - Mathf.SmoothStep(0f, 1f, (Time.unscaledTime - impactAt) / .16f) : 0f;
+        parryMaterial.SetFloat("_ExecutionPulse", pulse);
         var map = ViewMap(cam, age);
-        Vector2 hit = cam.WorldToViewportPoint(contactWorld);
+        Vector2 hit = cam.WorldToViewportPoint(pulse > 0f ? (Vector3)impactPoint : contactWorld);
         hit = (hit - new Vector2(map.y, map.z)) / map.x;
         parryMaterial.SetVector("_ViewMap", map);
         parryMaterial.SetVector("_Focus", new Vector4(hit.x, hit.y, parryBlur * focus, parryLines * focus));

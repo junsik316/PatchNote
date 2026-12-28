@@ -53,6 +53,9 @@ public sealed partial class SwordAttack
             nearest = distance;
             best = enemy;
         }
+        foreach (var candidate in executionCandidates)
+            if (candidate.TryGetComponent<EnemyStatusBars>(out var bars))
+                bars.MarkExecutable(candidate == best);
         return best;
     }
 
@@ -189,6 +192,7 @@ public sealed partial class SwordAttack
         while (flurryCount < FlurryHits && age >= flurryCount * FlurryInterval)
         {
             flurryCount++;
+            PulseFlurry(center, direction);
             ShowWeapon(FlurryInterval, false);
             // Stunned damage multiplies by 1.3. Reserve the kill for the launch.
             flurryLife.TakeFlurryHit(Mathf.Min(flurryDamage, flurryLife.CurrentHealth * .4f));
@@ -219,50 +223,6 @@ public sealed partial class SwordAttack
         }
     }
 
-    private static void MarkerRect(Vector2 center, float width, float height, Color color)
-    {
-        GUI.color = color;
-        GUI.DrawTexture(new Rect(center.x - width * .5f, center.y - height * .5f,
-            width, height), Texture2D.whiteTexture);
-    }
-
-    private void DrawExecutionPrompt()
-    {
-        if (!executionTarget || executionCandidates.Count == 0) return;
-        var cam = Camera.main;
-        if (!cam) return;
-        var matrix = GUI.matrix;
-        var tint = GUI.color;
-        var ink = new Color32(23, 14, 31, 245);
-        float unit = Mathf.Clamp(Screen.height / 900f, .8f, 1.8f);
-        // Draw the selected blade last so neighbouring diamonds cannot cover it.
-        for (int i = 0; i <= executionCandidates.Count; i++)
-        {
-            bool active = i == executionCandidates.Count;
-            var enemy = active ? executionTarget : executionCandidates[i];
-            if (!enemy || !enemy.IsPoiseStunned || (!active && enemy == executionTarget)) continue;
-            var bounds = enemy.FormationBody;
-            var p = cam.WorldToScreenPoint(new Vector3(bounds.center.x, bounds.max.y + 1f, bounds.center.z));
-            if (p.z <= 0f) continue;
-            var c = new Vector2(Mathf.Round(p.x), Mathf.Round(Screen.height - p.y - 20f * unit));
-            float size = unit * (active ? 24f + Mathf.Sin(Time.time * 8f) : 16f);
-            GUIUtility.RotateAroundPivot(45f, c);
-            MarkerRect(c, size + 4 * unit, size + 4 * unit, ink);
-            MarkerRect(c, size, size, active ? new Color32(255, 215, 107, 255) : new Color32(255, 119, 93, 255));
-            MarkerRect(c, size - 4 * unit, size - 4 * unit, active ? new Color32(142, 29, 41, 255) : ink);
-            GUI.matrix = matrix;
-            if (!active) continue;
-            GUIUtility.RotateAroundPivot(32f, c);
-            MarkerRect(c + Vector2.up * 6 * unit, 3 * unit, 8 * unit, Color.black);
-            MarkerRect(c + Vector2.down * 3 * unit, 4 * unit, 12 * unit, Color.white);
-            MarkerRect(c + Vector2.down * 10 * unit, 2 * unit, 2 * unit, Color.white);
-            MarkerRect(c + Vector2.up * 3 * unit, 12 * unit, 2 * unit, Color.yellow);
-            MarkerRect(c + Vector2.up * 9 * unit, 4 * unit, 3 * unit, Color.yellow);
-            GUI.matrix = matrix;
-        }
-        GUI.color = tint;
-    }
-
     // World-space trails survive target destruction. Reuse the same renderers across kills.
     private readonly List<LineRenderer> executionLines = new();
     private Coroutine executionBurst;
@@ -276,6 +236,7 @@ public sealed partial class SwordAttack
 
     private void PlayExecutionBurst(Weapon weapon, Vector2 origin, Vector2 center, Vector2 aim)
     {
+        BeginExecutionFocus(weapon, center, aim);
         if (!slashLine || !slashMaterial) return;
         HideExecutionBurst();
         executionBurst = StartCoroutine(AnimateExecution(weapon, origin, center, aim));

@@ -26,6 +26,52 @@ public sealed class EnemyStatusBars : MonoBehaviour
     private float stunStartedAt;
     private bool wasStunned;
 
+    private SpriteRenderer diamond;
+    private int readyFrame = -1, chosenFrame = -1;
+    private static readonly Sprite[] executionIcons = new Sprite[3];
+
+    internal void MarkExecutable(bool chosen)
+    {
+        readyFrame = Time.frameCount;
+        if (chosen) chosenFrame = readyFrame;
+    }
+
+    // Point-filtered sprites, independent of UI fonts and camera projection.
+    private static Sprite ExecutionIcon(int state)
+    {
+        if (executionIcons[state]) return executionIcons[state];
+        var texture = new Texture2D(33, 33, TextureFormat.RGBA32, false)
+        {
+            filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp,
+            hideFlags = HideFlags.HideAndDontSave
+        };
+        Color32 rim = state == 2 ? new Color32(255, 213, 79, 255) :
+            state == 1 ? new Color32(255, 74, 68, 255) : new Color32(148, 149, 162, 225);
+        Color32 ink = new Color32(22, 13, 32, 248);
+        for (int y = -16; y <= 16; y++)
+        for (int x = -16; x <= 16; x++)
+        {
+            int d = Mathf.Abs(x) + Mathf.Abs(y);
+            Color32 pixel = new Color32(0, 0, 0, 0);
+            if (d <= 16) pixel = d >= 15 || d <= 11 ? ink : rim;
+            if (state == 2 && d <= 11)
+            {
+                pixel = new Color32(132, 24, 43, 255);
+                int u = x - y, v = x + y;
+                if (v >= -4 && v <= 9 && Mathf.Abs(u) <= Mathf.Min(2, 10 - v))
+                    pixel = Color.white;
+                if (v < -4 && v >= -10 && Mathf.Abs(u) <= 1) pixel = ink;
+                if ((Mathf.Abs(v + 4) <= 1 && Mathf.Abs(u) <= 6) ||
+                    (Mathf.Abs(v + 9) <= 1 && Mathf.Abs(u) <= 2)) pixel = rim;
+            }
+            texture.SetPixel(x + 16, y + 16, pixel);
+        }
+        texture.Apply(false, true);
+        var sprite = Sprite.Create(texture, new Rect(0, 0, 33, 33), Vector2.one * .5f, 33f, 0, SpriteMeshType.FullRect);
+        sprite.hideFlags = HideFlags.HideAndDontSave;
+        return executionIcons[state] = sprite;
+    }
+
     private void Awake()
     {
         life = GetComponent<EnemyLife>();
@@ -37,6 +83,8 @@ public sealed class EnemyStatusBars : MonoBehaviour
         barSprite = Sprite.Create(white, new Rect(0, 0, white.width, white.height),
             new Vector2(0.5f, 0.5f), white.width);
         hpBack = CreateBar("HealthBack", new Color32(30, 33, 39, 235), main, 10);
+        diamond = CreateBar("ExecutionDiamond", Color.white, main, 20);
+        diamond.enabled = false;
         hpFill = CreateBar("HealthFill", new Color32(226, 78, 85, 255), main, 11);
         poiseBack = CreateBar("PoiseBack", new Color32(30, 33, 39, 235), main, 10);
         poiseFill = CreateBar("PoiseFill", new Color32(255, 219, 105, 255), main, 11);
@@ -130,6 +178,7 @@ public sealed class EnemyStatusBars : MonoBehaviour
     public void Refresh()
     {
         if (hpBack == null || life == null) return;
+        if (!enemy) enemy = GetComponent<EnemyController>();
         bool alive = !life.IsDead;
         hpBack.enabled = alive;
         hpFill.enabled = alive;
@@ -143,6 +192,8 @@ public sealed class EnemyStatusBars : MonoBehaviour
         bool legacyStars = stunned && (enemy.v141 == null || !enemy.v141.emote);
         foreach (var star in stars) star.enabled = legacyStars;
         if (stunTextRenderer != null) stunTextRenderer.enabled = stunned;
+        diamond.enabled = stunned && !life.LaunchPending && enemy.Archetype != EnemyArchetype.Boss &&
+            (enemy.v141 == null || (!enemy.v141.Protected && !enemy.v141.elite)) && Time.timeScale > 0f;
         if (!alive) return;
 
         Bounds bounds = body != null ? body.bounds : new Bounds(transform.position, Vector3.one);
@@ -152,6 +203,15 @@ public sealed class EnemyStatusBars : MonoBehaviour
         float py = bounds.max.y + verticalOffset + ph * 0.5f;
         float y = py + ph * 0.5f + barGap + healthHeight * 0.5f;
         float z = transform.position.z;
+        if (diamond.enabled)
+        {
+            int state = chosenFrame == Time.frameCount ? 2 : readyFrame == Time.frameCount ? 1 : 0;
+            diamond.sprite = ExecutionIcon(state);
+            diamond.sortingOrder = hpBack.sortingOrder + (state == 2 ? 14 : 10);
+            float size = state == 2 ? .94f + .04f * Mathf.Sin(Time.time * 9f) : state == 1 ? .72f : .59f;
+            PositionBar(diamond, x, y + healthHeight * .5f + 1.25f, z, size, size);
+            diamond.flipX = transform.lossyScale.x < 0f;
+        }
         PositionBar(hpBack, x, y, z, width, healthHeight);
         SetFill(hpFill, x, y, z, width, healthHeight,
             Mathf.Clamp01(life.CurrentHealth / Mathf.Max(1f, life.MaxHealth)));
@@ -220,12 +280,14 @@ public sealed class EnemyStatusBars : MonoBehaviour
         foreach (var piece in fragments) if (piece != null) piece.enabled = false;
         foreach (var star in stars) if (star != null) star.enabled = false;
         if (stunTextRenderer != null) stunTextRenderer.enabled = false;
+        if (diamond) diamond.enabled = false;
+        readyFrame = chosenFrame = -1;
         wasStunned = false;
     }
 
     private void OnDestroy()
     {
-        foreach (SpriteRenderer renderer in new[] { hpBack, hpFill, poiseBack, poiseFill })
+        foreach (SpriteRenderer renderer in new[] { hpBack, hpFill, poiseBack, poiseFill, diamond })
             if (renderer != null) Destroy(renderer.gameObject);
         foreach (var piece in fragments) if (piece != null) Destroy(piece.gameObject);
         foreach (var star in stars) if (star != null) Destroy(star.gameObject);

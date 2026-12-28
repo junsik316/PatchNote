@@ -82,16 +82,17 @@ public sealed partial class SwordAttack
         {
             // An external pause or scene transition owns the new value.
             EndParryView();
+            impactUntil = stopUntil = 0f;
             ownsClock = wheelOpen = parryFeedback = false;
             return;
         }
         float age = Time.unscaledTime - parryStart;
         if (parryFeedback && age >= .7f)
         {
-            EndParryView();
+            if (Time.unscaledTime >= impactUntil) EndParryView();
             parryFeedback = false;
         }
-        if (!wheelOpen && !parryFeedback && !Braking)
+        if (!wheelOpen && !parryFeedback && !Braking && Time.unscaledTime >= stopUntil)
         {
             if (ownsClock) Time.timeScale = previousTimeScale;
             ownsClock = false;
@@ -104,6 +105,8 @@ public sealed partial class SwordAttack
         if (parryFeedback)
             factor = Mathf.Min(factor, age < .05f ? .05f :
                 age < .15f ? .15f : Mathf.SmoothStep(.3f, 1f, (age - .4f) / .3f));
+        // Keep Update running and leave zero exclusively to pause menus.
+        if (Time.unscaledTime < stopUntil) factor = Mathf.Min(factor, .01f);
         appliedTimeScale = previousTimeScale * factor;
         Time.timeScale = appliedTimeScale;
     }
@@ -122,6 +125,7 @@ public sealed partial class SwordAttack
     private void CancelCombatFeedback()
     {
         EndParryView();
+        impactUntil = stopUntil = 0f;
         wheelPending = wheelOpen = parryFeedback = false;
         CancelBowCharge();
         if (Braking) CancelWeaponMotion();
@@ -239,6 +243,7 @@ public sealed partial class SwordAttack
         executionCandidates.Clear();
         executionTarget = null;
         if (ownsClock) SyncCombatClock();
+        if (listening && !parryFeedback && Time.unscaledTime >= impactUntil) EndParryView();
         if (flurryLife != null) { TickFlurry(); return; }
         if (UpdateBrake()) return;
         if (Time.timeScale <= 0 || motor == null || motor.HitLocked || motion != Motion.None ||
@@ -881,7 +886,7 @@ public sealed partial class SwordAttack
     private void OnGUI()
     {
         if (Time.timeScale <= 0 || Event.current.type != EventType.Repaint) return;
-        DrawExecutionPrompt();
+
         if (slotIcons == null) slotIcons = new Texture2D[4];
         if (slotText == null)
         {
