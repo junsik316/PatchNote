@@ -428,6 +428,7 @@ public sealed partial class SwordAttack
         if (pendingVictim || cutPending)
         {
             body.linearVelocity = Vector2.zero;
+            if (pendingVictim && selected == Weapon.Spear) ApproachSpearTarget(body);
             return true;
         }
         if (flurryLife)

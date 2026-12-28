@@ -2,6 +2,7 @@ Shader "Hidden/PatchNote/ParryFocus"
 {
     Properties
     {
+        [HideInInspector] _FlurryFocus ("Spear buildup", Float) = 0
         [HideInInspector] _ExecutionPulse ("Execution emphasis", Float) = 0
         [HideInInspector] _LeapPulse ("Leap edge pulse", Float) = 0
     }
@@ -18,7 +19,7 @@ Shader "Hidden/PatchNote/ParryFocus"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
 
-            float _LeapPulse, _ExecutionPulse;
+            float _LeapPulse, _ExecutionPulse, _FlurryFocus;
             float4 _ViewMap; // inverse zoom, source offset xy, aspect
             float4 _Focus;   // projected contact xy, blur, streak opacity
 
@@ -58,6 +59,8 @@ Shader "Hidden/PatchNote/ParryFocus"
                 float halo = 1.0 - smoothstep(.015, .19, radius);
                 color.rgb *= 1.0 - .25 * _ExecutionPulse * smoothstep(.065, .29, radius);
                 color.rgb += half3(1.0, .76, .42) * (.48 * halo * _ExecutionPulse);
+                color.rgb *= 1.0 - .45 * _FlurryFocus * smoothstep(.08, .35, radius);
+                color.rgb += half3(.38, .19, .06) * halo * _FlurryFocus;
                 return color;
             }
             ENDHLSL

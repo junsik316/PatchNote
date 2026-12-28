@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 // One enemy health pool. RoomEnemySpawner still owns death/clear tracking.
@@ -54,9 +55,85 @@ public class EnemyLife : MonoBehaviour
     private float launchEnd;
     internal bool LaunchPending => launchEnd > 0f;
 
-    internal void FinishAfterLaunch()
+    private Rigidbody2D launchBody;
+    private Vector2 previousCenter;
+    private float collisionDamage, collisionPoise;
+    private int collisionLimit;
+    private HashSet<EnemyLife> struck;
+    private List<Collider2D> contacts;
+    private readonly ContactFilter2D solid = new ContactFilter2D { useTriggers = false };
+
+    internal void FinishAfterLaunch(float sign, float damage, float poise, int limit)
     {
-        if (!isDead && !LaunchPending) launchEnd = Time.time + .16f;
+        if (isDead || LaunchPending) return;
+        launchBody = GetComponent<Rigidbody2D>();
+        previousCenter = enemy.FormationBody.center;
+        collisionDamage = damage;
+        collisionPoise = poise;
+        collisionLimit = limit;
+        struck = new HashSet<EnemyLife>();
+        contacts = new List<Collider2D>();
+        launchEnd = Time.time + .48f;
+        if (launchBody && launchBody.bodyType == RigidbodyType2D.Dynamic)
+            launchBody.linearVelocity = new Vector2(sign * 17f, 2f);
+    }
+
+    private bool CanRicochetTo(Collider2D hit, Vector2 center, out EnemyLife other)
+    {
+        other = hit.GetComponentInParent<EnemyLife>();
+        if (!other || other == this || other.IsDead || other.LaunchPending ||
+            struck.Contains(other) || !other.enemy || !other.enemy.isActiveAndEnabled ||
+            (other.enemy.v141 != null && other.enemy.v141.Protected)) return false;
+        Vector2 next = other.enemy.FormationBody.center;
+        foreach (var obstacle in Physics2D.LinecastAll(center, next))
+            if (!obstacle.collider.isTrigger && obstacle.collider.CompareTag("Ground")) return false;
+        return true;
+    }
+
+    private void FixedUpdate()
+    {
+        if (!LaunchPending || isDead || !launchBody || struck.Count >= collisionLimit) return;
+        Bounds bounds = enemy.FormationBody;
+        Vector2 center = bounds.center;
+        Vector2 step = center - previousCenter;
+        float radius = Mathf.Max(.12f, Mathf.Min(bounds.extents.x, bounds.extents.y));
+        // Sweep the travelled segment even when enemy/enemy physics contacts are disabled.
+        contacts.Clear();
+        Physics2D.OverlapCapsule((center + previousCenter) * .5f,
+            new Vector2(step.magnitude + radius * 2f, radius * 2f), CapsuleDirection2D.Horizontal,
+            Mathf.Atan2(step.y, step.x) * Mathf.Rad2Deg, solid, contacts);
+        previousCenter = center;
+        EnemyLife victim = null;
+        float nearest = float.PositiveInfinity;
+        foreach (var hit in contacts)
+        {
+            if (!CanRicochetTo(hit, center, out var candidate)) continue;
+            float d = ((Vector2)candidate.enemy.FormationBody.center - (center - step)).sqrMagnitude;
+            if (d < nearest) { victim = candidate; nearest = d; }
+        }
+        if (!victim) return;
+        struck.Add(victim);
+        Vector2 impact = victim.enemy.FormationBody.center;
+        float sign = Mathf.Sign(launchBody.linearVelocity.x);
+        PatchVfx.Play("Hit", impact, order: 18, scale: 1.65f);
+        victim.enemy.ReceiveKnockback(sign, 5f, 2f, .15f, collisionPoise);
+        victim.TakeDamage(collisionDamage);
+        Vector2 rebound = new Vector2(-sign, .3f).normalized;
+        nearest = 4.5f * 4.5f;
+        if (struck.Count < collisionLimit)
+        {
+            contacts.Clear();
+            Physics2D.OverlapCircle(center, 4.5f, solid, contacts);
+            foreach (var hit in contacts)
+            {
+                if (!CanRicochetTo(hit, center, out var candidate)) continue;
+                Vector2 delta = (Vector2)candidate.enemy.FormationBody.center - center;
+                if (delta.sqrMagnitude < .001f || delta.sqrMagnitude >= nearest) continue;
+                nearest = delta.sqrMagnitude;
+                rebound = delta.normalized;
+            }
+        }
+        launchBody.linearVelocity = rebound * (17f * Mathf.Pow(.85f, struck.Count));
     }
 
     private void Update()

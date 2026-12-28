@@ -49,11 +49,16 @@ public sealed partial class SwordAttack
 
     [SerializeField, Range(1f, 1.25f)] private float executionZoom = 1.12f;
     private float zoomStart, zoomUntil;
+    private float spearRelease;
+    private float FlurryFocus => flurryLife
+        ? Mathf.SmoothStep(.14f, 1f, (Time.time - flurryStarted) / FlurryTimes[FlurryHits - 1])
+        : Mathf.Clamp01((spearRelease - Time.unscaledTime) / .18f);
     private Vector2 zoomPivot;
     private bool ZoomActive => Time.unscaledTime < zoomUntil;
 
     private void BeginExecutionZoom(Vector2 origin, Vector2 center)
     {
+        spearRelease = 0f;
         zoomStart = Time.unscaledTime;
         zoomUntil = float.PositiveInfinity;
         zoomPivot = Vector2.Lerp(origin, center, .62f);
@@ -62,7 +67,8 @@ public sealed partial class SwordAttack
 
     private void BeginExecutionFocus(Weapon weapon, Vector2 center, Vector2 aim)
     {
-        zoomUntil = Time.unscaledTime + .24f;
+        if (weapon == Weapon.Spear) spearRelease = Time.unscaledTime + .18f;
+        zoomUntil = Time.unscaledTime + (weapon == Weapon.Spear ? .18f : .24f);
         impactPoint = center;
         impactAt = Time.unscaledTime;
         impactUntil = impactAt + .16f;
@@ -80,7 +86,7 @@ public sealed partial class SwordAttack
         impactPoint = center;
         impactAt = Time.unscaledTime;
         impactUntil = impactAt + .055f;
-        impactStrength = .16f;
+        impactStrength = .09f + .42f * FlurryFocus;
         impactAxis = Vector2.right * sign;
         EnsureCombatView();
     }
@@ -135,7 +141,7 @@ public sealed partial class SwordAttack
             Vector2 point = cam.WorldToViewportPoint(zoomPivot);
             point.x = Mathf.Clamp(point.x, .15f, .85f);
             point.y = Mathf.Clamp(point.y, .15f, .85f);
-            float next = Mathf.Min(inv, 1f / Mathf.Lerp(1f, executionZoom, blend));
+            float next = Mathf.Min(inv, 1f / Mathf.Lerp(1f, Mathf.Lerp(executionZoom, 1.25f, FlurryFocus), blend));
             offset += point * (inv - next);
             inv = next;
         }
@@ -168,8 +174,9 @@ public sealed partial class SwordAttack
         float pulse = Time.unscaledTime < impactUntil && impactStrength >= 1f
             ? 1f - Mathf.SmoothStep(0f, 1f, (Time.unscaledTime - impactAt) / .16f) : 0f;
         parryMaterial.SetFloat("_ExecutionPulse", pulse);
+        parryMaterial.SetFloat("_FlurryFocus", flurryLife ? FlurryFocus : 0f);
         var map = ViewMap(cam, age);
-        Vector2 hit = cam.WorldToViewportPoint(pulse > 0f ? (Vector3)impactPoint : contactWorld);
+        Vector2 hit = cam.WorldToViewportPoint(pulse > 0f || flurryLife ? (Vector3)impactPoint : contactWorld);
         hit = (hit - new Vector2(map.y, map.z)) / map.x;
         parryMaterial.SetVector("_ViewMap", map);
         parryMaterial.SetVector("_Focus", new Vector4(hit.x, hit.y, parryBlur * focus, parryLines * focus));

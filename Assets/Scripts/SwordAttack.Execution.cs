@@ -10,6 +10,13 @@ public sealed partial class SwordAttack
     [SerializeField, Min(.1f)] private float swordExecutionRange = 4.5f;
     [SerializeField, Min(.05f)] private float executionRecovery = .24f;
     [SerializeField, Min(0f)] private float executionRecoil = 9f;
+    [Header("Spear execution")]
+    [SerializeField, Min(1f)] private float spearExecutionRange = 7f;
+    [SerializeField, Min(0f)] private float pinballDamageScale = 1f;
+    [SerializeField, Min(0f)] private float pinballPoise = 2f;
+    [SerializeField, Range(1, 6)] private int pinballHits = 3;
+    private float CurrentExecutionRange => selected == Weapon.Spear ? spearExecutionRange :
+        selected == Weapon.Sword ? swordExecutionRange : executionRange;
     private readonly List<Collider2D> executionHits = new();
     private readonly List<RaycastHit2D> executionPath = new();
     private readonly HashSet<EnemyController> executionSplash = new();
@@ -31,7 +38,7 @@ public sealed partial class SwordAttack
 
     private EnemyController FindExecutionTarget(Vector2 origin)
     {
-        float range = selected == Weapon.Sword ? swordExecutionRange : executionRange;
+        float range = CurrentExecutionRange;
         Physics2D.OverlapCircle(origin, range, executionFilter, executionHits);
         EnemyController best = null;
         float nearest = range * range;
@@ -80,7 +87,12 @@ public sealed partial class SwordAttack
         pendingVictim = target;
         pendingAim = aim;
         executionDue = Time.unscaledTime + .08f;
-        target.HoldForFlurry(.25f);
+        if (selected == Weapon.Spear)
+        {
+            executionDue += Mathf.Clamp((Vector2.Distance(origin, center) - 1.5f) / 32f, 0f, .18f);
+            PatchVfx.Play("Dash", origin, angle: SwordAngle(aim));
+        }
+        target.HoldForFlurry(.4f);
         BeginExecutionZoom(origin, center);
         return true;
     }
@@ -105,7 +117,7 @@ public sealed partial class SwordAttack
         Vector2 origin = bodyCollider.bounds.center;
         Vector2 center = target.FormationBody.center;
         Vector2 aim = pendingAim;
-        if (!cutPending && (Vector2.Distance(origin, center) > (selected == Weapon.Sword ? swordExecutionRange : executionRange) + .6f || ExecutionBlocked(origin, center)))
+        if (!cutPending && (Vector2.Distance(origin, center) > CurrentExecutionRange + .6f || ExecutionBlocked(origin, center)))
         {
             CancelExecutionIntro();
             return;
@@ -226,7 +238,24 @@ public sealed partial class SwordAttack
         return end;
     }
 
-    private const float FlurryInterval = .06f;
+    // Move the actual body in physics steps. Terrain and intervening enemies stop the approach.
+    private void ApproachSpearTarget(Rigidbody2D body)
+    {
+        Vector2 origin = bodyCollider.bounds.center;
+        Vector2 delta = (Vector2)pendingVictim.FormationBody.center - origin;
+        float distance = Mathf.Min(delta.magnitude - 1.45f, 32f * Time.fixedDeltaTime);
+        if (distance <= 0f) return;
+        Vector2 axis = delta.normalized;
+        bodyCollider.Cast(axis, executionFilter, executionPath, distance);
+        foreach (var hit in executionPath)
+            if (Vector2.Dot(hit.normal, axis) < -.05f &&
+                (hit.collider.CompareTag("Ground") || hit.collider.GetComponentInParent<EnemyController>()))
+                distance = Mathf.Min(distance, Mathf.Max(0f, hit.distance - .04f));
+        if (distance > 0f) body.MovePosition(body.position + axis * distance);
+    }
+
+    private static readonly float[] FlurryTimes = { 0f, .09f, .166f, .23f, .282f, .324f, .358f };
+    private const float FlurryDuration = .438f;
     private const int FlurryHits = 7;
     private EnemyController flurryTarget;
     private EnemyLife flurryLife;
@@ -241,7 +270,9 @@ public sealed partial class SwordAttack
         flurryCount = 0;
         flurryStarted = Time.time;
         flurryDamage = life.CurrentHealth * .06f;
-        float duration = FlurryHits * FlurryInterval;
+        float duration = FlurryDuration;
+        zoomPivot = Vector2.Lerp(bodyCollider.bounds.center, target.FormationBody.center, .62f);
+        aim = ((Vector2)target.FormationBody.center - (Vector2)bodyCollider.bounds.center).normalized;
         nextAttackTime = Mathf.Max(nextAttackTime, Time.time + duration + executionRecovery);
         target.HoldForFlurry(duration + .1f);
         flurryEffect = PatchVfx.Play("Flurry", target.FormationBody.center, target.transform,
@@ -269,30 +300,35 @@ public sealed partial class SwordAttack
         }
         Vector2 center = flurryTarget.FormationBody.center;
         Vector2 origin = bodyCollider.bounds.center;
-        if (Vector2.Distance(origin, center) > executionRange + .6f || ExecutionBlocked(origin, center))
+        if (Vector2.Distance(origin, center) > spearExecutionRange + .6f || ExecutionBlocked(origin, center))
         {
             CancelFlurry();
             return;
         }
         float age = Time.time - flurryStarted;
-        while (flurryCount < FlurryHits && age >= flurryCount * FlurryInterval)
+        while (flurryCount < FlurryHits && age >= FlurryTimes[flurryCount])
         {
             flurryCount++;
             PulseFlurry(center, direction);
-            ShowWeapon(FlurryInterval, false);
+            ShowWeapon(.065f, false);
+            if (flurryCount == FlurryHits)
+                PatchVfx.Play("Charge", center, seconds: .08f, order: 18, scale: 1.5f);
             // Stunned damage multiplies by 1.3. Reserve the kill for the launch.
             flurryLife.TakeFlurryHit(Mathf.Min(flurryDamage, flurryLife.CurrentHealth * .4f));
             if (!flurryLife || flurryLife.IsDead) { CancelFlurry(); return; }
         }
-        if (age < FlurryHits * FlurryInterval) return;
+        if (age < FlurryDuration) return;
         var target = flurryTarget;
         var life = flurryLife;
         CancelFlurry();
         ShowWeapon(.18f, false);
         PlayExecutionBurst(Weapon.Spear, origin, center, (center - origin).normalized);
         PatchVfx.Play("CritHit", center, order: 17, scale: 4f);
-        target.ReceiveKnockback(direction, 16f, 5f, .35f, 0f);
-        life.FinishAfterLaunch();
+        float power = CardManager.Instance != null
+            ? CardManager.Instance.GetModifiedStatValue(EffectTarget.Player, StatType.AttackPower, baseAttackPower)
+            : baseAttackPower;
+        target.ReceiveKnockback(direction, 16f, 2f, .52f, 0f);
+        life.FinishAfterLaunch(direction, Mathf.Max(0f, power) * pinballDamageScale, pinballPoise, pinballHits);
     }
 
     private void HammerImpact(EnemyController victim, Vector2 center)
