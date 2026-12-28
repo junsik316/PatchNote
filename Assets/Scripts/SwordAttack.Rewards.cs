@@ -47,7 +47,7 @@ public sealed partial class SwordAttack
     [SerializeField, Min(0f)] private float slamCooldown = 2.5f;
     private float slamReadyAt;
     private float slamDownwardSpeed;
-    private readonly List<(Collider2D player, Collider2D enemy)> slamIgnored = new();
+    private readonly List<(Collider2D player, Collider2D enemy)> ignoredWeaponPairs = new();
     public bool AllowsMotionJump => motion == Motion.Dash && !launching;
     private float visualStart, visualDuration;
     private bool shock;
@@ -459,6 +459,9 @@ public sealed partial class SwordAttack
             dashPiercedAt = float.NegativeInfinity;
             dashContinuesRemaining = spearDashKillContinues;
             dashChargeTime = 0f;
+            openingDash = true;
+            correctionUntil = bufferedBrakeUntil = float.NegativeInfinity;
+            EnsureSpearView();
             dashFullChargeAt = float.NegativeInfinity;
             ResetLaunch();
             dashOrigin = bodyCollider.bounds.center;
@@ -529,9 +532,23 @@ public sealed partial class SwordAttack
         if (Mathf.Abs(dashChargeTime - boundary) < .00001f) dashChargeTime = boundary;
 
         // Rebuild speed from the post-impact value, never from the pre-hit curve.
-        float t = Mathf.InverseLerp(dashRampStart, duration, dashChargeTime);
-        float ease = 1f - Mathf.Pow(1f - t, dashEasePower);
+        float first = duration / DashSegments;
+        float ease;
+        if (dashRampStart < first && openingDash)
+        {
+            float t = Mathf.InverseLerp(dashRampStart, first, dashChargeTime);
+            // Normalized exponential keeps some acceleration at the tier boundary.
+            ease = firstTierGain * (1f - Mathf.Exp(-dashEasePower * .5f * t)) /
+                (1f - Mathf.Exp(-dashEasePower * .5f));
+        }
+        else ease = Mathf.InverseLerp(dashRampStart, duration, dashChargeTime);
         dashSpeed = motor.RunSpeed * Mathf.Lerp(dashStartSpeedRatio, spearDashSpeedMultiplier, ease);
+        if (openingDash && dashChargeTime >= first)
+        {
+            openingDash = false;
+            dashRampStart = first;
+            dashStartSpeedRatio = dashSpeed / Mathf.Max(.01f, motor.RunSpeed);
+        }
         if (previousCharge < duration && dashChargeTime >= duration)
         {
             dashFullChargeAt = Time.time;
@@ -556,7 +573,7 @@ public sealed partial class SwordAttack
             for (int i = 0; i < collision.contactCount; i++)
                 if (Vector2.Dot(collision.GetContact(i).normal, DashAxis) < (launching ? -.015f : -.6f))
                 {
-                    if (!BeginBrake(true, collision.GetContact(i).point, collision.GetContact(i).normal)) CancelWeaponMotion();
+                    HandleSpearSurface(collision.GetContact(i));
                     return;
                 }
         if (traceSlam && motion == Motion.Slam) TraceSlam($"Contact {collision.collider.name} ({collision.collider.tag})");
@@ -580,7 +597,7 @@ public sealed partial class SwordAttack
                 1f, Mathf.Max(1f, slamMaxImpactMultiplier));
             slamDownwardSpeed = 0f;
             Strike(true, impactMultiplier);
-            RestoreSlamEnemyCollisions();
+            RestoreWeaponCollisions();
             PatchVfx.Play("Slam", new Vector3(bodyCollider.bounds.center.x, bodyCollider.bounds.min.y, transform.position.z), target: transform);
             ShowWeapon(.3f, true);
             return;
@@ -597,17 +614,27 @@ public sealed partial class SwordAttack
             {
                 if (own.isTrigger || other.isTrigger || Physics2D.GetIgnoreCollision(own, other)) continue;
                 Physics2D.IgnoreCollision(own, other, true);
-                slamIgnored.Add((own, other));
+                ignoredWeaponPairs.Add((own, other));
             }
         }
     }
 
-    private void RestoreSlamEnemyCollisions()
+    private void PassSpearBody(EnemyLife enemy)
     {
-        foreach (var pair in slamIgnored)
+        foreach (var other in enemy.GetComponentsInChildren<Collider2D>())
+        {
+            if (other.isTrigger || Physics2D.GetIgnoreCollision(bodyCollider, other)) continue;
+            Physics2D.IgnoreCollision(bodyCollider, other, true);
+            ignoredWeaponPairs.Add((bodyCollider, other));
+        }
+    }
+
+    private void RestoreWeaponCollisions()
+    {
+        foreach (var pair in ignoredWeaponPairs)
             if (pair.player != null && pair.enemy != null)
                 Physics2D.IgnoreCollision(pair.player, pair.enemy, false);
-        slamIgnored.Clear();
+        ignoredWeaponPairs.Clear();
     }
 
     public void CancelWeaponMotion()
@@ -621,9 +648,10 @@ public sealed partial class SwordAttack
         if (recoilBody && Time.time < recoilUntil && motor && !motor.HitLocked) recoilBody.linearVelocity = Vector2.zero;
         recoilBody = null;
         if (Braking) LeaveBrake();
+        openingDash = false;
         ResetLaunch();
         CancelBowCharge();
-        RestoreSlamEnemyCollisions();
+        RestoreWeaponCollisions();
         motion = Motion.None;
         landedAt = -1f;
         slamDownwardSpeed = 0f;
@@ -693,11 +721,23 @@ public sealed partial class SwordAttack
             var enemy = target.GetComponentInParent<EnemyLife>();
             if (enemy == null || enemy.IsDead || hitThisSwing.Contains(enemy) ||
                 IsBlockedByTerrain(origin, target.bounds.center)) continue;
+            var controller = enemy.GetComponent<EnemyController>();
+            if (dash && stopForExecution && executionKey != Key.None && Time.time >= nextExecutionTime &&
+                controller && controller.isActiveAndEnabled && controller.IsPoiseStunned &&
+                controller.Archetype != EnemyArchetype.Boss && !enemy.LaunchPending &&
+                (controller.v141 == null || (!controller.v141.Protected && !controller.v141.elite)) &&
+                Vector2.Distance(origin, controller.FormationBody.center) <= CurrentExecutionRange &&
+                !ExecutionBlocked(origin, controller.FormationBody.center))
+            {
+                CancelWeaponMotion();
+                var body = bodyCollider.attachedRigidbody;
+                if (body) body.linearVelocity = new Vector2(0f, Mathf.Min(0f, body.linearVelocity.y));
+                return;
+            }
             hitThisSwing.Add(enemy);
             float factor = slam ? 1.25f * slamImpactMultiplier : hammer ? .65f : dash ?
                 (DashDamageFactor(enemy.MaxHealth, launching || carrying ? Vector2.Distance(origin,dashOrigin) : Mathf.Abs(origin.x - dashOrigin.x)) * DashChargeDamageMultiplier()) : .8f;
             float push = slam ? Mathf.Sign(target.bounds.center.x - origin.x) : direction;
-            var controller = enemy.GetComponent<EnemyController>();
             bool deflected = false;
             float impact=slam ? 3f*slamImpactMultiplier : hammer ? 3f : 0f;
             if (!dash && !slam && power>0f)
@@ -711,14 +751,19 @@ public sealed partial class SwordAttack
                     if (launching && controller) controller.ReceiveSpearImpulse(attackAxis * 1.2f);
                 }
                 if (motion != Motion.Dash) return;
-                if ((!enemy || enemy.IsDead) && dashContinuesRemaining > 0)
+                if (!openingDash)
                 {
-                    dashContinuesRemaining--;
-                    continue;
+                    if ((!enemy || enemy.IsDead) && dashContinuesRemaining > 0)
+                        dashContinuesRemaining--;
+                    else if (!SpendDashPierce())
+                    {
+                        CancelWeaponMotion();
+                        return;
+                    }
                 }
-                if (SpendDashPierce()) continue;
-                CancelWeaponMotion();
-                return;
+                // Only ignore bodies we actually pierced. Attack triggers stay live.
+                if (enemy && !enemy.IsDead) PassSpearBody(enemy);
+                continue;
             }
             if (enemy.IsDead || power <= 0) continue;
             if (!hammer && !dash) enemy.ApplyBleed();

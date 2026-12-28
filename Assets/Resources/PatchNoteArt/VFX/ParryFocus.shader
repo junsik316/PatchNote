@@ -2,6 +2,8 @@ Shader "Hidden/PatchNote/ParryFocus"
 {
     Properties
     {
+        [HideInInspector] _SpearFlow ("Spear wind", Vector) = (0,0,0,0)
+        [HideInInspector] _SpearStop ("Spear brake", Vector) = (0,0,0,0)
         [HideInInspector] _FlurryFocus ("Spear buildup", Float) = 0
         [HideInInspector] _ExecutionPulse ("Execution emphasis", Float) = 0
         [HideInInspector] _LeapPulse ("Leap edge pulse", Float) = 0
@@ -19,6 +21,7 @@ Shader "Hidden/PatchNote/ParryFocus"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
 
+            float4 _SpearFlow, _SpearStop;
             float _LeapPulse, _ExecutionPulse, _FlurryFocus;
             float4 _ViewMap; // inverse zoom, source offset xy, aspect
             float4 _Focus;   // projected contact xy, blur, streak opacity
@@ -37,10 +40,31 @@ Shader "Hidden/PatchNote/ParryFocus"
                 // Restrict the extra radial smear to the left and right margins.
                 float rush = _LeapPulse * smoothstep(.55, 1.0, edgeXY.x);
                 float2 delta = radial * ((_Focus.z * amount + rush * .14) * .25);
+                // Directional wind and braking share the existing five taps.
+                float margins = smoothstep(.48, .99, edge) * outside;
+                float2 flow = _SpearFlow.xy;
+                float2 screenFlow = flow / float2(max(_ViewMap.w, .01), 1);
+                delta -= screenFlow * (_SpearStop.x * margins * .25);
+                source -= radial * _SpearStop.w * margins;
+                source += screenFlow * (.022 * _SpearStop.z * margins);
                 half4 color = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, source);
                 [unroll] for (int i = 1; i <= 4; i++)
                     color += SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, source - i * delta);
                 color *= .2;
+                if (_SpearFlow.z > .001 || _SpearStop.y > .001)
+                {
+                    float grey = dot(color.rgb, half3(.21,.72,.07));
+                    color.rgb = lerp(color.rgb, grey.xxx, margins * _SpearStop.y);
+                    float lane = dot(direction, float2(-flow.y, flow.x)) * 95.0;
+                    float hash = frac(sin(floor(lane)*19.71)*14371.7);
+                    float phase = frac(dot(direction,flow) * 1.7 +
+                        _SpearFlow.w * (1.4 + hash * 2.2) + hash);
+                    float stripe = 1.0 - smoothstep(.01,.12,abs(frac(lane)-.5));
+                    float tail = smoothstep(.28,.94,phase)*(1.0-smoothstep(.94,1.0,phase));
+                    float wind = stripe * tail * margins * _SpearFlow.z *
+                        smoothstep(.12,.55,hash) * (.4 + .6 * edgeXY.y);
+                    color.rgb += half3(.58,.83,1.0) * wind;
+                }
                 // Lift dark scenery toward cool white without clipping HDR highlights.
                 half3 glow = max(half3(.74, .92, 1.0) - color.rgb, 0.0);
                 color.rgb += glow * (.54 * rush);

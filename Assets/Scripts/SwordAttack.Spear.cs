@@ -69,6 +69,78 @@ public sealed partial class SwordAttack
         return verticalSpeed;
     }
 
+    [Header("Spear breakthrough")]
+    [SerializeField, Range(.5f, 1f)] float firstTierGain = .84f;
+    [SerializeField] bool stopForExecution = true;
+    [SerializeField, Min(0f)] float wallRewardCooldown = 3f;
+    [SerializeField, Range(.05f,.5f)] float correctionWindow = .24f;
+    [SerializeField, Range(.05f,.3f)] float brakeBuffer = .12f;
+    [SerializeField, Range(15f,75f)] float wallKickAngle = 45f;
+    bool openingDash;
+    float wallRewardReady, correctionUntil, bufferedBrakeUntil;
+    float lastKick = float.NegativeInfinity;
+    Vector2 incomingBrake;
+
+    void HandleSpearSurface(ContactPoint2D hit)
+    {
+        if (Mouse.current == null || !Mouse.current.rightButton.isPressed)
+        {
+            CancelWeaponMotion();
+            return;
+        }
+        float now = Time.unscaledTime;
+        Vector2 n = hit.normal;
+        if (Time.fixedTime == lastKick) return;
+        lastKick = Time.fixedTime;
+        Vector2 incoming = DashAxis;
+        // A downward launch landing on a floor resumes horizontal motion.
+        if (n.y > .12f)
+        {
+            ResetLaunch();
+            Vector2 tangent = new Vector2(n.y, -n.x) * direction;
+            if (tangent.y > 0f)
+            {
+                leapAxis = tangent;
+                launchRemaining = .10f;
+                launching = true;
+                carryRatio = .45f;
+            }
+            bodyCollider.attachedRigidbody.linearVelocity = tangent * dashSpeed;
+            return;
+        }
+        if (n.y < -.7f)
+        {
+            ResetLaunch();
+            bodyCollider.attachedRigidbody.linearVelocity = Vector2.right * direction * dashSpeed;
+            return;
+        }
+        if (!openingDash && DashCharge >= 1f / DashSegments && now >= wallRewardReady &&
+            BeginBrake(true, hit.point, n))
+        {
+            wallRewardReady = now + wallRewardCooldown;
+            return;
+        }
+        ResetLaunch();
+        Vector2 move = moveAction != null ? moveAction.ReadValue<Vector2>() : Vector2.zero;
+        direction = facing = Mathf.Sign(n.x);
+        float angle = wallKickAngle * Mathf.Deg2Rad;
+        Vector2 kick = new Vector2(direction * Mathf.Cos(angle), Mathf.Sin(angle));
+        if (move.sqrMagnitude > .1f && Vector2.Dot(move.normalized,n) > .15f)
+            kick = move.normalized;
+        leapAxis = kick;
+        launching = true;
+        launchRemaining = .18f;
+        carryRatio = .65f;
+        motor.OnSpearLeap();
+        bodyCollider.attachedRigidbody.linearVelocity = kick * dashSpeed;
+        correctionUntil = now + correctionWindow;
+        Trail(hit.point, incoming);
+        Dirt(hit.point,n);
+        PatchVfx.Play("WallKick",hit.point,angle:SwordAngle(n),target:transform,unscaledTime:true);
+        leapEdgeStart = now;
+        edgeScale = .3f;
+    }
+
     const float ThrowRange = 15f;
 
     bool BeginBrake(bool wall, Vector2 point, Vector2 normal = default)
@@ -78,6 +150,8 @@ public sealed partial class SwordAttack
         brakeBody = bodyCollider.attachedRigidbody;
         if (!brakeBody) return false;
         Vector2 incoming = DashAxis;
+        incomingBrake = incoming;
+        bufferedBrakeUntil = correctionUntil = float.NegativeInfinity;
         surfaceNormal = normal;
         BrakeFacing = Mathf.Abs(incoming.x) > .01f ? -Mathf.Sign(incoming.x) : -direction;
         ResetLaunch();
@@ -100,6 +174,8 @@ public sealed partial class SwordAttack
         motion = Motion.Brake;
         SyncCombatClock();
         StartBrakeView();
+        MakeGhosts(bodyCollider.bounds.center, incoming * 1.35f);
+        flareUntil = brakeStarted + .16f;
         Bounds b = bodyCollider.bounds;
         if (wall) Dirt(point, surfaceNormal);
         else if (sliding)
@@ -146,6 +222,7 @@ public sealed partial class SwordAttack
     void LeaveBrake()
     {
         StopBrakeSlide();
+        brakeRelease = Time.unscaledTime;
         motion = Motion.None;
         if (brakeBody) brakeBody.constraints = savedLocks;
         if (!wallBrake) brakeReady = Time.time + 2;
@@ -156,9 +233,15 @@ public sealed partial class SwordAttack
     bool UpdateBrake()
     {
         var mouse = Mouse.current;
-        if (motion == Motion.Dash && !launching && mouse != null && mouse.leftButton.isPressed &&
-            Time.time - dashStarted >= 1 && playerInput && playerInput.inputIsActive)
-            BeginBrake(false,default);
+        if (motion == Motion.Dash && Time.timeScale > 0f && mouse != null && playerInput && playerInput.inputIsActive)
+        {
+            float now = Time.unscaledTime;
+            if (mouse.leftButton.wasPressedThisFrame) bufferedBrakeUntil = now + brakeBuffer;
+            bool correction = now <= correctionUntil;
+            if ((correction && (mouse.leftButton.isPressed || now <= bufferedBrakeUntil)) ||
+                (!launching && mouse.leftButton.isPressed && Time.time - dashStarted >= 1f))
+                BeginBrake(false, default);
+        }
         if (!Braking) return false;
         if (!ownsClock || !motor || motor.HitLocked || !playerInput || !playerInput.inputIsActive ||
             mouse == null || !mouse.rightButton.isPressed || !brakeCam)
@@ -321,6 +404,7 @@ public sealed partial class SwordAttack
         Physics2D.SyncTransforms();
         brakeCam.transform.position = oldCamera;
         followOffset = brakeCam.transform.localPosition - home - pan*Mathf.SmoothStep(0,1,zoom);
+        edgeScale = wallBrake ? 1.5f : 1f;
         leapEdgeStart = Time.unscaledTime;
         flareUntil = leapEdgeStart + .16f;
         if (!wallBrake)
@@ -468,11 +552,21 @@ public sealed partial class SwordAttack
     [SerializeField, Range(.08f, .32f)] float leapEdgeDuration = .18f;
     float leapEdgeStart = float.NegativeInfinity;
 
+    [Header("Spear screen effects")]
+    [SerializeField, Range(0f, 1f)] float windStrength = .85f;
+    [SerializeField, Range(0f, .15f)] float dashBlur = .065f;
+    [SerializeField, Range(0f, 3f)] float brakeEmphasis = 1.8f;
+    [SerializeField, Range(0f, .3f)] float dashZoomOut = .1f;
+    float edgeScale = 1f;
+    [SerializeField, Range(0f, .12f)] float brakePunch = .06f;
+    float windBlend;
+    float brakeRelease = float.NegativeInfinity;
+
     float LeapPulse()
     {
         float t = Mathf.Clamp01((Time.unscaledTime - leapEdgeStart) / leapEdgeDuration);
         // Short attack, longer release, independent of brake slow motion.
-        return leapEdgeIntensity * (t < .16f ? Mathf.SmoothStep(.3f, 1f, t / .16f)
+        return edgeScale * leapEdgeIntensity * (t < .16f ? Mathf.SmoothStep(.3f, 1f, t / .16f)
             : Mathf.SmoothStep(1f, 0f, (t - .16f) / .84f));
     }
     LineRenderer trailLine;
@@ -517,8 +611,13 @@ public sealed partial class SwordAttack
 
     void StartBrakeView()
     {
-        ResetBowView();
         if (wallBrake) Trail(wallPoint,brakeAim);
+        EnsureSpearView();
+    }
+
+    void EnsureSpearView()
+    {
+        ResetBowView();
         if (brakeCam) return;
         brakeCam = GetComponentInChildren<Camera>();
         if (!brakeCam) brakeCam = Camera.main;
@@ -540,8 +639,17 @@ public sealed partial class SwordAttack
         if (cam != brakeCam || !brakeMaterial || Time.timeScale <= 0) return;
         brakeMaterial.SetFloat("_LeapPulse", LeapPulse());
         brakeMaterial.SetVector("_ViewMap",new Vector4(1,0,0,cam.aspect));
-        float blur = brakeBlur * zoom * Mathf.Lerp(.65f, 1.65f, brakeProgress * brakeProgress);
-        brakeMaterial.SetVector("_Focus",new Vector4(.5f,.5f,blur,0));
+        float impulse = Braking ? Mathf.Clamp01(1f - (Time.unscaledTime - brakeStarted) / .22f) : 0f;
+        float rebound = Braking ? 0f : Mathf.Clamp01(1f - (Time.unscaledTime-brakeRelease)/.14f);
+        float stop = Mathf.Max(zoom, impulse) * brakeEmphasis * (wallBrake ? 1.5f : 1f);
+        float blur = brakeBlur * stop * Mathf.Lerp(.8f, 1.25f, brakeProgress * brakeProgress);
+        // Brake and release push the outer image in opposite directions.
+        Vector2 flow = Braking || rebound > 0f ? incomingBrake : DashAxis;
+        brakeMaterial.SetVector("_SpearFlow", new Vector4(flow.x, flow.y,
+            windBlend * windStrength, Time.unscaledTime % 64f));
+        brakeMaterial.SetVector("_SpearStop", new Vector4(blur + dashBlur * windBlend,
+            Mathf.Clamp01(stop * .35f), impulse - .6f * rebound, brakePunch * impulse));
+        brakeMaterial.SetVector("_Focus",new Vector4(.5f,.5f,blur * .45f,0));
         cam.GetUniversalAdditionalCameraData().scriptableRenderer?.EnqueuePass(brakePass);
     }
 
@@ -558,12 +666,14 @@ public sealed partial class SwordAttack
         if (!brakeCam) return;
         float dt = Time.unscaledDeltaTime;
         zoom = Mathf.MoveTowards(zoom,Braking?1:0,dt/(Braking ? .25f : .35f));
-        if (zoom <= 0 && !Braking && LeapPulse() <= 0f) { RestoreView(); return; }
+        float rush = motion == Motion.Dash ? Mathf.SmoothStep(0f,1f,DashCharge) : 0f;
+        windBlend = Mathf.MoveTowards(windBlend,rush,dt * 6f);
+        if (motion != Motion.Dash && zoom <= 0 && !Braking && LeapPulse() <= 0f && windBlend <= 0f) { RestoreView(); return; }
         float blend = Mathf.SmoothStep(0,1,zoom);
         // Blend the targeting view independently so blur and the brake timer never restart.
         throwZoom = Mathf.MoveTowards(throwZoom, Braking && aimingThrow ? 1f : 0f, dt / .22f);
         float viewScale = Mathf.SmoothStep(1.25f, throwViewScale, throwZoom);
-        brakeCam.orthographicSize = homeSize * Mathf.Lerp(1f, viewScale, blend);
+        brakeCam.orthographicSize = homeSize * Mathf.Lerp(1f + dashZoomOut * windBlend, viewScale, blend);
         Vector2 aim = Mouse.current == null ? Vector2.zero :
             (Vector2)brakeCam.ScreenToViewportPoint(Mouse.current.position.ReadValue())*2-Vector2.one;
         pan = Vector3.Lerp(pan,Vector2.ClampMagnitude(aim,1)*(.12f*homeSize),1-Mathf.Exp(-14*dt));
@@ -590,9 +700,9 @@ public sealed partial class SwordAttack
             brakeCam.orthographicSize = homeSize;
             brakeCam.transform.localPosition = home;
         }
-        leapEdgeStart = float.NegativeInfinity;
+        brakeRelease = leapEdgeStart = float.NegativeInfinity;
         brakeCam = null;
-        zoom = throwZoom = 0f;
+        zoom = throwZoom = windBlend = 0f;
         aimingThrow = false;
         pan = followOffset = Vector3.zero;
     }
