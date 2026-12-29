@@ -125,7 +125,8 @@ public sealed partial class SwordAttack
             // An external pause or scene transition owns the new value.
             EndParryView();
             zoomUntil = impactUntil = stopUntil = 0f;
-            ownsClock = wheelOpen = parryFeedback = false;
+            ownsClock = wheelOpen = parryFeedback = airAim = false;
+            CancelBowCharge();
             return;
         }
         float age = Time.unscaledTime - parryStart;
@@ -157,7 +158,7 @@ public sealed partial class SwordAttack
             if (!ZoomActive && Time.unscaledTime >= impactUntil) EndParryView();
             parryFeedback = false;
         }
-        if (!wheelOpen && !parryFeedback && !Braking && Time.unscaledTime >= stopUntil)
+        if (!wheelOpen && !parryFeedback && !airAim && !Braking && Time.unscaledTime >= stopUntil)
         {
             if (ownsClock) Time.timeScale = previousTimeScale;
             ownsClock = false;
@@ -166,6 +167,7 @@ public sealed partial class SwordAttack
         if (!ownsClock) previousTimeScale = Time.timeScale;
         ownsClock = true;
         float factor = wheelOpen ? Mathf.Clamp(wheelTimeScale, .05f, 1f) : 1f;
+        if (airAim) factor = Mathf.Min(factor, airAimScale);
         if (Braking) factor = Mathf.Min(.2f, factor);
         if (parryFeedback)
             factor = Mathf.Min(factor, age < ClashEnd ? .03f :
@@ -307,8 +309,14 @@ public sealed partial class SwordAttack
     {
         executionCandidates.Clear();
         executionTarget = null;
+        if (motor && motor.isOnGround)
+        {
+            airAimSpent = false;
+            EndAirAim();
+        }
+        if (airAim && Time.unscaledTime >= airAimEnd) EndAirAim();
         if (ownsClock) SyncCombatClock();
-        if (listening && !parryFeedback && !ZoomActive && Time.unscaledTime >= impactUntil) EndParryView();
+        if (listening && !airAim && !parryFeedback && !ZoomActive && Time.unscaledTime >= impactUntil) EndParryView();
         if (!ReferenceEquals(pendingVictim, null))
         {
             TickExecutionIntro();
@@ -344,7 +352,7 @@ public sealed partial class SwordAttack
             }
         }
         if (selected != previous) CancelBowCharge();
-        if (parryFeedback && ParryAge < ReboundEnd) return;
+        if (parryFeedback && ParryAge < ReboundEnd) { CancelBowCharge(); return; }
         if (UpdateExecution()) return;
         if (selected == Weapon.Bow)
         {
@@ -1080,7 +1088,16 @@ public sealed partial class SwordAttack
                 fill = 1 - (swordWaveReadyAt - Time.time) / Mathf.Max(.01f, swordWaveChargeTime);
             if (spearSlot && (motion == Motion.Dash || Braking))
                 fill = DashCharge;
-            if (i == (int)Weapon.Bow && bowCharging) fill = BowCharge;
+            if (i == (int)Weapon.Bow && bowCharging)
+            {
+                fill = BowCharge;
+                if (airAim)
+                {
+                    float focusLeft = Mathf.Clamp01((airAimEnd-Time.unscaledTime)/Mathf.Max(.01f,airAimDuration));
+                    HudRect(Slot(7,46,46,3), dark);
+                    HudRect(Slot(7,46,46*focusLeft,3), new Color(.44f,.9f,1f));
+                }
+            }
             if (fill >= 0)
             {
                 HudRect(Slot(7, 51, 46, 3), dark);

@@ -13,6 +13,40 @@ public sealed partial class SwordAttack
     [SerializeField, Min(.1f)] private float bowProjectileLifetime = 4f;
     [SerializeField, Min(0f)] private float bowGravityMultiplier = 1f;
 
+    [Header("Rapid shot")]
+    [SerializeField, Min(.04f)] float rapidInterval = .2f;
+    [SerializeField, Min(.1f)] float rapidRange = 10f;
+    [SerializeField, Min(.1f)] float rapidSpeed = 32f;
+    [SerializeField, Min(0f)] float rapidDamage = .35f;
+    [SerializeField, Min(0f)] float rapidPoise = .25f;
+    [Header("Power shot")]
+    [SerializeField, Min(1f)] float fullDrawDamage = 3f;
+    [SerializeField, Min(1f)] float fullDrawPoise = 2f;
+    [SerializeField, Range(0, 5)] int fullDrawPierces = 1;
+    [Header("Air aim")]
+    [SerializeField, Range(.05f,1f)] float airAimScale = .2f;
+    [SerializeField, Min(0f)] float airAimDuration = 2f;
+    [SerializeField, Range(0f,.1f)] float airAimBlur = .025f;
+    bool airAim, airAimSpent;
+    float airAimEnd, rapidPullUntil;
+
+    void UpdateAirAim()
+    {
+        if (motor.isOnGround || Time.unscaledTime >= airAimEnd) EndAirAim();
+        if (motor.isOnGround || airAimSpent || airAimDuration <= 0f) return;
+        airAimSpent = airAim = true;
+        airAimEnd = Time.unscaledTime + airAimDuration;
+        EnsureCombatView();
+        SyncCombatClock();
+    }
+
+    void EndAirAim()
+    {
+        if (!airAim) return;
+        airAim = false;
+        SyncCombatClock();
+    }
+
     [Header("Bow camera")]
     [SerializeField, Range(1f, 2f)] private float bowViewScale = 1.45f;
     [SerializeField, Min(.05f)] private float bowViewReturnTime = .3f;
@@ -21,16 +55,16 @@ public sealed partial class SwordAttack
 
     private void DrawBowView(Camera view)
     {
-        if (!view || !view.orthographic || brakeCam) return;
+        if (!view || brakeCam) return;
         if (bowCamera != view)
         {
             ResetBowView();
             bowCamera = view;
-            bowHomeSize = view.orthographicSize;
+            bowHomeSize = view.orthographic ? view.orthographicSize : view.fieldOfView;
         }
         // Ease back toward the new charge if another draw starts during recovery.
         bowViewBlend = Mathf.MoveTowards(bowViewBlend, BowCharge, Time.unscaledDeltaTime / bowViewReturnTime);
-        bowCamera.orthographicSize = bowHomeSize * Mathf.SmoothStep(1f, bowViewScale, bowViewBlend);
+        ApplyBowZoom();
     }
 
     private void ReturnBowView()
@@ -38,12 +72,24 @@ public sealed partial class SwordAttack
         if (!bowCamera) return;
         bowViewBlend = Mathf.MoveTowards(bowViewBlend, 0f, Time.unscaledDeltaTime / bowViewReturnTime);
         if (bowViewBlend <= 0f) ResetBowView();
-        else bowCamera.orthographicSize = bowHomeSize * Mathf.SmoothStep(1f, bowViewScale, bowViewBlend);
+        else ApplyBowZoom();
+    }
+
+    private void ApplyBowZoom()
+    {
+        float scale = Mathf.SmoothStep(1f, bowViewScale, bowViewBlend);
+        if (bowCamera.orthographic) bowCamera.orthographicSize = bowHomeSize * scale;
+        else bowCamera.fieldOfView = 2f * Mathf.Rad2Deg *
+            Mathf.Atan(Mathf.Tan(bowHomeSize * .5f * Mathf.Deg2Rad) * scale);
     }
 
     private void ResetBowView()
     {
-        if (bowCamera) bowCamera.orthographicSize = bowHomeSize;
+        if (bowCamera)
+        {
+            if (bowCamera.orthographic) bowCamera.orthographicSize = bowHomeSize;
+            else bowCamera.fieldOfView = bowHomeSize;
+        }
         bowCamera = null;
         bowViewBlend = 0f;
     }
@@ -67,63 +113,71 @@ public sealed partial class SwordAttack
     private sealed class BowShot
     {
         public Vector2 position, velocity, gravity;
-        public float damage, remaining;
+        public float damage, remaining, poise;
+        public int pierces;
+        public bool parryUsed;
+        public HashSet<EnemyLife> pierced;
         public LineRenderer visual;
     }
 
     private float BowCharge => bowCharging
-        ? Mathf.Clamp01((Time.time - bowChargeStartedAt) / Mathf.Max(.05f, bowChargeDuration))
+        ? Mathf.Clamp01((Time.unscaledTime - bowChargeStartedAt) / Mathf.Max(.05f, bowChargeDuration))
         : 0f;
 
-    private string BowHint => bowCharging ? $"Charging {BowCharge:P0} / Release LMB"
-        : Time.time < nextAttackTime ? $"Bow cooldown {nextAttackTime - Time.time:F1}s"
-        : "Hold LMB / Release to fire (unlimited)";
+    private string BowHint => bowCharging
+        ? $"Power {BowCharge:P0} / Release RMB" + (airAim ? $"  ·  Focus {Mathf.Max(0f,airAimEnd-Time.unscaledTime):F1}s" : "")
+        : "LMB Rapid / Hold RMB Power";
 
     private void UpdateBow()
     {
         Mouse mouse = Mouse.current;
-        if (mouse == null)
+        if (mouse == null || !Application.isFocused)
         {
             CancelBowCharge();
             return;
         }
-
-        if (mouse.leftButton.wasPressedThisFrame && Time.time >= nextAttackTime)
+        var draw = mouse.rightButton;
+        if (draw.wasPressedThisFrame) drawQueued = true;
+        if (!bowCharging && drawQueued && Time.time >= nextAttackTime &&
+            (draw.isPressed || draw.wasPressedThisFrame))
         {
             CommitFollowup();
-            bowChargeStartedAt = Time.time;
+            bowChargeStartedAt = Time.unscaledTime;
+            drawQueued = false;
             bowCharging = true;
         }
-        // The equipped bow follows the cursor even before drawing the string.
-        // The player prefab's camera is untagged. Match the sword's aim camera.
+        if (!draw.isPressed) drawQueued = false;
         Camera view = GetComponentInChildren<Camera>();
         if (!view || !view.isActiveAndEnabled) view = Camera.main;
-        // Aim through the same projection used to display the preview.
-        if (bowCharging && mouse.leftButton.isPressed) DrawBowView(view);
+        if (bowCharging && draw.isPressed)
+        {
+            UpdateAirAim();
+            DrawBowView(view);
+        }
         Vector2 aim = GetBowAim(mouse, view);
         if (!bowCharging)
         {
-            RenderBow(aim, 0f);
+            if (!draw.isPressed && (mouse.leftButton.isPressed || mouse.leftButton.wasPressedThisFrame) && Time.time >= nextAttackTime)
+            {
+                CommitFollowup();
+                FireBow(aim, 0f, true);
+                rapidPullUntil = Time.time + rapidInterval;
+            }
+            RenderBow(aim, Mathf.Clamp01((rapidPullUntil-Time.time)/rapidInterval)*.55f);
             return;
         }
-
         float charge = BowCharge;
-        // Bow orientation, preview and release all use the same direct aim.
-        if (mouse.leftButton.wasReleasedThisFrame)
+        if (!draw.isPressed)
         {
             CancelBowCharge();
-            FireBow(aim, charge);
-            return;
-        }
-        // Lost focus/input must never turn a cancelled charge into a shot.
-        if (!mouse.leftButton.isPressed)
-        {
-            CancelBowCharge();
+            if (draw.wasReleasedThisFrame) FireBow(aim, charge);
             return;
         }
         RenderBow(aim, charge);
         RenderBowPreview(aim, charge);
     }
+
+    private bool drawQueued;
 
     private Vector2 GetBowAim(Mouse mouse, Camera cam = null)
     {
@@ -159,7 +213,7 @@ public sealed partial class SwordAttack
         Vector2 grip = origin + aim * .65f;
         bowArc.enabled = bowString.enabled = true;
         bowArc.startColor = bowArc.endColor = new Color(.65f, .42f, .22f);
-        bowString.startColor = bowString.endColor = Color.white;
+        bowString.startColor = bowString.endColor = charge >= 1f ? Color.yellow : Color.white;
         for (int i = 0; i < 7; i++)
         {
             float t = i / 3f - 1f;
@@ -172,7 +226,9 @@ public sealed partial class SwordAttack
 
     private void CancelBowCharge()
     {
+        drawQueued = false;
         bowCharging = false;
+        EndAirAim();
         if (bowArc != null) bowArc.enabled = false;
         if (bowString != null) bowString.enabled = false;
         HideBowPreview();
@@ -203,7 +259,7 @@ public sealed partial class SwordAttack
         => position + (velocity + gravity * (.5f * dt)) * dt;
 
     private bool TryGetBowCollision(Vector2 start, Vector2 end,
-        out Vector2 point, out EnemyLife target)
+        out Vector2 point, out EnemyLife target, HashSet<EnemyLife> ignored = null)
     {
         float nearest = float.PositiveInfinity;
         target = null;
@@ -225,7 +281,7 @@ public sealed partial class SwordAttack
                 continue;
             }
             var enemy = collider.GetComponentInParent<EnemyLife>();
-            if (enemy == null || enemy.IsDead || (collision && hit.distance >= nearest)) continue;
+            if (enemy == null || enemy.IsDead || (ignored != null && ignored.Contains(enemy)) || (collision && hit.distance >= nearest)) continue;
             nearest = hit.distance;
             point = hit.point;
             target = enemy;
@@ -233,6 +289,8 @@ public sealed partial class SwordAttack
         }
         return collision;
     }
+
+    readonly HashSet<EnemyLife> previewPierced = new();
 
     private void RenderBowPreview(Vector2 aim, float charge)
     {
@@ -247,6 +305,8 @@ public sealed partial class SwordAttack
         bowPreviewPoints.Add(position);
         bowPreviewDistances.Add(total);
 
+        previewPierced.Clear();
+        int pierces = charge >= 1f ? fullDrawPierces : 0;
         // Match the game's projectile simulation; stop at the first currently
         // occupied hit surface. Moving enemies may change position after release.
         for (int step = 0; step < 512 && remaining > 0f; step++)
@@ -254,7 +314,12 @@ public sealed partial class SwordAttack
             float dt = Mathf.Min(Time.fixedDeltaTime, remaining);
             if (dt <= 0f) break;
             Vector2 end = BowStep(position, velocity, gravity, dt);
-            bool hit = TryGetBowCollision(position, end, out Vector2 point, out _);
+            bool hit = TryGetBowCollision(position, end, out Vector2 point, out EnemyLife victim, previewPierced);
+            while (hit && victim && previewPierced.Count < pierces)
+            {
+                previewPierced.Add(victim);
+                hit = TryGetBowCollision(position, end, out point, out victim, previewPierced);
+            }
             var rock=V144Rock.FirstOnSegment(position,end,out Vector2 rockPoint);
             if(rock && (!hit || (rockPoint-position).sqrMagnitude<(point-position).sqrMagnitude))
             {point=rockPoint;hit=true;}
@@ -285,7 +350,7 @@ public sealed partial class SwordAttack
             }
             LineRenderer dash = bowPreviewDashes[used++];
             dash.widthMultiplier = bowPreviewWidth;
-            dash.startColor = dash.endColor = bowPreviewColor;
+            dash.startColor = dash.endColor = charge >= 1f ? new Color(1f,.82f,.3f,bowPreviewColor.a) : bowPreviewColor;
             dash.SetPosition(0, a);
             dash.SetPosition(1, b);
             dash.enabled = true;
@@ -304,9 +369,10 @@ public sealed partial class SwordAttack
             length > .00001f ? (distance - start) / length : 0f);
     }
 
-    private void FireBow(Vector2 aim, float charge)
+    private void FireBow(Vector2 aim, float charge, bool rapid = false, bool finisher = false)
     {
-        nextAttackTime = Time.time + Mathf.Max(.05f, bowCooldown);
+        nextAttackTime = Time.time + (rapid ? rapidInterval : Mathf.Max(.05f, bowCooldown));
+        int pierces = !rapid && !finisher && charge >= 1f ? fullDrawPierces : 0;
         float power = CardManager.Instance != null
             ? CardManager.Instance.GetModifiedStatValue(
                 EffectTarget.Player, StatType.AttackPower, baseAttackPower)
@@ -314,17 +380,21 @@ public sealed partial class SwordAttack
         var shot = new BowShot
         {
             position = bodyCollider.bounds.center,
-            velocity = BowLaunchVelocity(aim, charge),
-            gravity = BowRoomGravity(),
-            damage = Mathf.Max(0f, power) * Mathf.Max(0f, bowDamageMultiplier),
-            remaining = Mathf.Max(.1f, bowProjectileLifetime)
+            velocity = rapid ? aim * rapidSpeed : BowLaunchVelocity(aim, charge),
+            gravity = rapid ? Vector2.zero : BowRoomGravity(),
+            damage = Mathf.Max(0f,power) * bowDamageMultiplier *
+                (finisher ? 1f : rapid ? rapidDamage : Mathf.Lerp(.7f,fullDrawDamage,charge)),
+            poise = finisher ? 1f : rapid ? rapidPoise : Mathf.Lerp(.6f,fullDrawPoise,charge),
+            pierces = pierces,
+            pierced = pierces > 0 ? new HashSet<EnemyLife>() : null,
+            remaining = rapid ? rapidRange / rapidSpeed : Mathf.Max(.1f,bowProjectileLifetime)
         };
         if (slashLine != null && slashMaterial != null)
         {
             shot.visual = MakeLine("Bow projectile");
             shot.visual.positionCount = 2;
-            shot.visual.widthMultiplier = .08f;
-            shot.visual.startColor = new Color(.85f, .62f, .32f);
+            shot.visual.widthMultiplier = rapid ? .055f : Mathf.Lerp(.08f,.15f,charge);
+            shot.visual.startColor = rapid ? Color.cyan : new Color(1f,.7f,.2f);
             shot.visual.endColor = Color.white;
             shot.visual.enabled = true;
         }
@@ -342,28 +412,39 @@ public sealed partial class SwordAttack
             BowShot shot = bowShots[i];
             float dt = Mathf.Min(Time.fixedDeltaTime, shot.remaining);
             Vector2 end = BowStep(shot.position, shot.velocity, shot.gravity, dt);
-            bool collision = TryGetBowCollision(shot.position, end, out Vector2 impactPoint, out EnemyLife target);
-            var rock=V144Rock.FirstOnSegment(shot.position,end,out Vector2 rockPoint,dt);
-            if(rock && (!collision || (rockPoint-shot.position).sqrMagnitude<(impactPoint-shot.position).sqrMagnitude))
-            { rock.Remove(); impactPoint=rockPoint; collision=true; target=null; }
-
-            shot.remaining -= dt;
-            if (collision || shot.remaining <= 0f)
+            var rock = V144Rock.FirstOnSegment(shot.position,end,out Vector2 rockPoint,dt);
+            bool stopped = false;
+            // Recast the same segment after a pierce so a nearby wall or second
+            // enemy is still hit in this physics step. Ignore all colliders of a victim.
+            while (true)
             {
-                if (collision) PatchVfx.Play("Arrow", impactPoint, null, SwordAngle(shot.velocity), target: target != null ? target.transform : transform);
-                RemoveBowShot(i);
-                if (target != null)
+                bool collision = TryGetBowCollision(shot.position,end,out Vector2 point,out EnemyLife target,shot.pierced);
+                if (rock && (!collision || (rockPoint-shot.position).sqrMagnitude <= (point-shot.position).sqrMagnitude))
                 {
-                    bool parryUsed=false;
-                    var controller=target.GetComponent<EnemyController>();
-                    bool deflected = false;
-                    float impact=shot.damage>0f ? BasicHitPoise(controller,1f,ref parryUsed,out deflected) : 1f;
-                    target.TakeDamage(shot.damage);
-                    if (!deflected && target != null && !target.IsDead && shot.damage > 0f)
-                        controller?.ReceivePoiseDamage(impact);
+                    rock.Remove();
+                    if (generation != bowRoomGeneration) return;
+                    point = rockPoint;
+                    target = null;
+                    collision = true;
                 }
-                // A final hit may synchronously advance the stage.
+                if (!collision) break;
+                PatchVfx.Play("Arrow",point,null,SwordAngle(shot.velocity),target:target ? target.transform : transform);
+                if (!target) { stopped = true; break; }
+                bool through = shot.pierces > 0;
+                if (through) { shot.pierces--; shot.pierced.Add(target); }
+                var controller = target.GetComponent<EnemyController>();
+                bool deflected = false;
+                float impact = shot.damage > 0f ? BasicHitPoise(controller,shot.poise,ref shot.parryUsed,out deflected) : 0f;
+                target.TakeDamage(shot.damage);
                 if (generation != bowRoomGeneration) return;
+                if (!deflected && target && !target.IsDead && controller && impact > 0f)
+                    controller.ReceivePoiseDamage(impact);
+                if (!through) { stopped = true; break; }
+            }
+            shot.remaining -= dt;
+            if (stopped || shot.remaining <= 0f)
+            {
+                RemoveBowShot(i);
                 continue;
             }
             shot.position = end;
@@ -392,6 +473,7 @@ public sealed partial class SwordAttack
     public void ClearBowProjectiles()
     {
         wheelPending = false;
+        airAimSpent = false;
         ResetBowView();
         ResetSpearView();
         StopSpear();

@@ -158,7 +158,7 @@ public sealed partial class SwordAttack
                 break;
             case Weapon.Bow:
                 float attackReady = nextAttackTime;
-                FireBow(aim, 1f);
+                FireBow(aim, 1f, finisher:true);
                 nextAttackTime = Mathf.Max(nextAttackTime, attackReady);
                 recoilBody = bodyCollider.attachedRigidbody;
                 recoilVelocity = -aim * executionRecoil;

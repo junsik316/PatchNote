@@ -177,7 +177,7 @@ public sealed partial class SwordAttack
 
     void RenderParry(ScriptableRenderContext context, Camera cam)
     {
-        if (cam != parryCamera || (!parryFeedback && !ZoomActive && Time.unscaledTime >= impactUntil) || !parryMaterial || Time.timeScale <= 0f) return;
+        if (cam != parryCamera || (!airAim && !parryFeedback && !ZoomActive && Time.unscaledTime >= impactUntil) || !parryMaterial || Time.timeScale <= 0f) return;
         var renderer = cam.GetUniversalAdditionalCameraData().scriptableRenderer;
         if (renderer == null) return;
         float age = Time.unscaledTime - parryStart;
@@ -191,6 +191,8 @@ public sealed partial class SwordAttack
         hit = (hit - new Vector2(map.y, map.z)) / map.x;
         parryMaterial.SetVector("_ViewMap", map);
         parryMaterial.SetVector("_Focus", new Vector4(hit.x, hit.y, parryBlur * focus, parryLines * focus));
+        parryMaterial.SetVector("_SpearStop", airAim ? new Vector4(0f,.36f,0f,0f) : Vector4.zero);
+        if (airAim) parryMaterial.SetVector("_Focus",new Vector4(.5f,.5f,airAimBlur,0f));
         renderer.EnqueuePass(parryPass);
     }
 
