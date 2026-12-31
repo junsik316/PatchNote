@@ -40,6 +40,18 @@ public class MapManager : MonoBehaviour
     private Dictionary<MapTree.Node, RoomData> roomDataDictionary =
         new Dictionary<MapTree.Node, RoomData>();
 
+    // Reading sky bounds must not create a room or run the platform planner.
+    internal int CurrentRoomWidth
+    {
+        get
+        {
+            if (currentNode == null || !roomDataDictionary.TryGetValue(currentNode, out var room) ||
+                room == null) return 0;
+            return room.v15Layout != null && room.v15Layout.roomSize.x > 0
+                ? room.v15Layout.roomSize.x : room.roomSize.x;
+        }
+    }
+
     [Header("스테이지 상태")]
     public bool isStageCleared = false;
     public bool isStageChecking = false;

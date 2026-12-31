@@ -6,6 +6,7 @@ using UnityEngine.Rendering.Universal;
 
 public sealed partial class SwordAttack
 {
+    internal float SpearTopSpeed => motor ? motor.RunSpeed * spearDashSpeedMultiplier : dashSpeed;
     internal bool SpearDashing => motion == Motion.Dash;
     [SerializeField, Min(0f)] float wallImpactScale = 2.2f;
     public bool Braking => motion == Motion.Brake;

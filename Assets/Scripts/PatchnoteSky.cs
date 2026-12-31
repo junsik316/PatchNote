@@ -38,7 +38,7 @@ public sealed class PatchnoteSky : MonoBehaviour
         // minimap (which renders only MapUI). Never modify culling masks.
         sky=Create("Sky",skySprite,-1000);
         sea=Create("Distant horizon",seaSprite,-998);
-        weapons=GetComponentInParent<SwordAttack>();
+        BindPlayer();
         previousX=transform.position.x;
         ready=true;
         oldFlags=cam.clearFlags;oldColor=cam.backgroundColor;
@@ -81,9 +81,67 @@ public sealed class PatchnoteSky : MonoBehaviour
         }
     }
 
-    [Range(0f,4f)] public float dashCloudParallax=2f;
+    [Header("Dash cloud motion")]
+    [Range(.1f,6f)] public float cloudExponent=3f;
+    [Range(0f,.6f)] public float maxCloudRatio=.34f;
+    [Min(1f)] public float minRoomCrossSeconds=36f;
+    [Min(1f)] public float minScreenCrossSeconds=10f;
+    [Min(.01f)] public float cloudResponse=.18f;
     SwordAttack weapons;
-    float previousX, cloudTravel;
+    Rigidbody2D playerBody;
+    MapTree.Node cloudRoom;
+    float previousX, cloudTravel, flow;
+
+    void BindPlayer()
+    {
+        weapons=GetComponentInParent<SwordAttack>();
+        playerBody=weapons ? weapons.GetComponent<Rigidbody2D>() : null;
+    }
+
+    void AdvanceClouds(float skyHeight, float depth)
+    {
+        float dx=transform.position.x-previousX;
+        previousX=transform.position.x;
+        var map=GameManager.Instance != null ? GameManager.Instance.mapManager : null;
+        var node=map ? map.currentNode : null;
+        if(node!=cloudRoom)
+        {
+            cloudRoom=node;
+            flow=0f;
+            return;
+        }
+        if(!weapons) BindPlayer();
+        float dt=Time.deltaTime;
+        if(dt<=0f) return;
+
+        // The sky uses a 24-unit reference height. Convert world speeds to that
+        // space so perspective depth and camera zoom cannot amplify the limit.
+        float plane=weapons ? Mathf.Abs(transform.InverseTransformPoint(weapons.transform.position).z) : depth;
+        float visibleHeight=cam.orthographic ? skyHeight : skyHeight*Mathf.Max(.01f,plane)/depth;
+        float units=24f/Mathf.Max(.01f,visibleHeight);
+        bool dash=weapons && weapons.isActiveAndEnabled && weapons.SpearDashing && playerBody;
+        if(!dash)
+        {
+            flow=playerBody ? playerBody.linearVelocity.x*cloudParallax : 0f;
+            cloudTravel+=dx*cloudParallax;
+            return;
+        }
+
+        float vx=playerBody.linearVelocity.x;
+        float top=Mathf.Max(.01f,weapons.SpearTopSpeed);
+        float t=Mathf.Clamp01(Mathf.Abs(vx)/top);
+        float k=Mathf.Max(.1f,cloudExponent);
+        float curve=(Mathf.Exp(k*t)-1f)/(Mathf.Exp(k)-1f);
+        float limit=24f*cam.aspect/Mathf.Max(1f,minScreenCrossSeconds);
+        int tiles=map ? map.CurrentRoomWidth : 0;
+        if(tiles>0) limit=Mathf.Min(limit,tiles*units/Mathf.Max(1f,minRoomCrossSeconds));
+        float peak=Mathf.Min(top*units*maxCloudRatio,limit);
+        float baseRate=Mathf.Min(top*cloudParallax,peak*.45f);
+        float target=Mathf.Sign(vx)*baseRate*t+(peak-baseRate)*curve;
+        if(flow*vx<0f) flow=0f;
+        flow=Mathf.Lerp(flow,target,1f-Mathf.Exp(-dt/Mathf.Max(.01f,cloudResponse)));
+        cloudTravel+=Mathf.Clamp(flow,-limit,limit)*dt;
+    }
 
     void OnDestroy()
     {
@@ -106,12 +164,7 @@ public sealed class PatchnoteSky : MonoBehaviour
             2*depth*Mathf.Tan(cam.fieldOfView*Mathf.Deg2Rad*.5f);
         if(height<=0 || cam.aspect<=0) return;
         float width=height*cam.aspect;
-        // Integrate deltas so changing speed never moves the entire accumulated offset.
-        float dx=transform.position.x-previousX;
-        previousX=transform.position.x;
-        if(!weapons) weapons=GetComponentInParent<SwordAttack>();
-        bool rushing=weapons && weapons.isActiveAndEnabled && weapons.SpearDashing;
-        cloudTravel+=dx*(rushing ? dashCloudParallax : cloudParallax);
+        AdvanceClouds(height,depth);
         Vector3 travel=transform.position-origin;
         // Small, bounded vertical drift prevents high rooms losing the sky.
         float drift=Mathf.Clamp(travel.y*.003f,-.10f,.10f)*height;
