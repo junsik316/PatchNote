@@ -125,7 +125,8 @@ public sealed partial class SwordAttack
             // An external pause or scene transition owns the new value.
             EndParryView();
             zoomUntil = impactUntil = stopUntil = 0f;
-            ownsClock = wheelOpen = parryFeedback = airAim = false;
+            ownsClock = wheelOpen = parryFeedback = false;
+            ResetAirAim();
             CancelBowCharge();
             return;
         }
@@ -309,12 +310,7 @@ public sealed partial class SwordAttack
     {
         executionCandidates.Clear();
         executionTarget = null;
-        if (motor && motor.isOnGround)
-        {
-            airAimSpent = false;
-            EndAirAim();
-        }
-        if (airAim && Time.unscaledTime >= airAimEnd) EndAirAim();
+        if (airAim && (!motor || motor.isOnGround)) EndAirAim();
         if (ownsClock) SyncCombatClock();
         if (listening && !airAim && !parryFeedback && !ZoomActive && Time.unscaledTime >= impactUntil) EndParryView();
         if (!ReferenceEquals(pendingVictim, null))
@@ -1091,12 +1087,8 @@ public sealed partial class SwordAttack
             if (i == (int)Weapon.Bow && bowCharging)
             {
                 fill = BowCharge;
-                if (airAim)
-                {
-                    float focusLeft = Mathf.Clamp01((airAimEnd-Time.unscaledTime)/Mathf.Max(.01f,airAimDuration));
-                    HudRect(Slot(7,46,46,3), dark);
-                    HudRect(Slot(7,46,46*focusLeft,3), new Color(.44f,.9f,1f));
-                }
+                if (airAim) HudRect(Slot(7,46,46,3),new Color(.44f,.9f,1f));
+                if (blastSelected) HudRect(Slot(7,42,46,3),new Color(1f,.45f,.08f));
             }
             if (fill >= 0)
             {

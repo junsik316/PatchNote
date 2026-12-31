@@ -101,6 +101,21 @@ public class Playercontroller : MonoBehaviour
             GameManager.Instance.uiManager.ToggleInventory();
     }
 
+    // Preserve the horizontal share of the impulse through the movement controller.
+    float blastCarry;
+    internal void ApplyBlastJump(Vector2 impulse)
+    {
+        if (!rb || HitLocked || rb.bodyType != RigidbodyType2D.Dynamic) return;
+        if (impulse.y > .01f)
+        {
+            if (isOnGround) usedJumps = Mathf.Max(1,usedJumps);
+            OnSpearLeap();
+            ignoreGroundUntil = Time.time + .07f;
+        }
+        blastCarry += impulse.x;
+        rb.AddForce(impulse * rb.mass, ForceMode2D.Impulse);
+    }
+
     private int riseTicks;
     private float extraRiseStep;
 
@@ -132,6 +147,7 @@ public class Playercontroller : MonoBehaviour
 
         if (weapons != null && weapons.isActiveAndEnabled && weapons.TickWeaponMotion(rb))
         {
+            blastCarry = 0f;
             if (weapons.AllowsMotionJump && pendingJump && Time.time - pendingJumpAt <= jumpBufferTime)
                 ExecuteBufferedJump();
             else pendingJump = false;
@@ -155,11 +171,13 @@ public class Playercontroller : MonoBehaviour
         speed = physicsEffects.MoveSpeed * SlowFactor * (isRunning ? runMultiplier : 1f);
         float targetX = Mathf.Clamp(moveVector.x, -1f, 1f) * speed;
 
-        if (HasEnemyInMoveDirection(targetX)) targetX = 0f;
+        targetX += blastCarry;
+        blastCarry = Mathf.MoveTowards(blastCarry,0f,Time.fixedDeltaTime*(isOnGround ? 50f : 15f));
+        if (HasEnemyInMoveDirection(targetX)) blastCarry = targetX = 0f;
 
         bool stepped = maxStepHeight > 0f && isOnGround && TryStepOverShortLedge(targetX);
         if (!stepped && HasWallInMoveDirection(targetX))
-            targetX = 0f;
+            blastCarry = targetX = 0f;
 
         rb.linearVelocity = new Vector2(targetX, rb.linearVelocity.y);
         ApplyJumpGravity();
@@ -404,6 +422,7 @@ public class Playercontroller : MonoBehaviour
     {
         if (rb == null || rb.bodyType != RigidbodyType2D.Dynamic) return;
         if (weapons && weapons.AbsorbSlamReaction()) return;
+        blastCarry = 0f;
         weapons?.CancelWeaponMotion();
         float offset = rb.position.x - sourcePosition.x;
         float direction = Mathf.Abs(offset) > 0.01f ? Mathf.Sign(offset) :
@@ -424,6 +443,7 @@ public class Playercontroller : MonoBehaviour
 
     public void TeleportForRoomTransition(Vector3 destination)
     {
+        blastCarry = 0f;
         weapons?.CancelWeaponMotion();
         weapons?.ClearBowProjectiles();
         nearbyDoor = null;

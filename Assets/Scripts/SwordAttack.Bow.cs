@@ -25,27 +25,50 @@ public sealed partial class SwordAttack
     [SerializeField, Range(0, 5)] int fullDrawPierces = 1;
     [Header("Air aim")]
     [SerializeField, Range(.05f,1f)] float airAimScale = .2f;
-    [SerializeField, Min(0f)] float airAimDuration = 2f;
     [SerializeField, Range(0f,.1f)] float airAimBlur = .025f;
-    bool airAim, airAimSpent;
-    float airAimEnd, rapidPullUntil;
+    bool airAim;
+    float rapidPullUntil;
+    Rigidbody2D aimBody;
+    RigidbodyInterpolation2D oldInterpolation;
 
     void UpdateAirAim()
     {
-        if (motor.isOnGround || Time.unscaledTime >= airAimEnd) EndAirAim();
-        if (motor.isOnGround || airAimSpent || airAimDuration <= 0f) return;
-        airAimSpent = airAim = true;
-        airAimEnd = Time.unscaledTime + airAimDuration;
+        if (motor.isOnGround) { EndAirAim(); return; }
+        if (airAim) return;
+        airAim = true;
+        aimBody = bodyCollider.attachedRigidbody;
+        if (aimBody)
+        {
+            oldInterpolation = aimBody.interpolation;
+            aimBody.interpolation = RigidbodyInterpolation2D.Interpolate;
+        }
         EnsureCombatView();
         SyncCombatClock();
+    }
+
+    void ResetAirAim()
+    {
+        if (aimBody) aimBody.interpolation = oldInterpolation;
+        aimBody = null;
+        airAim = false;
     }
 
     void EndAirAim()
     {
         if (!airAim) return;
-        airAim = false;
+        ResetAirAim();
         SyncCombatClock();
     }
+
+    [Header("Explosive arrow")]
+    [SerializeField, Min(.1f)] float blastRadius = 3.5f;
+    [SerializeField, Min(0f)] float blastLaunchSpeed = 13f;
+    [SerializeField, Range(0f,1f)] float splashFraction = .65f;
+    [SerializeField, Min(0f)] float blastPush = 5f;
+    bool blastSelected, suppressRapid;
+    LineRenderer blastPreview;
+    readonly List<Collider2D> blastHits = new();
+    readonly HashSet<EnemyLife> blastVictims = new();
 
     [Header("Bow camera")]
     [SerializeField, Range(1f, 2f)] private float bowViewScale = 1.45f;
@@ -115,7 +138,8 @@ public sealed partial class SwordAttack
         public Vector2 position, velocity, gravity;
         public float damage, remaining, poise;
         public int pierces;
-        public bool parryUsed;
+        public bool parryUsed, explosive;
+        public float charge;
         public HashSet<EnemyLife> pierced;
         public LineRenderer visual;
     }
@@ -125,7 +149,7 @@ public sealed partial class SwordAttack
         : 0f;
 
     private string BowHint => bowCharging
-        ? $"Power {BowCharge:P0} / Release RMB" + (airAim ? $"  ·  Focus {Mathf.Max(0f,airAimEnd-Time.unscaledTime):F1}s" : "")
+        ? $"{(blastSelected ? "Blast" : "Power")} {BowCharge:P0} · LMB Switch / Release RMB Fire" + (airAim ? " · Focus" : "")
         : "LMB Rapid / Hold RMB Power";
 
     private void UpdateBow()
@@ -136,6 +160,7 @@ public sealed partial class SwordAttack
             CancelBowCharge();
             return;
         }
+        if (!mouse.leftButton.isPressed) suppressRapid = false;
         var draw = mouse.rightButton;
         if (draw.wasPressedThisFrame) drawQueued = true;
         if (!bowCharging && drawQueued && Time.time >= nextAttackTime &&
@@ -151,13 +176,18 @@ public sealed partial class SwordAttack
         if (!view || !view.isActiveAndEnabled) view = Camera.main;
         if (bowCharging && draw.isPressed)
         {
+            if (mouse.leftButton.wasPressedThisFrame)
+            {
+                blastSelected = !blastSelected;
+                suppressRapid = true;
+            }
             UpdateAirAim();
             DrawBowView(view);
         }
         Vector2 aim = GetBowAim(mouse, view);
         if (!bowCharging)
         {
-            if (!draw.isPressed && (mouse.leftButton.isPressed || mouse.leftButton.wasPressedThisFrame) && Time.time >= nextAttackTime)
+            if (!suppressRapid && !draw.isPressed && (mouse.leftButton.isPressed || mouse.leftButton.wasPressedThisFrame) && Time.time >= nextAttackTime)
             {
                 CommitFollowup();
                 FireBow(aim, 0f, true);
@@ -169,8 +199,9 @@ public sealed partial class SwordAttack
         float charge = BowCharge;
         if (!draw.isPressed)
         {
+            bool explosive = blastSelected;
             CancelBowCharge();
-            if (draw.wasReleasedThisFrame) FireBow(aim, charge);
+            if (draw.wasReleasedThisFrame) FireBow(aim, charge, explosive:explosive);
             return;
         }
         RenderBow(aim, charge);
@@ -227,6 +258,7 @@ public sealed partial class SwordAttack
     private void CancelBowCharge()
     {
         drawQueued = false;
+        blastSelected = false;
         bowCharging = false;
         EndAirAim();
         if (bowArc != null) bowArc.enabled = false;
@@ -236,6 +268,7 @@ public sealed partial class SwordAttack
 
     private void HideBowPreview()
     {
+        if (blastPreview) blastPreview.enabled = false;
         foreach (var dash in bowPreviewDashes)
             if (dash != null) dash.enabled = false;
     }
@@ -306,7 +339,8 @@ public sealed partial class SwordAttack
         bowPreviewDistances.Add(total);
 
         previewPierced.Clear();
-        int pierces = charge >= 1f ? fullDrawPierces : 0;
+        bool landed = false;
+        int pierces = !blastSelected && charge >= 1f ? fullDrawPierces : 0;
         // Match the game's projectile simulation; stop at the first currently
         // occupied hit surface. Moving enemies may change position after release.
         for (int step = 0; step < 512 && remaining > 0f; step++)
@@ -326,10 +360,30 @@ public sealed partial class SwordAttack
             total += Vector2.Distance(position, point);
             bowPreviewPoints.Add(point);
             bowPreviewDistances.Add(total);
-            if (hit) break;
+            if (hit) { landed = true; break; }
             position = end;
             velocity += gravity * dt;
             remaining -= dt;
+        }
+
+        if (blastPreview) blastPreview.enabled = false;
+        if (blastSelected && landed)
+        {
+            if (!blastPreview)
+            {
+                blastPreview = MakeLine("Blast radius");
+                blastPreview.loop = true;
+                blastPreview.positionCount = 48;
+                blastPreview.widthMultiplier = .04f;
+                blastPreview.startColor = blastPreview.endColor = new Color(1f,.48f,.08f,.8f);
+            }
+            Vector2 center = bowPreviewPoints[bowPreviewPoints.Count-1];
+            for (int k=0;k<48;k++)
+            {
+                float a = k*Mathf.PI/24f;
+                blastPreview.SetPosition(k,center + blastRadius*new Vector2(Mathf.Cos(a),Mathf.Sin(a)));
+            }
+            blastPreview.enabled = true;
         }
 
         // Reuse a bounded pool of small line segments. Resample by distance
@@ -350,7 +404,7 @@ public sealed partial class SwordAttack
             }
             LineRenderer dash = bowPreviewDashes[used++];
             dash.widthMultiplier = bowPreviewWidth;
-            dash.startColor = dash.endColor = charge >= 1f ? new Color(1f,.82f,.3f,bowPreviewColor.a) : bowPreviewColor;
+            dash.startColor = dash.endColor = blastSelected ? new Color(1f,.42f,.06f,.95f) : charge >= 1f ? new Color(1f,.82f,.3f,bowPreviewColor.a) : bowPreviewColor;
             dash.SetPosition(0, a);
             dash.SetPosition(1, b);
             dash.enabled = true;
@@ -369,10 +423,10 @@ public sealed partial class SwordAttack
             length > .00001f ? (distance - start) / length : 0f);
     }
 
-    private void FireBow(Vector2 aim, float charge, bool rapid = false, bool finisher = false)
+    private void FireBow(Vector2 aim, float charge, bool rapid = false, bool finisher = false, bool explosive = false)
     {
         nextAttackTime = Time.time + (rapid ? rapidInterval : Mathf.Max(.05f, bowCooldown));
-        int pierces = !rapid && !finisher && charge >= 1f ? fullDrawPierces : 0;
+        int pierces = !explosive && !rapid && !finisher && charge >= 1f ? fullDrawPierces : 0;
         float power = CardManager.Instance != null
             ? CardManager.Instance.GetModifiedStatValue(
                 EffectTarget.Player, StatType.AttackPower, baseAttackPower)
@@ -385,6 +439,7 @@ public sealed partial class SwordAttack
             damage = Mathf.Max(0f,power) * bowDamageMultiplier *
                 (finisher ? 1f : rapid ? rapidDamage : Mathf.Lerp(.7f,fullDrawDamage,charge)),
             poise = finisher ? 1f : rapid ? rapidPoise : Mathf.Lerp(.6f,fullDrawPoise,charge),
+            explosive = explosive, charge = charge,
             pierces = pierces,
             pierced = pierces > 0 ? new HashSet<EnemyLife>() : null,
             remaining = rapid ? rapidRange / rapidSpeed : Mathf.Max(.1f,bowProjectileLifetime)
@@ -394,12 +449,66 @@ public sealed partial class SwordAttack
             shot.visual = MakeLine("Bow projectile");
             shot.visual.positionCount = 2;
             shot.visual.widthMultiplier = rapid ? .055f : Mathf.Lerp(.08f,.15f,charge);
-            shot.visual.startColor = rapid ? Color.cyan : new Color(1f,.7f,.2f);
+            shot.visual.startColor = explosive ? new Color(1f,.32f,.03f) : rapid ? Color.cyan : new Color(1f,.7f,.2f);
             shot.visual.endColor = Color.white;
             shot.visual.enabled = true;
         }
         bowShots.Add(shot);
         RenderBowShot(shot);
+    }
+
+    void Detonate(BowShot shot, Vector2 point, EnemyLife direct, int generation)
+    {
+        // Move the visibility ray slightly toward the incoming arrow to avoid
+        // starting inside the struck tile. Never offset beyond the previous tip.
+        Vector2 source = Vector2.MoveTowards(point, shot.position, .035f);
+        PatchVfx.Play("Break",point,seconds:.32f,scale:blastRadius*.72f);
+        PatchVfx.Play("CritHit",point,seconds:.2f,scale:blastRadius*.52f);
+        Vector2 self = bodyCollider.bounds.center;
+        Vector2 away = self - point;
+        if (motor && away.magnitude < blastRadius && !ExecutionBlocked(source,self))
+        {
+            Vector2 axis = away.sqrMagnitude > .0001f ? away.normalized : -shot.velocity.normalized;
+            float falloff = 1f-Mathf.SmoothStep(0f,1f,away.magnitude/blastRadius);
+            motor.ApplyBlastJump(axis * (blastLaunchSpeed * Mathf.Lerp(.72f,1f,shot.charge) * falloff));
+        }
+
+        blastVictims.Clear();
+        Physics2D.OverlapCircle(point,blastRadius,executionFilter,blastHits);
+        if (direct)
+        {
+            blastVictims.Add(direct);
+            BlastHit(shot,direct,point,1f,true);
+            if (generation != bowRoomGeneration) return;
+        }
+        foreach (var col in blastHits)
+        {
+            if (!col) continue;
+            var enemy = col.GetComponentInParent<EnemyLife>();
+            if (!enemy || enemy.IsDead || blastVictims.Contains(enemy)) continue;
+            Vector2 closest = col.ClosestPoint(source);
+            if (ExecutionBlocked(source,closest)) continue;
+            blastVictims.Add(enemy);
+            float falloff = 1f-Mathf.Clamp01(Vector2.Distance(point,closest)/blastRadius);
+            BlastHit(shot,enemy,point,falloff,false);
+            if (generation != bowRoomGeneration) return;
+        }
+    }
+
+    void BlastHit(BowShot shot, EnemyLife enemy, Vector2 point, float strength, bool direct)
+    {
+        var controller = enemy.GetComponent<EnemyController>();
+        bool deflected = false;
+        float poise = shot.poise * strength;
+        if (direct && shot.damage > 0f)
+            poise = BasicHitPoise(controller,poise,ref shot.parryUsed,out deflected);
+        float damage = shot.damage * (direct ? 1f : splashFraction * strength);
+        if (damage <= 0f) return;
+        enemy.TakeDamage(damage);
+        if (!controller || !enemy || enemy.IsDead || deflected) return;
+        Vector2 push = ((Vector2)controller.FormationBody.center-point).normalized;
+        controller.ReceiveKnockback(push.x,Mathf.Abs(push.x)*blastPush*strength,
+            Mathf.Max(.12f,push.y)*blastPush*strength,.1f,poise);
     }
 
     private void FixedUpdate()
@@ -429,6 +538,13 @@ public sealed partial class SwordAttack
                 }
                 if (!collision) break;
                 PatchVfx.Play("Arrow",point,null,SwordAngle(shot.velocity),target:target ? target.transform : transform);
+                if (shot.explosive)
+                {
+                    Detonate(shot, point, target, generation);
+                    if (generation != bowRoomGeneration) return;
+                    stopped = true;
+                    break;
+                }
                 if (!target) { stopped = true; break; }
                 bool through = shot.pierces > 0;
                 if (through) { shot.pierces--; shot.pierced.Add(target); }
@@ -473,7 +589,7 @@ public sealed partial class SwordAttack
     public void ClearBowProjectiles()
     {
         wheelPending = false;
-        airAimSpent = false;
+        suppressRapid = false;
         ResetBowView();
         ResetSpearView();
         StopSpear();

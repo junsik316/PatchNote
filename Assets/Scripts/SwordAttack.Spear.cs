@@ -6,6 +6,8 @@ using UnityEngine.Rendering.Universal;
 
 public sealed partial class SwordAttack
 {
+    internal bool SpearDashing => motion == Motion.Dash;
+    [SerializeField, Min(0f)] float wallImpactScale = 2.2f;
     public bool Braking => motion == Motion.Brake;
     float dashStarted, brakeReady, spearReady, brakeEnd, radius, flareUntil;
     bool leaped, wallBrake, brakeHeld, sliding;
@@ -136,7 +138,10 @@ public sealed partial class SwordAttack
         correctionUntil = now + correctionWindow;
         Trail(hit.point, incoming);
         Dirt(hit.point,n);
-        PatchVfx.Play("WallKick",hit.point,angle:SwordAngle(n),target:transform,unscaledTime:true);
+        PatchVfx.Play("WallKick",hit.point,angle:SwordAngle(n),seconds:.28f,
+            scale:wallImpactScale,target:transform,unscaledTime:true);
+        PatchVfx.Play("CritHit",hit.point,angle:SwordAngle(n),seconds:.16f,
+            scale:wallImpactScale*.7f,target:transform,unscaledTime:true);
         leapEdgeStart = now;
         edgeScale = .3f;
     }
